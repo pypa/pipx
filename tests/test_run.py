@@ -490,6 +490,40 @@ def test_run_script_from_named_pipe_with_byte_order_mark(tmp_path: Path, capfd: 
     assert capfd.readouterr().out.splitlines() == ["ok"]
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_reports_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"print('caf\xe9')\n")
+
+    assert run_pipx_cli(["run", str(script)]) == 1
+    assert f"Unable to read script {script}:" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions that bind the current user"
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_reports_unreadable_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "unreadable.py").write_text("print('ok')\n", encoding="utf-8")
+    script.chmod(0o000)
+    try:
+        assert run_pipx_cli(["run", str(script)]) == 1
+    finally:
+        script.chmod(0o600)
+    assert f"Unable to read script {script}:" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(WIN, reason="Windows has no named pipes in the file system")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_from_named_pipe_reports_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    os.mkfifo(pipe := tmp_path / "latin1.py")
+    writer: Final[Thread] = Thread(target=pipe.write_bytes, args=(b"print('caf\xe9')\n",), daemon=True)
+    writer.start()
+
+    assert run_pipx_cli(["run", str(pipe)]) == 1
+    writer.join()
+    assert f"Unable to read script {pipe}:" in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "planted_json_cwd", "exec_via_subprocess")
 def test_run_entry_point_ignores_working_directory_modules(
     empty_project: Path, capfd: pytest.CaptureFixture[str]

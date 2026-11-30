@@ -138,10 +138,10 @@ def local_script(package_spec: str) -> Path | None:
 
 def _has_inline_script_metadata(path: Path) -> bool:
     try:
-        content: Final[str] = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
+        content: Final[str] = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
         return False
-    return any(match.group("type") == "script" for match in _INLINE_METADATA.finditer(content.removeprefix("﻿")))
+    return any(match.group("type") == "script" for match in _INLINE_METADATA.finditer(content))
 
 
 def _script_app(package_spec: str, expected_apps: tuple[str, ...]) -> str:
@@ -153,10 +153,10 @@ def _script_app(package_spec: str, expected_apps: tuple[str, ...]) -> str:
 
 def _read_script(package_or_url: str, expected_apps: tuple[str, ...]) -> _Script:
     content: Final[str] = (
-        script.read_text(encoding="utf-8")
+        read_script_file(script)
         if (script := local_script(package_or_url)) is not None
         else download_script(package_or_url)
-    ).removeprefix("﻿")
+    )
     try:
         metadata: Final[ScriptMetadata | None] = read_script_metadata(content)
     except ValueError as error:
@@ -166,6 +166,21 @@ def _read_script(package_or_url: str, expected_apps: tuple[str, ...]) -> _Script
         msg = f"Script {redact_url_credentials(package_or_url)} has no PEP 723 inline metadata block."
         raise PipxError(msg)
     return _Script(app=_script_app(package_or_url, expected_apps), content=content, metadata=metadata)
+
+
+def read_script_file(path: Path) -> str:
+    """Read a script from a local file or named pipe as UTF-8, dropping any leading byte order mark.
+
+    :param path: the path of the script.
+    :returns: the content of the script.
+    :raises PipxError: when the script cannot be read or decoded as UTF-8.
+    """
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as error:
+        msg = f"Unable to read script {path}: {error}"
+        # a wrapped line would split a long path
+        raise PipxError(msg, wrap_message=False) from error
 
 
 def download_script(url: str) -> str:
@@ -214,13 +229,11 @@ def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
     :param content: the script text, or the path of the script.
     :returns: the metadata, or None when the script has no ``script`` block.
     :raises ValueError: when the script uses the obsolete ``pyproject`` block or its block is malformed.
-    :raises PipxError: when the metadata cannot be parsed.
+    :raises PipxError: when the script cannot be read or its metadata cannot be parsed.
     """
     normalized_text: Final[str] = (
-        (content.read_text(encoding="utf-8") if isinstance(content, Path) else content)
-        .removeprefix("﻿")
-        .replace("\r\n", "\n")
-    )
+        read_script_file(content) if isinstance(content, Path) else content.removeprefix("\ufeff")
+    ).replace("\r\n", "\n")
     matches: Final[list[re.Match[str]]] = [
         match for match in _INLINE_METADATA.finditer(normalized_text) if match.group("type") == "script"
     ]
@@ -372,6 +385,7 @@ __all__ = [
     "installable_script",
     "is_script_spec",
     "local_script",
+    "read_script_file",
     "read_script_metadata",
     "script_name_from_spec",
 ]
