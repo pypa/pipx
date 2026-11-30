@@ -462,7 +462,7 @@ def _iter_pyproject_data_files(project_root: Path) -> Iterator[tuple[str, list[s
     try:
         with (project_root / "pyproject.toml").open("rb") as file:
             pyproject_data = tomllib.load(file)
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return
 
     yield from _iter_normalized_data_files(pyproject_data.get("tool", {}).get("setuptools", {}).get("data-files", {}))
@@ -494,7 +494,7 @@ def _iter_setup_cfg_data_files(project_root: Path) -> Iterator[tuple[str, list[s
     config: Final[configparser.ConfigParser] = configparser.ConfigParser(interpolation=None)
     try:
         config.read(project_root / "setup.cfg")
-    except configparser.Error:
+    except (UnicodeDecodeError, configparser.Error):
         return
     if not config.has_section("options.data_files"):
         return
