@@ -8,6 +8,7 @@ __lazy_modules__ = [
     "dataclasses",
     "packaging.utils",
     "pathlib",
+    "pipx.backends",
     "pipx.backends.pip",
     "pipx.backends.registry",
     "pipx.interpreter",
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
 from packaging.utils import InvalidName, canonicalize_name
 from packaging.version import Version
 
+from pipx.backends import PIP
 from pipx.backends.pip import subprocess_post_check_handle_pip_error
 from pipx.backends.registry import (
     assert_not_pip_under_uv,
@@ -56,6 +58,7 @@ from pipx.interpreter import get_default_python, recordable_interpreter
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions, ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
+    check_pip_cooldown,
     fix_package_name,
     get_extras,
     package_spec_satisfied,
@@ -526,6 +529,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return venv_metadata
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
+        if self.backend_name == PIP:
+            check_pip_cooldown(pip_args, cooldown_days)
         return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
 
     @property

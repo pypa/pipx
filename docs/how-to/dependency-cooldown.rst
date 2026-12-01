@@ -63,6 +63,10 @@ Put the export in your shell profile to make it stick across sessions. pipx has 
 A locked install ignores all three: ``pylock.toml`` already pins every version. Passing ``--cooldown`` together with
 ``--lock`` errors, while ``PIPX_COOLDOWN`` yields and the install proceeds.
 
+The pip backend rejects an active cooldown together with an explicit ``--uploaded-prior-to`` in ``--pip-args``,
+including when the cutoff comes from saved metadata. To use the explicit cutoff with a command that accepts
+``--cooldown``, pass ``--cooldown 0``.
+
 **********
  Verify it
 **********

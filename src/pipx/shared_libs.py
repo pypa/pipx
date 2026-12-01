@@ -32,7 +32,7 @@ from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.emojis import strtobool
 from pipx.fanout import in_turn
 from pipx.interpreter import get_default_python, read_pyvenv_cfg
-from pipx.package_specifier import absolute_path_pip_args
+from pipx.package_specifier import absolute_path_pip_args, check_pip_cooldown
 from pipx.paths import CTX
 from pipx.requires_python import unsatisfied_by_interpreter
 from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
@@ -250,6 +250,7 @@ class _SharedLibs:
 
     def _install_pip(self, *, pip_args: list[str], verbose: bool, raises: bool, pythonpath: str | None = None) -> None:
         cooldown_days: Final[int | None] = _COOLDOWN_DAYS.get()
+        check_pip_cooldown(pip_args, cooldown_days)
         # pip before 26.1 rejects --uploaded-prior-to, and a reinstall under a cooldown fails when no release is old
         # enough, so first lay down the oldest pip pipx accepts; the cooldown upgrade then keeps it as a candidate
         if floor_first := bool(cooldown_days) and (

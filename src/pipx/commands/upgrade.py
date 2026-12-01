@@ -8,6 +8,7 @@ __lazy_modules__ = [
     "functools",
     "packaging.utils",
     "pathlib",
+    "pipx.backends",
     "pipx.commands.common",
     "pipx.commands.install",
     "pipx.commands.outdated",
@@ -37,6 +38,7 @@ from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
+from pipx.backends import PIP
 from pipx.commands.common import (
     expose_package_resources,
     expose_shared_resources_in_order,
@@ -60,7 +62,12 @@ from pipx.options import (
     OutdatedOptions,
     ReinstallOptions,
 )
-from pipx.package_specifier import parse_specifier_for_upgrade, trusted_recorded_pip_args, valid_pypi_name
+from pipx.package_specifier import (
+    check_pip_cooldown,
+    parse_specifier_for_upgrade,
+    trusted_recorded_pip_args,
+    valid_pypi_name,
+)
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -321,6 +328,9 @@ def _upgrade_packages(
             and not venv.package_metadata[package_name].pinned
             and venv.package_metadata[package_name].cooldown_days != cooldown_days
         )
+        if venv.backend_name == PIP:
+            for package_name in cooldown_packages:
+                check_pip_cooldown(venv.package_metadata[package_name].pip_args, cooldown_days)
         for package_name in cooldown_packages:
             updated: Final[PackageInfo] = replace(venv.package_metadata[package_name], cooldown_days=cooldown_days)
             if package_name == venv.main_package_name:

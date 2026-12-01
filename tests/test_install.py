@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
@@ -16,6 +17,7 @@ from socketserver import ThreadingTCPServer
 from typing import TYPE_CHECKING, Final
 
 import pytest
+from flit_core.wheel import make_wheel_in
 
 from harness import (
     SKIP_IF_WINDOWS,
@@ -474,6 +476,92 @@ def test_install_env_cooldown(
 
     metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "pycowsay").main_package
     assert (f"--uploaded-prior-to P{expected_days}D" in caplog.text, metadata.cooldown_days) == (True, expected_days)
+
+
+@pytest.fixture
+def dated_project_index(empty_project: Path, tmp_path: Path) -> Generator[str, None, None]:
+    project_page: Final[Path] = tmp_path / "simple" / "empty-project" / "index.html"
+    project_page.parent.mkdir(parents=True)
+    now: Final[datetime] = datetime.now(UTC)
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    project_config: Final[str] = pyproject.read_text(encoding="utf-8")
+    files: Final[list[dict[str, object]]] = []
+    for version, age in [("0.1.0", 400), ("0.2.0", 30)]:
+        pyproject.write_text(project_config.replace('version = "0.1.0"', f'version = "{version}"'), encoding="utf-8")
+        wheel = make_wheel_in(pyproject, tmp_path).file
+        files.append({
+            "filename": wheel.name,
+            "url": f"/{wheel.name}",
+            "hashes": {},
+            "upload-time": (now - timedelta(days=age)).isoformat(),
+        })
+    project_page.write_text(
+        json.dumps({"meta": {"api-version": "1.1"}, "name": "empty-project", "files": files}), encoding="utf-8"
+    )
+
+    class IndexHandler(SimpleHTTPRequestHandler):
+        def guess_type(self, path: str) -> str:
+            if path.endswith("index.html"):
+                return "application/vnd.pypi.simple.v1+json"
+            return super().guess_type(path)
+
+    handler: Final[partial[IndexHandler]] = partial(IndexHandler, directory=str(tmp_path))
+    # avoid HTTPServer's reverse DNS lookup on macOS
+    with ThreadingTCPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}/simple/"
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("command", "cutoff_option", "existing_version"),
+    [
+        pytest.param("install", "--uploaded-prior-to=P100D", None, id="install-equals"),
+        pytest.param("install", "--uploaded-prior=P100D", None, id="install-abbreviated"),
+        pytest.param("upgrade", "--uploaded-prior-to P100D", "0.1.0", id="upgrade-recorded"),
+        pytest.param("upgrade-all", "--uploaded-prior-to P100D", "0.1.0", id="upgrade-all-recorded"),
+        pytest.param("upgrade-all", "--uploaded-prior-to P20D", "0.2.0", id="upgrade-all-no-new-release"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_pip_cutoff_conflicts_with_cooldown(
+    dated_project_index: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    command: str,
+    cutoff_option: str,
+    existing_version: str | None,
+) -> None:
+    assert not run_pipx_cli(["upgrade-shared"])
+    install: Final[list[str]] = [
+        "install",
+        "--backend",
+        "pip",
+        "--index-url",
+        dated_project_index,
+        f"--pip-args={cutoff_option}",
+        "empty-project",
+    ]
+    venv_dir: Final[Path] = CTX.venvs / "empty-project"
+    if existing_version is not None:
+        assert not run_pipx_cli(install)
+        assert PipxMetadata(venv_dir).main_package.package_version == existing_version
+    capsys.readouterr()
+
+    monkeypatch.setattr(main, "_COOLDOWN", 7)
+    upgrade: Final[list[str]] = ["upgrade", "empty-project"] if command == "upgrade" else ["upgrade-all"]
+    status: Final[int] = run_pipx_cli(install if command == "install" else upgrade)
+    metadata: Final[PackageInfo | None] = PipxMetadata(venv_dir).main_package if venv_dir.exists() else None
+    assert (status, metadata.package_version if metadata else None) == (1, existing_version)
+    assert "--uploaded-prior-to cannot be combined with a pipx cooldown" in unwrap_log_text(capsys.readouterr().err)
+    if metadata is not None:
+        assert (metadata.cooldown_days, metadata.pip_args[-2:]) == (None, cutoff_option.split())
+    else:
+        assert not run_pipx_cli([*install, "--cooldown", "0"])
+        assert PipxMetadata(venv_dir).main_package.package_version == "0.1.0"
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

@@ -412,6 +412,18 @@ def _parse_pip_args(pip_args: list[str]) -> list[_PipArgument]:
     return parsed
 
 
+def check_pip_cooldown(pip_args: list[str], cooldown_days: int | None) -> None:
+    """Reject a pip cutoff that would be overridden by an active pipx cooldown."""
+    if not cooldown_days:
+        return
+    for argument in _parse_pip_args(pip_args):
+        if argument.name == "--":
+            break
+        if _may_name(argument, frozenset({"--uploaded-prior-to"})):
+            msg = "--uploaded-prior-to cannot be combined with a pipx cooldown."
+            raise PipxError(msg)
+
+
 def _long_option(argument: str, arguments: Iterator[str]) -> _PipArgument:
     spelled, separator, value = argument.partition("=")
     if (name := _long_option_name(spelled)) is None:
@@ -1066,6 +1078,7 @@ __all__ = [
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",
+    "check_pip_cooldown",
     "extract_index_options",
     "fix_package_name",
     "get_extras",

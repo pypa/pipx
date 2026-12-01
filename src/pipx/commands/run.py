@@ -52,12 +52,12 @@ from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from pipx.backends import UV
+from pipx.backends import PIP, UV
 from pipx.backends.registry import resolve_backend_name
 from pipx.commands.common import package_name_from_spec
 from pipx.commands.run_uv import run_script_via_uv_run, run_via_uv_tool_run
 from pipx.options import ExposureOptions
-from pipx.package_specifier import absolute_path_pip_args, resolve_local_path
+from pipx.package_specifier import absolute_path_pip_args, check_pip_cooldown, resolve_local_path
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
@@ -278,6 +278,8 @@ def _run_script(
     # keyed on the requirements rather than the script name, so scripts that need the same packages share one
     # environment; read_script_metadata normalizes them so spacing differences do not split the cache
     pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd())
+    if resolved_backend == PIP:
+        check_pip_cooldown(pip_args, cooldown_days)
     venv_dir: Final[Path] = _get_temporary_venv_path(
         requirements,
         python,
@@ -621,6 +623,9 @@ def run_package(
             install here, or omit the flag.
             """
         raise PipxError(msg)
+
+    if resolved_backend == PIP:
+        check_pip_cooldown(options.pip_args, options.cooldown.days)
 
     # ``--with`` packages share this venv, so they belong in its key, else ``pipx run foo`` and
     # ``pipx run --with bar foo`` would share one cache dir; the installer resolves local paths against the working
