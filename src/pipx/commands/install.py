@@ -786,6 +786,12 @@ class _ExistingInstall:
 def _upgrade_existing_venv(
     venv: Venv, build: _EnvironmentBuild, options: InstallOptions
 ) -> tuple[str | None, tuple[OutputMessage, ...]]:
+    if venv.pipx_metadata.read_metadata_version is None:
+        msg = (
+            f"Not upgrading {venv.name}. It has no internal pipx metadata. "
+            "Uninstall and install this package from its original source to fix it."
+        )
+        raise PipxError(msg)
     package_metadata = venv.pipx_metadata.main_package
     installed_version: Final[str] = package_metadata.package_version
     if package_metadata.lock_file is not None:

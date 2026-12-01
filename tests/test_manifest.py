@@ -10,8 +10,9 @@ import pytest
 from harness import app_name, current_log_file, run_pipx_cli
 from pipx.commands import manifest as manifest_module
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
+from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -261,6 +262,60 @@ def test_sync_manifest_replays_recorded_install_options(
         metadata.main_package.pip_args,
         metadata.venv_args,
     ) == (True, pip_args, ["--system-site-packages"])
+
+
+def _replace_record_with_directory(record: Path) -> None:
+    record.unlink()
+    record.mkdir()
+
+
+@pytest.mark.parametrize(
+    "change_record",
+    [
+        pytest.param(Path.unlink, id="missing"),
+        pytest.param(_replace_record_with_directory, id="directory"),
+        pytest.param(lambda record: record.write_bytes(b"{"), id="invalid-json"),
+    ],
+)
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["manifest", "sync", "{manifest}"], id="manifest-sync"),
+        pytest.param(["install", "--upgrade", "pycowsay>=0.0.0.2"], id="install-upgrade"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_refuses_to_update_environment_without_readable_metadata(
+    command: list[str],
+    change_record: Callable[[Path], object],
+    write_manifest: Callable[[str], Path],
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+    *,
+    pipx_local_pypiserver: str,
+) -> None:
+    index: Final[str] = pipx_local_pypiserver or "https://pypi.org/simple/"
+    assert not run_pipx_cli(["install", "--index-url", index, "pycowsay==0.0.0.2"])
+    app: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    app_contents: Final[bytes] = app.read_bytes()
+    record: Final[Path] = CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME
+    change_record(record)
+    record_contents: Final[tuple[bool, bytes | None]] = _record_contents(record)
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+    install: Final[MockType] = mocker.spy(manifest_module, "install")
+    upgrade: Final[MockType] = mocker.spy(Venv, "upgrade_package")
+    capsys.readouterr()
+
+    result: Final[int] = run_pipx_cli([arg.format(manifest=manifest) for arg in command])
+
+    assert (result, install.called, upgrade.called) == (1, False, False)
+    assert "pycowsay. It has no internal pipx metadata" in capsys.readouterr().err
+    assert app.read_bytes() == app_contents
+    assert _record_contents(record) == record_contents
+
+
+def _record_contents(record: Path) -> tuple[bool, bytes | None]:
+    return record.is_dir(), record.read_bytes() if record.is_file() else None
 
 
 @pytest.mark.parametrize(

@@ -344,7 +344,11 @@ class _Manifest:
 def _read_venv_state(venv_dir: Path) -> _VenvState:
     existed: Final[bool] = venv_dir.is_dir()
     recorded: Final[PipxMetadata] = PipxMetadata(venv_dir)
-    return _VenvState(existed=existed, recorded=recorded, was_exposed=existed and recorded.exposure_enabled)
+    return _VenvState(
+        existed=existed,
+        recorded=recorded,
+        was_exposed=existed and recorded.read_metadata_version is not None and recorded.exposure_enabled,
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -361,6 +365,11 @@ def _install_tool(
     venv_lock: BaseFileLock,
     state: _VenvState,
 ) -> str | None:
+    if state.existed and state.recorded.read_metadata_version is None:
+        return (
+            f"Not syncing {tool.environment}. It has no internal pipx metadata. "
+            "Uninstall and install this package from its original source to fix it."
+        )
     try:
         if state.was_exposed:
             unexpose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
