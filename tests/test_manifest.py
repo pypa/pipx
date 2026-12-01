@@ -243,7 +243,9 @@ def test_sync_manifest_clears_app_and_lock_state(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-@pytest.mark.parametrize("lock_with_manifest", [True, False], ids=["manifest-sync", "install-force"])
+@pytest.mark.parametrize(
+    "lock_with_manifest", [pytest.param(True, id="manifest-sync"), pytest.param(False, id="install-force")]
+)
 @pytest.mark.parametrize("cooldown_days", [7, 0])
 def test_sync_manifest_preserves_cooldown_across_lock(
     *,
