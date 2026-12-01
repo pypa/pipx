@@ -375,6 +375,16 @@ def _render(arguments: Iterable[_PipArgument]) -> list[str]:
 
 
 def _absolute_paths(arguments: list[_PipArgument], base: Path) -> list[_PipArgument]:
+    for argument in arguments:
+        # an empty value usually comes from an unset variable, as in --find-links "$WHEELHOUSE", and Path("") is the
+        # working directory
+        if (
+            argument.value is not None
+            and not argument.value.strip()
+            and (argument.name in _PIP_ONE_SHOT_OPTIONS or argument.name in _PIP_SOURCE_PATH_OPTIONS)
+        ):
+            msg = f"{argument.name} is empty; pass a path or leave the option out"
+            raise PipxError(msg)
     # --group takes a group name, with an optional pyproject.toml path in front of it
     return [
         replace(argument, value=_absolute_path_value(argument.value, base))

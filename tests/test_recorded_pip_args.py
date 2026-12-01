@@ -188,6 +188,21 @@ def test_replayable_pip_args_resolves_relative_path_against_venv(tmp_path: Path,
     assert replayable_pip_args([option, "file"], tmp_path) == [option, str((tmp_path / "file").resolve())]
 
 
+@pytest.mark.parametrize(
+    "pip_args",
+    [
+        pytest.param(["--find-links="], id="find-links-equals"),
+        pytest.param(["--find-links", ""], id="find-links-separate"),
+        pytest.param(["-f", ""], id="find-links-short"),
+        pytest.param(["--project="], id="uv-project"),
+        pytest.param(["--requirement", "  "], id="requirement-blank"),
+    ],
+)
+def test_absolute_path_pip_args_rejects_empty_path(tmp_path: Path, pip_args: list[str]) -> None:
+    with pytest.raises(PipxError, match="is empty; pass a path or leave the option out"):
+        absolute_path_pip_args(pip_args, tmp_path)
+
+
 def test_absolute_path_pip_args_keeps_group_name(tmp_path: Path) -> None:
     assert absolute_path_pip_args(["--group", "dev"], tmp_path) == ["--group", "dev"]
 
