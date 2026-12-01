@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import os
 import shutil
@@ -1133,6 +1134,72 @@ def test_run_script_cooldown(
     )
 
     assert (output.read_text(encoding="utf-8"), "--uploaded-prior-to P7D" in caplog.text) == ("done", True)
+
+
+@pytest.fixture
+def dated_demodep_index(tmp_path: Path) -> Iterator[str]:
+    index = tmp_path / "index"
+    project = index / "simple" / "demodep"
+    project.mkdir(parents=True)
+    now = dt.datetime.now(dt.UTC)
+    files = []
+    for version, age in [("1.0", 30), ("2.0", 0)]:
+        wheel = write_wheel(index, "demodep", version)
+        files.append({
+            "filename": wheel.name,
+            "url": f"/{wheel.name}",
+            "hashes": {},
+            "upload-time": (now - dt.timedelta(days=age)).isoformat(),
+        })
+    (project / "index.html").write_text(
+        json.dumps({"meta": {"api-version": "1.1"}, "name": "demodep", "files": files}), encoding="utf-8"
+    )
+
+    class IndexHandler(SimpleHTTPRequestHandler):
+        def guess_type(self, path: str | os.PathLike[str]) -> str:
+            if os.fspath(path).endswith("index.html"):
+                return "application/vnd.pypi.simple.v1+json"
+            return super().guess_type(path)
+
+    with _serving(partial(IndexHandler, directory=str(index))) as port:
+        yield f"http://127.0.0.1:{port}/simple/"
+
+
+@pytest.mark.parametrize(
+    ("cooldown_args", "cooldown_env", "uv_settings"),
+    [
+        pytest.param(
+            ["--cooldown", "7"], "0", "# [tool.uv]\n# exclude-newer-package = { demodep = false }\n", id="flag"
+        ),
+        pytest.param([], "7", "# [tool.uv.exclude-newer-package]\n# demodep = false\n", id="env"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_rejects_uv_package_cooldown_override(
+    tmp_path: Path, dated_demodep_index: str, cooldown_args: list[str], cooldown_env: str, uv_settings: str
+) -> None:
+    script = tmp_path / "demo.py"
+    cmd = [sys.executable, "-m", "pipx", "run", "--backend", "uv", "--index-url", dated_demodep_index]
+    env = pipx_subprocess_env() | {"PIPX_COOLDOWN": cooldown_env}
+    header = '# /// script\n# dependencies = ["demodep"]\n'
+    body = "# ///\nfrom demodep import VERSION\nprint(VERSION)\n"
+    control_script = tmp_path / "control.py"
+    control_script.write_text(f"{header}# [tool.uv]\n# exclude-newer-package = {{}}\n{body}", encoding="utf-8")
+    control = subprocess.run(
+        [*cmd, *cooldown_args, str(control_script)], env=env, capture_output=True, text=True, check=False
+    )
+    assert (control.returncode, control.stdout) == (0, "1.0\n"), control.stderr
+
+    script.write_text(f"{header}{uv_settings}{body}", encoding="utf-8")
+    opted_out = subprocess.run(
+        [*cmd, "--cooldown", "0", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    assert (opted_out.returncode, opted_out.stdout) == (0, "2.0\n"), opted_out.stderr
+
+    result = subprocess.run([*cmd, *cooldown_args, str(script)], env=env, capture_output=True, text=True, check=False)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert "exclude-newer-package" in result.stderr
+    assert "cooldown" in result.stderr
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")

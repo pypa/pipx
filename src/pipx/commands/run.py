@@ -239,8 +239,14 @@ def _run_script(
     )
     cooldown_days: Final[int | None] = options.cooldown.days
 
-    if resolved_backend == UV and requirements is not None and not options.interpreter.python_args:
+    if resolved_backend == UV and metadata is not None and not options.interpreter.python_args:
         if script_source is not None:
+            if cooldown_days and metadata.has_uv_exclude_newer_package:
+                msg = (
+                    "The script sets `tool.uv.exclude-newer-package`, which overrides the pipx dependency cooldown. "
+                    "Remove the per-package cutoffs or pass `--cooldown 0` to opt out."
+                )
+                raise PipxError(msg)
             # uv keys its own script environment on the path alone and reuses it while it satisfies the script, so a
             # changed index or cooldown, or --refresh, would keep running what an earlier request installed
             script_venv_dir: Final[Path] = _get_temporary_venv_path(

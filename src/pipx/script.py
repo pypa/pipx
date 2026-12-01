@@ -257,8 +257,12 @@ def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
         # packaging quotes the requirement in its message, so chaining it would log the credentials with the traceback
         raise PipxError(msg) from None
 
+    tool = raw.get("tool")
+    uv_settings = tool.get("uv") if isinstance(tool, dict) else None
     return ScriptMetadata(
-        dependencies=tuple(normalized), requires_python=_normalize_requires_python(raw.get("requires-python"))
+        dependencies=tuple(normalized),
+        requires_python=_normalize_requires_python(raw.get("requires-python")),
+        has_uv_exclude_newer_package=isinstance(uv_settings, dict) and bool(uv_settings.get("exclude-newer-package")),
     )
 
 
@@ -268,10 +272,12 @@ class ScriptMetadata:
 
     :param dependencies: the requirements the script declares.
     :param requires_python: the Python version the script requires, or None.
+    :param has_uv_exclude_newer_package: whether the script declares per-package uv release cutoffs.
     """
 
     dependencies: tuple[str, ...]
     requires_python: str | None
+    has_uv_exclude_newer_package: bool = False
 
 
 def _normalize_requires_python(value: JsonValue) -> str | None:
