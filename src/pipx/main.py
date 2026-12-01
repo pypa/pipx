@@ -101,7 +101,7 @@ from pipx.options import (
     UninjectOptions,
     UpgradeOptions,
 )
-from pipx.package_specifier import valid_pypi_name
+from pipx.package_specifier import absolute_path_pip_args, valid_pypi_name
 from pipx.paths import (
     CTX,
     DEFAULT_PIPX_BIN_DIR,
@@ -2191,10 +2191,11 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
     )
     _validate_backend_available(backend)
 
+    pip_args: Final[list[str]] = get_pip_args(args)
     ctx: Final[_DispatchContext] = _DispatchContext(
         fetch_python=args.fetch_python if "fetch_python" in args else FetchPythonOptions.NEVER,
         verbose=bool(args.verbose) if "verbose" in args else False,
-        pip_args=get_pip_args(args),
+        pip_args=absolute_path_pip_args(pip_args, Path.cwd()) if pip_args else [],
         venv_args=["--system-site-packages"] if getattr(args, "system_site_packages", False) else [],
         venv_container=VenvContainer(CTX.venvs),
         skip_list=[canonicalize_name(name) for name in args.skip] if "skip" in args else [],

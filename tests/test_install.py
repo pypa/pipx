@@ -1810,6 +1810,36 @@ def test_preinstall(caplog: pytest.LogCaptureFixture) -> None:
     assert "black" in caplog.text
 
 
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize("relative", [True, False], ids=["relative", "absolute"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_preinstall_find_links(
+    backend: str, relative: bool, make_wheel: Callable[[dict[str, str]], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wheel: Final[Path] = make_wheel({
+        "foo_bar_x.py": "",
+        "foo_bar_x-1.dist-info/METADATA": "Metadata-Version: 2.1\nName: foo-bar-x\nVersion: 1\n",
+        "foo_bar_x-1.dist-info/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        "foo_bar_x-1.dist-info/RECORD": "",
+    })
+    wheel_dir: Final[Path] = wheel.parent / "wheel house"
+    wheel_dir.mkdir()
+    wheel.rename(wheel_dir / wheel.name)
+    monkeypatch.chdir(wheel.parent)
+    find_links: Final[str] = f"./{wheel_dir.name}" if relative else str(wheel_dir)
+
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        "--preinstall",
+        "foo-bar-x",
+        f'--pip-args=--find-links "{find_links}"',
+        PKG["pycowsay"]["spec"],
+    ])
+    assert Venv(CTX.venvs / "pycowsay").has_package("foo-bar-x")
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_preinstall_cooldown(package_cache_dir: Path, caplog: pytest.LogCaptureFixture) -> None:
     assert not run_pipx_cli([
