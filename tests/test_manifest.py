@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import json
 import signal
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
+from unittest.mock import Mock
 
 import pytest
 
 from harness import app_name, current_log_file, run_pipx_cli
 from pipx.commands import manifest as manifest_module
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
+from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
 
 if TYPE_CHECKING:
@@ -98,6 +101,40 @@ def test_sync_manifest_again_keeps_a_file_it_did_not_expose(write_manifest: Call
     assert not run_pipx_cli(["manifest", "sync", str(manifest)])
 
     assert (user_file.is_symlink(), user_file.read_text(encoding="utf-8")) == (False, "mine")
+
+
+@pytest.mark.parametrize("other_tools", [False, True], ids=["pinned-only", "mixed"])
+def test_sync_manifest_skips_pinned_tool(
+    write_manifest: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    other_tools: bool,
+) -> None:
+    (venv_dir := CTX.venvs / "pinned").mkdir(parents=True)
+    metadata = PipxMetadata(venv_dir)
+    metadata.main_package = replace(
+        metadata.main_package, package="pinned", package_or_url="pinned", package_version="1.0", pinned=True
+    )
+    metadata.write()
+    pinned_file = venv_dir / PIPX_INFO_FILENAME
+    original_metadata = pinned_file.read_bytes()
+    content = _manifest("pinned", "pinned", "expose = false\n")
+    if other_tools:
+        content = content.replace("[tool.pipx]", 'other = ["other"]\n\n[tool.pipx]')
+    manifest = write_manifest(content)
+    install = Mock(return_value=None)
+    monkeypatch.setattr(manifest_module, "_install_tool", install)
+
+    output_args = [] if other_tools else ["--output", "json"]
+    assert not run_pipx_cli(["manifest", "sync", str(manifest), *output_args])
+
+    assert [call.args[0].environment for call in install.call_args_list] == (["other"] if other_tools else [])
+    captured = capsys.readouterr()
+    assert "pipx unpin pinned" in captured.err
+    if not other_tools:
+        result = json.loads(captured.out)
+        assert (result["status"], result["data"]["environments"], result["errors"]) == ("success", [], [])
+    assert pinned_file.read_bytes() == original_metadata
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

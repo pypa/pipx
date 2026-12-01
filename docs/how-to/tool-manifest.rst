@@ -79,7 +79,10 @@ when a ``lock`` path resolves outside the manifest directory, through ``..``, ``
 
     $ pipx manifest sync ./pipx.toml
 
-``sync`` installs, upgrades, or downgrades each declared tool. The backend resolves unlocked specs on each run; locked
+``sync`` installs, upgrades, or downgrades each declared tool unless its main package is pinned with ``pipx pin``. A
+pinned tool is skipped; run ``pipx unpin ENVIRONMENT`` to let a later sync update it.
+
+For the tools being synced, the backend resolves unlocked specs on each run; locked
 entries install from the artifacts in their named PEP 751 files. Under the `pip <https://pip.pypa.io/>`__ backend, a
 locked entry needs pip 26.1 or newer; run ``pipx upgrade-shared`` when pipx reports an older one.
 
@@ -107,4 +110,4 @@ supply on the command line.
 
     $ pipx list --short
 
-Each declared tool appears at the version its group resolved to.
+Each declared tool appears at the version its group resolved to, or at its existing version if it was pinned.
