@@ -251,6 +251,7 @@ def write_wheel(
     *,
     module_code: str = "",
     provides_extra: tuple[str, ...] = (),
+    extra_files: dict[str, str] | None = None,
 ) -> Path:
     dist_info: Final[str] = f"{name}-{version}.dist-info"
     members: Final[dict[str, str]] = {
@@ -262,6 +263,7 @@ def write_wheel(
         ]),
         f"{dist_info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         f"{dist_info}/entry_points.txt": f"[console_scripts]\n{name} = {name}:VERSION\n",
+        **(extra_files or {}),
     }
     directory.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(wheel := directory / f"{name}-{version}-py3-none-any.whl", "w") as archive:

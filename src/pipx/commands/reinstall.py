@@ -55,11 +55,13 @@ from pipx.commands.inject import inject_dep
 from pipx.commands.install import install
 from pipx.commands.transaction import (
     REINSTALL_BACKUP_SUFFIX,
+    changing_exposed_resource,
     import_from_copy,
     is_unfinished,
     release_copy,
     rename_once_released,
     repoint_imports,
+    rollback_exposure_on_failure,
     runs_from_venv,
 )
 from pipx.fanout import fan_out, locked_in_order, uninterrupted
@@ -217,7 +219,7 @@ def reinstall(
     canonical_venv_dir: Final[Path] = venv_dir.with_name(canonicalize_name(venv_dir.name))
 
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # the whole rebuild must share one handler so any failure restores the backup
-        with force_replaces_only(old_resource_paths):
+        with rollback_exposure_on_failure(), force_replaces_only(old_resource_paths):
             installed: Final[OperationResult[InstallData]] = install(
                 canonical_venv_dir,
                 [venv.main_package_name],
@@ -268,16 +270,16 @@ def reinstall(
                 )
             )
 
-        new_resource_paths: Final[set[Path]] = _get_expected_reinstall_resource_paths(
-            Venv(canonical_venv_dir, verbose=options.verbose), options.local_bin_dir, options.local_man_dir
-        )
-        _remove_stale_reinstall_resources(
-            drop_links_taken_over(
-                drop_copies_claimed_elsewhere(old_resource_paths - new_resource_paths, venv.bin_path),
-                venv_dir,
-                canonical_venv_dir,
+            new_resource_paths: Final[set[Path]] = _get_expected_reinstall_resource_paths(
+                Venv(canonical_venv_dir, verbose=options.verbose), options.local_bin_dir, options.local_man_dir
             )
-        )
+            _remove_stale_reinstall_resources(
+                drop_links_taken_over(
+                    drop_copies_claimed_elsewhere(old_resource_paths - new_resource_paths, venv.bin_path),
+                    venv_dir,
+                    canonical_venv_dir,
+                )
+            )
     except PipxError:
         _restore_reinstall_backup(canonical_venv_dir, venv_dir, reinstall_backup_dir)
         give_back_shared_links(old_resource_paths, venv_dir)
@@ -430,7 +432,7 @@ def _get_expected_reinstall_resource_paths(venv: Venv, local_bin_dir: Path, loca
 
 def _remove_stale_reinstall_resources(resource_paths: set[Path]) -> None:
     for path in sorted(resource_paths):
-        with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(FileNotFoundError), changing_exposed_resource(path):
             safe_unlink(path)
 
 

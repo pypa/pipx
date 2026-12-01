@@ -11,17 +11,21 @@ __lazy_modules__ = [
     "tempfile",
 ]
 
+import logging
 import sys
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
-from shutil import copytree
-from tempfile import mkdtemp
+from shutil import copy2, copytree
+from stat import FILE_ATTRIBUTE_DIRECTORY
+from tempfile import TemporaryDirectory, mkdtemp
 from time import sleep
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from pipx.fanout import finished_on_interrupt, uninterrupted
 from pipx.paths import CTX
-from pipx.trash import rmdir
+from pipx.trash import rmdir, safe_unlink
 from pipx.util import PipxError
 from pipx.venv import VenvContainer
 
@@ -37,6 +41,110 @@ _BACKUP_SUFFIX: Final[str] = "-pipx-backup"
 REINSTALL_BACKUP_SUFFIX: Final[str] = "-pipx-reinstall"
 # filelock releases a lock it garbage collects, so the locks on copies the running pipx imports from live here
 _HELD_COPIES: Final[dict[Path, BaseFileLock]] = {}
+_LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+
+_EXPOSURE_CHANGES: Final[ContextVar[tuple[Path, dict[Path, _ExposureChange]] | None]] = ContextVar(
+    "exposure_changes", default=None
+)
+
+
+@contextmanager
+def rollback_exposure_on_failure(*, enabled: bool = True) -> Generator[None]:
+    """Undo changes to exposed resources if the enclosed operation fails.
+
+    :param enabled: whether to record changes for rollback.
+    :yields: nothing, while the enclosed operation runs.
+    """
+    if not enabled:
+        yield
+        return
+
+    changes: Final[dict[Path, _ExposureChange]] = {}
+    with TemporaryDirectory() as directory:
+        token = _EXPOSURE_CHANGES.set((Path(directory), changes))
+        try:
+            yield
+        except (Exception, KeyboardInterrupt):
+            with uninterrupted():
+                _restore_exposure(changes)
+            raise
+        finally:
+            _EXPOSURE_CHANGES.reset(token)
+
+
+def _restore_exposure(changes: dict[Path, _ExposureChange]) -> None:
+    for path, change in reversed(changes.items()):
+        try:
+            # Another command may have taken this name since the last change.
+            if _resource_identity(path) != change.current:
+                continue
+            safe_unlink(path)
+            if change.original is not None:
+                _copy_exposed_resource(change.original, path)
+        except OSError:
+            _LOGGER.exception("Could not restore exposed resource %s", path)
+
+
+def _resource_identity(path: Path) -> _ResourceIdentity | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return _ResourceIdentity(info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class _ResourceIdentity(NamedTuple):
+    device: int
+    inode: int
+    mode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+
+def _copy_exposed_resource(source: Path, destination: Path) -> None:
+    if source.is_symlink():
+        attributes = getattr(source.lstat(), "st_file_attributes", 0)
+        destination.symlink_to(source.readlink(), target_is_directory=bool(attributes & FILE_ATTRIBUTE_DIRECTORY))
+    else:
+        copy2(source, destination)
+
+
+@contextmanager
+def changing_exposed_resource(path: Path, *, partial: bool = False) -> Generator[None]:
+    """Record a change to an exposed resource for an active rollback.
+
+    :param path: the exposed file or link being changed.
+    :param partial: whether a failed operation can leave a partial write behind.
+    :yields: nothing, while the resource is changed.
+    """
+    if (journal := _EXPOSURE_CHANGES.get()) is None:
+        yield
+        return
+
+    directory, changes = journal
+    with uninterrupted():
+        before = _resource_identity(path)
+        previous = changes.get(path)
+        original = None
+        if previous is not None and before == previous.current:
+            original = previous.original
+        elif before is not None:
+            original = Path(mkdtemp(dir=directory)) / path.name
+            _copy_exposed_resource(path, original)
+        record = partial
+        try:
+            yield
+            record = True
+        finally:
+            if record and (after := _resource_identity(path)) != before:
+                changes[path] = _ExposureChange(original=original, current=after)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ExposureChange:
+    original: Path | None
+    current: _ResourceIdentity | None
 
 
 @contextmanager
@@ -284,6 +392,7 @@ def _is_held(lock: BaseFileLock) -> bool:
 __all__ = [
     "REINSTALL_BACKUP_SUFFIX",
     "VenvBackup",
+    "changing_exposed_resource",
     "empty_trash",
     "import_from_copy",
     "is_unfinished",
@@ -292,5 +401,6 @@ __all__ = [
     "release_copy",
     "rename_once_released",
     "repoint_imports",
+    "rollback_exposure_on_failure",
     "runs_from_venv",
 ]

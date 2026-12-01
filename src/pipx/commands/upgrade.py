@@ -49,7 +49,13 @@ from pipx.commands.common import (
 from pipx.commands.install import install as install_package
 from pipx.commands.outdated import inspect_outdated
 from pipx.commands.reinstall import reinstall
-from pipx.commands.transaction import is_unfinished, marked_unfinished, preserve_venv, runs_from_venv
+from pipx.commands.transaction import (
+    is_unfinished,
+    marked_unfinished,
+    preserve_venv,
+    rollback_exposure_on_failure,
+    runs_from_venv,
+)
 from pipx.fanout import fan_out, locked_in_order
 from pipx.interpreter import get_default_python
 from pipx.options import (
@@ -256,12 +262,12 @@ def _upgrade_venv_packages(
     if upgrading:
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
 
+    preserving: Final[bool] = upgrading and (
+        runs_from_venv(venv.root) or any(package.expected_apps for package in venv.package_metadata.values())
+    )
     with (
-        preserve_venv(
-            venv.root,
-            enabled=upgrading
-            and (runs_from_venv(venv.root) or any(package.expected_apps for package in venv.package_metadata.values())),
-        ),
+        preserve_venv(venv.root, enabled=preserving),
+        rollback_exposure_on_failure(enabled=preserving),
         marked_unfinished(venv.root),
     ):
         return _upgrade_packages(venv, main_pip_args, options, packages_to_upgrade=packages_to_upgrade)

@@ -12,6 +12,7 @@ __lazy_modules__ = [
     "pathlib",
     "pipx.backends",
     "pipx.backends.registry",
+    "pipx.commands.transaction",
     "pipx.fanout",
     "pipx.options",
     "pipx.package_specifier",
@@ -52,6 +53,7 @@ from packaging.utils import canonicalize_name
 
 from pipx.backends import PIP
 from pipx.backends.registry import env_default_backend, resolve_backend_name
+from pipx.commands.transaction import changing_exposed_resource
 from pipx.fanout import in_turn
 from pipx.options import ExposureOptions
 from pipx.package_specifier import local_project_name, parse_specifier_for_install, valid_pypi_name
@@ -570,7 +572,7 @@ def _symlink_package_resource(
 
     if force and _force_replaces(symlink_path) and (symlink_path.is_symlink() or not symlink_path.is_dir()):
         _LOGGER.info("Force is true. Removing %s.", symlink_path)
-        with suppress(FileNotFoundError, RuntimeError):
+        with suppress(FileNotFoundError, RuntimeError), changing_exposed_resource(symlink_path):
             symlink_path.unlink()
 
     exists: Final[bool] = symlink_path.exists()
@@ -594,10 +596,12 @@ def _symlink_package_resource(
         _LOGGER.info("Removing existing symlink %s because it points to a missing location", symlink_path)
         if symlink_path in _SHARED_RESOURCES.get():
             _DANGLING_TAKEN.get()[symlink_path] = (symlink_path.readlink(), path)
-        symlink_path.unlink()
+        with changing_exposed_resource(symlink_path):
+            symlink_path.unlink()
 
     existing_executable_on_path: Final[str | None] = which(name_suffixed) if executable else None
-    symlink_path.symlink_to(path)
+    with changing_exposed_resource(symlink_path):
+        symlink_path.symlink_to(path)
 
     if existing_executable_on_path:
         _LOGGER.warning(
@@ -667,9 +671,11 @@ def _copy_package_resource(dest_dir: Path, path: Path, *, force: bool, suffix: s
             _LOGGER.info("Refreshing %s from %s", dest, src)
         else:
             _LOGGER.warning("%s  Overwriting file %s with %s", HAZARD, dest, src)
-        safe_unlink(dest)
+        with changing_exposed_resource(dest):
+            safe_unlink(dest)
     if src.exists():
-        shutil.copy(src, dest)
+        with changing_exposed_resource(dest, partial=True):
+            shutil.copy(src, dest)
     return None
 
 
@@ -732,7 +738,8 @@ def _remove_resource_named_before_last_dot(dest_dir: Path, path: Path, suffix: s
                 filecmp.cmp(legacy, path, shallow=False) or _directory_id(path.parent) in _launcher_owner_ids(legacy)
             )
         if owned and drop_copies_claimed_elsewhere({legacy}, path.parent):
-            legacy.unlink()
+            with changing_exposed_resource(legacy):
+                legacy.unlink()
             _LOGGER.warning(
                 "%s  Renamed %s to %s, as pipx now puts --suffix at the end of app names", HAZARD, legacy.name, new_name
             )
@@ -821,7 +828,8 @@ def remove_stale_venv_resources(
     for path in sorted(
         drop_copies_claimed_elsewhere((previous_resource_paths - current_resource_paths) & owned, venv.bin_path)
     ):
-        safe_unlink(path)
+        with changing_exposed_resource(path):
+            safe_unlink(path)
 
 
 def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:

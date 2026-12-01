@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, run_pipx_cli, write_import_probe
+from harness import SKIP_IF_WINDOWS, app_name, run_pipx_cli, write_import_probe, write_wheel
 from package_info import PKG
-from pipx.commands import transaction
+from pipx.commands import common, transaction
 from pipx.commands.transaction import VenvBackup, preserve_venv
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
@@ -55,6 +55,72 @@ def _corrupt_then_fail(venv_dir: Path) -> None:
     (venv_dir / "marker").write_text("v2", encoding="utf-8")
     msg = "boom"
     raise PipxError(msg)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["upgrade", "--include-injected", "--force"], id="upgrade"),
+        pytest.param(["reinstall"], id="reinstall"),
+    ],
+)
+@pytest.mark.parametrize(
+    "symlinks", [pytest.param(True, id="links", marks=SKIP_IF_WINDOWS), pytest.param(False, id="copies")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_failed_rebuild_restores_exposed_resources(
+    tmp_path: Path, package_cache_dir: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], *, symlinks: bool
+) -> None:
+    monkeypatch.setattr(common, "can_symlink", lambda _directory: symlinks)
+    index: Final[Path] = tmp_path / "index"
+    _write_rebuild_wheel(index, "1.0", "old")
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{index}" --find-links="{package_cache_dir}"'
+    assert not run_pipx_cli(["install", pip_args, "--app", "tool", "tool"])
+    assert not run_pipx_cli(["inject", "tool", str(plugin)])
+
+    occupied: Final[Path] = CTX.bin_dir / app_name("occupied")
+    occupied.write_text("user file", encoding="utf-8")
+    before: Final[dict[Path, Path | bytes]] = _exposed_resources()
+    assert before.keys() == {
+        CTX.bin_dir / app_name("tool"),
+        CTX.bin_dir / app_name("old"),
+        occupied,
+        CTX.man_dir / "man1" / "old.1",
+        CTX.completion_dir / "bash-completion" / "completions" / "old",
+    }
+    _write_rebuild_wheel(index, "2.0", "new", "occupied")
+    plugin.unlink()
+
+    assert run_pipx_cli([*command, "tool"]) == 1
+
+    assert PipxMetadata(CTX.venvs / "tool").main_package.package_version == "1.0"
+    after: Final[dict[Path, Path | bytes]] = _exposed_resources()
+    assert after.keys() == before.keys()
+    assert after == before
+
+
+def _write_rebuild_wheel(directory: Path, version: str, changed: str, *extra_apps: str) -> None:
+    write_wheel(
+        directory,
+        "tool",
+        version,
+        extra_files={
+            f"tool-{version}.dist-info/entry_points.txt": "[console_scripts]\n"
+            + "".join(f"{name} = tool:VERSION\n" for name in ("tool", changed, *extra_apps)),
+            f"tool-{version}.data/data/share/man/man1/{changed}.1": f"manual {version}\n",
+            f"tool-{version}.data/data/share/bash-completion/completions/{changed}": f"complete {version}\n",
+        },
+    )
+
+
+def _exposed_resources() -> dict[Path, Path | bytes]:
+    return {
+        path: path.readlink() if path.is_symlink() else path.read_bytes()
+        for directory in (CTX.bin_dir, CTX.man_dir, CTX.completion_dir)
+        for path in directory.rglob("*")
+        if path.is_symlink() or path.is_file()
+    }
 
 
 def test_preserve_venv_without_upfront_copy_restores_a_removed_venv_on_failure(venv_dir: Path) -> None:
