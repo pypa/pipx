@@ -233,7 +233,7 @@ def _install_spec_venv(
             ):
                 inject(
                     venv_dir,
-                    [_generate_package_spec(inject_package)],
+                    [_generate_package_spec(inject_package, pin_bare_name=not inject_package.pinned)],
                     [],
                     InjectOptions(
                         pip_args=inject_pip_args,
@@ -241,10 +241,13 @@ def _install_spec_venv(
                         include_apps=inject_package.exposure.include_apps,
                         include_dependencies=inject_package.exposure.include_dependencies,
                         include_resources_from=inject_package.exposure.include_resources_from,
-                        force=options.existing.force,
+                        # A dependency of the main package can already be present at a different version.
+                        force=options.existing.force or inject_package.pinned,
+                        force_reinstall=options.existing.force,
                         with_suffix=inject_package.exposure.suffix == main_package.exposure.suffix,
                         cooldown_days=_first_cooldown(options.cooldown.days, inject_package.cooldown_days),
                         pinned=inject_package.pinned,
+                        pinned_version=inject_package.package_version if inject_package.pinned else None,
                     ),
                 )
     except PipxError as error:
@@ -985,12 +988,12 @@ class _InstalledPackage:
     backend: str
 
 
-def _generate_package_spec(package_info: PackageInfo) -> str:
+def _generate_package_spec(package_info: PackageInfo, *, pin_bare_name: bool = True) -> str:
     if not package_info.package_or_url:
         msg = f"A package spec is not available for {package_info.package}"
         raise PipxError(msg)
 
-    if package_info.package == package_info.package_or_url:
+    if pin_bare_name and package_info.package == package_info.package_or_url:
         return f"{package_info.package}=={package_info.package_version}"
     return package_info.package_or_url
 

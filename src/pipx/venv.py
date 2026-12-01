@@ -22,13 +22,16 @@ __lazy_modules__ = [
     "pipx.util",
     "pipx.wrap",
     "shutil",
+    "tempfile",
 ]
 
 import logging
 import shutil
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Final, NoReturn
 
 if TYPE_CHECKING:
@@ -43,7 +46,7 @@ if TYPE_CHECKING:
     from pipx.venv_inspect import VenvMetadata
 
 from packaging.utils import InvalidName, canonicalize_name
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 from pipx.backends.pip import subprocess_post_check_handle_pip_error
 from pipx.backends.registry import (
@@ -443,6 +446,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         expected_apps: Sequence[str] | None = None,
         lock_file: Path | None = None,
         pinned: bool | None = None,
+        required_version: str | None = None,
         cooldown_days: int | None = None,
         extra_requirements: Sequence[str] = (),
     ) -> VenvMetadata:
@@ -457,6 +461,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param expected_apps: the apps the package must provide, or None to check nothing.
         :param lock_file: the lock file the package is installed from.
         :param pinned: whether to pin the package, or None to keep its state.
+        :param required_version: an exact version required for this install, or None. Locked installs use the lock.
         :param cooldown_days: skip releases uploaded within this many days.
         :param extra_requirements: requirements to install with the package.
         :returns: the metadata of the environment after the installation.
@@ -480,6 +485,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 with (
                     animate(f"installing {package_descr}", do_animation=self.do_animation),
                     self.pipx_metadata.preserved(),
+                    _required_version_args(package_name, required_version) as version_args,
                 ):
                     process: Final[CompletedProcess[str]] = self.backend.install(
                         venv_root=self.root,
@@ -488,7 +494,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                             install_spec,
                             *(parse_specifier_for_install(spec, pip_args)[0] for spec in extra_requirements),
                         ],
-                        pip_args=install_pip_args,
+                        pip_args=[*install_pip_args, *version_args],
                         log_pip_errors=False,
                         verbose=self.verbose,
                     )
@@ -1019,6 +1025,24 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         if process.returncode:
             _LOGGER.error("%r failed", " ".join(redact_url_credentials(str(arg)) for arg in process.args))
         return ExitCode(process.returncode)
+
+
+@contextmanager
+def _required_version_args(package_name: str, version: str | None) -> Generator[list[str]]:
+    if version is None:
+        yield []
+        return
+    try:
+        name: Final[str] = canonicalize_name(package_name, validate=True)
+        required_version: Final[Version] = Version(version)
+    except (InvalidName, InvalidVersion) as error:
+        msg: Final[str] = f"Invalid package name or version in pinned injection metadata for {package_name!r}."
+        raise PipxError(msg) from error
+    with TemporaryDirectory() as directory:
+        constraint: Final[Path] = Path(directory) / "pipx-pin.txt"
+        # Arbitrary equality also excludes local builds of a pinned public release.
+        constraint.write_text(f"{name}==={required_version}\n", encoding="utf-8")
+        yield ["--constraint", str(constraint)]
 
 
 class _ChosenBackend:

@@ -14,8 +14,9 @@ Hold an installation at its current version so upgrades skip it until you unpin.
 
 ``pipx upgrade`` and ``pipx upgrade-all`` skip pinned environments, so the app and its dependencies keep their versions
 until you unpin. ``pipx reinstall`` refuses a pinned environment, and ``pipx reinstall-all`` reports it as an
-error. ``pipx install --force`` and ``pipx inject --force`` keep a package pinned, even when they install a different
-version.
+error. When only injected packages are pinned, rebuilding the environment reinstalls those packages at their recorded
+versions. ``pipx install-all`` also restores pinned injected packages at the versions in the exported metadata.
+``pipx install --force`` and ``pipx inject --force`` keep a package pinned, even when they install a different version.
 
 - ``pipx pin PACKAGE`` pins the main package and any injected packages in that environment.
 - ``pipx pin PACKAGE --injected-only`` leaves the main package upgradable but pins every injected package.

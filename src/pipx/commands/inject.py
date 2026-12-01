@@ -350,6 +350,7 @@ def _install_into(
             exposure=exposure,
             is_main_package=is_main_package,
             pinned=main_package.pinned if is_main_package else options.pinned,
+            required_version=options.pinned_version,
             cooldown_days=cooldown_days,
         )
         try:

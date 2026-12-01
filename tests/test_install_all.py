@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from packaging.utils import canonicalize_name
 
-from harness import SKIP_IF_WINDOWS, current_log_file, hold_first_venv_until_others_start, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, current_log_file, hold_first_venv_until_others_start, run_pipx_cli, write_wheel
 from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
@@ -110,6 +110,33 @@ def test_install_all_restores_pins(
 
     metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
     assert (metadata.main_package.pinned, metadata.injected_packages["black"].pinned) == expected_pins
+
+
+def test_install_all_restores_pinned_injected_version(
+    make_snapshot: Callable[[list[list[str]]], Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE", "1")
+    index: Final[Path] = tmp_path / "index"
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links "{index}"'
+    write_wheel(index, "tool", "1.0")
+    write_wheel(index, "plug", "1.0")
+    spec_file: Final[Path] = make_snapshot([
+        ["install", pip_args, "tool"],
+        ["inject", pip_args, "tool", "plug>=1"],
+        ["pin", "tool", "--injected-only"],
+    ])
+    write_wheel(index, "plug", "2.0")
+
+    assert not run_pipx_cli(["install-all", str(spec_file)])
+
+    venv_dir: Final[Path] = CTX.venvs / "tool"
+    plug = PipxMetadata(venv_dir).injected_packages["plug"]
+    assert (
+        sorted(path.name for path in venv_dir.rglob("plug-*.dist-info")),
+        plug.package_version,
+        plug.pinned,
+        plug.package_or_url,
+    ) == (["plug-1.0.dist-info"], "1.0", True, "plug>=1")
 
 
 @pytest.mark.parametrize(

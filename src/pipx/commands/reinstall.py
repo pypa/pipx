@@ -392,6 +392,7 @@ def _reinject_packages(
                 backend=backend,
                 cooldown_days=injected_package.cooldown_days,
                 pinned=injected_package.pinned,
+                pinned_version=injected_package.package_version if injected_package.pinned else None,
                 emit_output=False,
             ),
         )

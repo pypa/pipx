@@ -18,6 +18,7 @@ from harness import (
     app_name,
     mock_legacy_venv,
     module_version,
+    remove_venv_interpreter,
     run_pipx_cli,
     write_import_probe,
     write_wheel,
@@ -667,6 +668,59 @@ def test_reinstall_keeps_main_package_a_plugin_depends_on(tmp_path: Path) -> Non
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "tool"])
 
     assert module_version("tool") == "1.0"
+
+
+@pytest.mark.parametrize(
+    ("command", "spec", "backend"),
+    [
+        pytest.param("reinstall", "plug", "pip", id="bare"),
+        pytest.param(
+            "reinstall-all",
+            "plug[feature]>=1",
+            "uv",
+            id="range-with-extra",
+            marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH"),
+        ),
+        pytest.param("repair", "plug>=1", "pip", id="repair"),
+        pytest.param("upgrade", "plug>=1", "pip", id="upgrade-repair"),
+        pytest.param("reinstall", "plug==1.0", "pip", id="exact"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_preserves_pinned_injected_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, spec: str, backend: str
+) -> None:
+    monkeypatch.setenv("PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE", "1")
+    index: Final[Path] = tmp_path / "index"
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links "{index}"'
+    write_wheel(index, "tool", "1.0")
+    write_wheel(index, "plug", "1.0", provides_extra=("feature",))
+    write_wheel(index, "other", "1.0")
+    assert not run_pipx_cli(["install", "--backend", backend, pip_args, "tool"])
+    assert not run_pipx_cli(["inject", pip_args, "tool", spec, "other>=1"])
+    assert not run_pipx_cli(["pin", "tool", "--skip", "other"])
+    venv_dir: Final[Path] = CTX.venvs / "tool"
+    before: Final[PackageInfo] = PipxMetadata(venv_dir).injected_packages["plug"]
+    assert (before.package_or_url, before.package_version, before.pinned) == (spec, "1.0", True)
+    write_wheel(index, "plug", "2.0", provides_extra=("feature",))
+    write_wheel(index, "other", "2.0")
+
+    if command == "repair":
+        remove_venv_interpreter("tool")
+    if command == "upgrade":
+        (venv_dir / "pipx_unfinished").touch()
+    assert not run_pipx_cli([command] if command == "reinstall-all" else [command, "tool"])
+
+    packages: Final[dict[str, PackageInfo]] = PipxMetadata(venv_dir).injected_packages
+    plug: Final[PackageInfo] = packages["plug"]
+    assert (
+        sorted(path.name for path in venv_dir.rglob("plug-*.dist-info")),
+        plug.package_version,
+        plug.pinned,
+        plug.package_or_url,
+        packages["other"].package_version,
+        packages["other"].pinned,
+    ) == (["plug-1.0.dist-info"], "1.0", True, spec, "2.0", False)
 
 
 @SKIP_IF_WINDOWS

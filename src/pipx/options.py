@@ -173,6 +173,7 @@ class InjectOptions:
     :param backend: the backend that installs the package.
     :param cooldown_days: the cooldown in days applied to the new releases, or None.
     :param pinned: whether the environment is pinned, or None to keep the recorded state.
+    :param pinned_version: the exact version to restore when replaying a pinned injection, or None.
     :param emit_output: whether to emit output messages.
     """
 
@@ -187,6 +188,7 @@ class InjectOptions:
     backend: BackendOptions = DEFAULT_BACKEND_OPTIONS
     cooldown_days: int | None
     pinned: bool | None = None
+    pinned_version: str | None = None
     emit_output: bool = True
 
 
