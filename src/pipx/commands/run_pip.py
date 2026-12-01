@@ -47,16 +47,18 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
     with preserve_venv(venv_dir, enabled=runs_from_venv(venv_dir)):
         exit_code: Final[ExitCode] = venv.run_pip_get_exit_code(pip_args)
     if exit_code == 0:
-        _sync_main_package_metadata_after_runpip_install(venv, pip_args)
+        _sync_package_metadata_after_runpip_install(venv, pip_args)
     return exit_code
 
 
-def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str]) -> None:
-    main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
-    if main_package.package is None:
+def _sync_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str]) -> None:
+    main_package_name: Final[str | None] = venv.pipx_metadata.main_package.package
+    if pip_args[:1] != ["install"] or main_package_name is None:
         return
 
-    for package_spec, editable in install_specs(pip_args[1:]) if pip_args[:1] == ["install"] else []:
+    recorded_packages: Final[dict[str, PackageInfo]] = venv.package_metadata
+    recorded_names: Final[dict[str, str]] = {canonicalize_name(name): name for name in recorded_packages}
+    for package_spec, editable in install_specs(pip_args[1:]):
         package_name = package_name_from_spec(
             package_spec,
             str(venv.python_path),
@@ -64,23 +66,21 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
             verbose=venv.verbose,
             backend=BackendOptions(cli=venv.backend_name),
         )
-        if canonicalize_name(package_name) != canonicalize_name(main_package.package):
+        if (recorded_name := recorded_names.get(canonicalize_name(package_name))) is None:
             continue
 
+        package = recorded_packages[recorded_name]
         venv.update_package_metadata(
-            package_name=main_package.package,
+            package_name=recorded_name,
             package_or_url=package_spec,
-            pip_args=_updated_main_package_pip_args(main_package.pip_args, pip_args, editable=editable),
-            exposure=main_package.exposure,
-            is_main_package=True,
-            pinned=main_package.pinned,
+            pip_args=_updated_package_pip_args(package.pip_args, pip_args, editable=editable),
+            exposure=package.exposure,
+            is_main_package=recorded_name == main_package_name,
+            pinned=package.pinned,
         )
-        return
 
 
-def _updated_main_package_pip_args(
-    existing_pip_args: list[str], runpip_args: list[str], *, editable: bool
-) -> list[str]:
+def _updated_package_pip_args(existing_pip_args: list[str], runpip_args: list[str], *, editable: bool) -> list[str]:
     pip_args = [arg for arg in existing_pip_args if arg not in {"-e", "--editable"}]
     # pip resolved the new spec on the indexes this command named, so upgrade and reinstall must ask the same ones; it
     # read relative paths from the caller's directory, while pipx reads a recorded relative path against the venv

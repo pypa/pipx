@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, run_pipx_cli, write_wheel
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.venv import Venv
@@ -67,6 +67,57 @@ def test_runpip_install_refreshes_main_package_metadata(
 
     after = json.loads(metadata_path.read_text())["main_package"]
     assert (after["package_or_url"], after["pip_args"]) == (str(empty_project_wheel.resolve()), [])
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize(
+    "specs",
+    [
+        pytest.param(("tool==2.0", "unmanaged", "Demo_Plugin==2.0"), id="main-first"),
+        pytest.param(("Demo_Plugin==2.0", "unmanaged", "tool==2.0"), id="injected-first"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_install_refreshes_injected_package_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, specs: tuple[str, ...]
+) -> None:
+    old_index: Final[Path] = tmp_path / "old"
+    new_index: Final[Path] = tmp_path / "new"
+    initial_tool: Final[Path] = write_wheel(old_index, "tool", "1.0")
+    write_wheel(old_index, "demo_plugin", "1.0")
+    for package in ("tool", "demo_plugin"):
+        write_wheel(new_index, package, "2.0")
+    write_wheel(new_index, "unmanaged", "1.0")
+    old_args: Final[str] = "--pip-args=--no-index --find-links old"
+    monkeypatch.chdir(tmp_path)
+    assert not run_pipx_cli(["install", "--backend", backend, str(initial_tool)])
+    assert not run_pipx_cli(["inject", "--include-apps", old_args, "tool", "demo-plugin"])
+    assert not run_pipx_cli(["pin", "tool", "--injected-only"])
+
+    venv_dir: Final[Path] = CTX.venvs / "tool"
+    before: Final[PackageInfo] = PipxMetadata(venv_dir).injected_packages["demo-plugin"]
+    assert (before.package_or_url, before.package_version, before.pip_args) == (
+        "demo-plugin",
+        "1.0",
+        ["--no-index", "--find-links", str(old_index)],
+    )
+
+    assert not run_pipx_cli(["runpip", "tool", "install", "--no-index", "--find-links", "new", *specs])
+    assert Venv(venv_dir).get_venv_metadata_for_package("demo-plugin", set()).package_version == "2.0"
+
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    assert metadata.injected_packages.keys() == {"demo-plugin"}
+    injected: Final[PackageInfo] = metadata.injected_packages["demo-plugin"]
+    assert injected.package_version == "2.0"
+    expected_args: Final[list[str]] = ["--no-index", "--find-links", str(new_index)]
+    assert (injected.package_or_url, injected.pip_args) == ("demo-plugin==2.0", expected_args)
+    assert (injected.exposure, injected.pinned) == (before.exposure, True)
+    main: Final[PackageInfo] = metadata.main_package
+    assert (main.package_or_url, main.package_version, main.pip_args) == ("tool==2.0", "2.0", expected_args)
+
+    monkeypatch.chdir(CTX.home)
+    assert not run_pipx_cli(["reinstall", "tool"])
+    assert PipxMetadata(venv_dir).injected_packages["demo-plugin"].package_version == "2.0"
 
 
 @pytest.mark.parametrize(
