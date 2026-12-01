@@ -15,6 +15,7 @@ __lazy_modules__ = [
 
 import logging
 import os
+import re
 from shutil import which
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NoReturn
@@ -36,6 +37,9 @@ if TYPE_CHECKING:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
+# uv splits commas outside brackets unless the next non-whitespace character starts a version constraint.
+_UV_WITH_COMMA: Final[re.Pattern[str]] = re.compile(r"\[[^][]*\]|(,(?![ \t\n\r\f\v]*[!=<>~]))")
+
 _UV_FORMAT_CONTROL_FLAG_MAP: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     "--no-binary": ("--no-binary", "--no-binary-package"),
     "--only-binary": ("--no-build", "--no-build-package"),
@@ -54,6 +58,11 @@ _UV_VALUE_FLAG_MAP: Final[MappingProxyType[str, str]] = MappingProxyType({
     "-f": "-f",
     "--trusted-host": "--allow-insecure-host",
 })
+
+
+def uv_with_preserves_requirements(dependencies: list[str]) -> bool:
+    """Return whether uv's list parser can take each dependency as one requirement."""
+    return not any(match[1] for dependency in dependencies for match in _UV_WITH_COMMA.finditer(dependency))
 
 
 def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> NoReturn:
@@ -224,4 +233,5 @@ __all__ = [
     "run_script_via_uv_run",
     "run_via_uv_tool_run",
     "translate_pip_args_for_uv",
+    "uv_with_preserves_requirements",
 ]

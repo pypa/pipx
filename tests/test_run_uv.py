@@ -354,6 +354,41 @@ def test_run_cli_format_control_reset(exec_mock: MockType, tmp_path: Path, route
     assert "--no-build" not in command
 
 
+@pytest.mark.parametrize("route", ["tool", "script"])
+@pytest.mark.usefixtures("fake_uv")
+def test_run_cli_preserves_valid_with_arguments(exec_mock: MockType, tmp_path: Path, route: str) -> None:
+    script = tmp_path / "demo.py"
+    script.write_text("# /// script\n# dependencies = []\n# ///\nprint('hi')\n", encoding="utf-8")
+    app = str(script) if route == "script" else "demo"
+    with_args = ["--with", "plugin[one,two]>=1, <2", "--with", "other"]
+
+    with pytest.raises(RuntimeError, match="exec"):
+        run_pipx_cli(["run", "--backend", "uv", *with_args, app])
+
+    command = exec_mock.call_args.args[0]
+    start = command.index("--with")
+    assert command[start : start + len(with_args)] == with_args
+
+
+@pytest.mark.parametrize("route", ["tool", "script"])
+@pytest.mark.usefixtures("fake_uv")
+def test_run_cli_rejects_multiple_packages_in_one_with(
+    exec_mock: MockType, tmp_path: Path, capsys: pytest.CaptureFixture[str], route: str
+) -> None:
+    script = tmp_path / "demo.py"
+    script.write_text("# /// script\n# dependencies = []\n# ///\nprint('hi')\n", encoding="utf-8")
+    app = str(script) if route == "script" else "demo"
+    dependency = "plugin==1.0,other"
+
+    def unexpected_exec(command: list[str], **_kwargs: object) -> NoReturn:
+        pytest.fail(f"Unexpected uv command: {command}")
+
+    exec_mock.side_effect = unexpected_exec
+    assert run_pipx_cli(["run", "--backend", "uv", "--with", dependency, app]) == 1
+    assert capsys.readouterr().err == f"Unable to parse package spec: {dependency}\n"
+    exec_mock.assert_not_called()
+
+
 @pytest.mark.parametrize(("flag", "uv_flag"), [("--only-binary", "--no-build"), ("--no-binary", "--no-binary")])
 @pytest.mark.parametrize(
     ("values", "packages"),

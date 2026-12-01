@@ -55,7 +55,7 @@ from packaging.utils import canonicalize_name
 from pipx.backends import UV
 from pipx.backends.registry import resolve_backend_name
 from pipx.commands.common import package_name_from_spec
-from pipx.commands.run_uv import run_script_via_uv_run, run_via_uv_tool_run
+from pipx.commands.run_uv import run_script_via_uv_run, run_via_uv_tool_run, uv_with_preserves_requirements
 from pipx.options import ExposureOptions
 from pipx.package_specifier import absolute_path_pip_args, resolve_local_path
 from pipx.paths import CTX
@@ -103,6 +103,9 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
     # the resolved backend only picks the route, uv tool run or a venv; the venv still gets the CLI and environment
     # values apart, so it attributes the backend to the right source
     resolved_backend, _ = resolve_backend_name(cli_value=options.backend.cli, env_value=options.backend.env)
+    if resolved_backend == UV and options.dependencies:
+        # Parse each --with value as one spec before choosing how to pass it to uv.
+        options = replace(options, dependencies=[resolve_local_path(spec) for spec in options.dependencies])
     # uv cannot discover inferred app names or pipx.run entry points before installing the package
     use_uvx: Final[bool] = (
         resolved_backend == UV
@@ -110,6 +113,7 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
         and not options.interpreter.python_args
         and not infer_app_name
         and _can_use_uvx_for_spec(app, spec)
+        and uv_with_preserves_requirements(options.dependencies)
     )
 
     if spec is None and (content := maybe_script_content(app, is_path=options.lookup.is_path)) is not None:
@@ -240,7 +244,7 @@ def _run_script(
     cooldown_days: Final[int | None] = options.cooldown.days
 
     if resolved_backend == UV and requirements is not None and not options.interpreter.python_args:
-        if script_source is not None:
+        if script_source is not None and uv_with_preserves_requirements(options.dependencies):
             # uv keys its own script environment on the path alone and reuses it while it satisfies the script, so a
             # changed index or cooldown, or --refresh, would keep running what an earlier request installed
             script_venv_dir: Final[Path] = _get_temporary_venv_path(
@@ -259,18 +263,19 @@ def _run_script(
                     run_venv_dir,
                     replace(options, interpreter=replace(options.interpreter, python=python)),
                 )
-        # URL and named-pipe content has no path on disk to hand to ``uv run --script``
-        _LOGGER.warning(
-            pipx_wrap(
-                f"""
-                {HAZARD}  Script content is not a local file; building a
-                pipx-managed venv via the uv backend instead of `uv run
-                --script`. The uv cache and uv-managed Python features
-                will not apply to this run.
-                """,
-                subsequent_indent=" " * 4,
+        if script_source is None:
+            # URL and named-pipe content has no path on disk to hand to ``uv run --script``
+            _LOGGER.warning(
+                pipx_wrap(
+                    f"""
+                    {HAZARD}  Script content is not a local file; building a
+                    pipx-managed venv via the uv backend instead of `uv run
+                    --script`. The uv cache and uv-managed Python features
+                    will not apply to this run.
+                    """,
+                    subsequent_indent=" " * 4,
+                )
             )
-        )
 
     if not requirements:
         _exec_script(Path(python), content, options.app_args, options.interpreter.python_args)

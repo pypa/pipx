@@ -279,7 +279,7 @@ def _parse_specifier(package_spec: str) -> _ParsedPackage:
         return _Url(url=package_spec)
 
     package_path_str, package_extras_str = _split_path_extras(package_spec)
-    if (package_path := Path(package_path_str).expanduser()).exists():
+    if package_path_str and (package_path := Path(package_path_str).expanduser()).exists():
         return _LocalPath(path=f"{package_path.resolve()}{package_extras_str}")
 
     msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"

@@ -62,6 +62,7 @@ from pipx.package_specifier import (
     parse_specifier_for_install,
     parse_specifier_for_metadata,
     recordable_pip_args,
+    resolve_local_path,
     valid_pypi_name,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
@@ -486,7 +487,13 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                         venv_python=self._installer_python,
                         requirements=[
                             install_spec,
-                            *(parse_specifier_for_install(spec, pip_args)[0] for spec in extra_requirements),
+                            # Keep markers on uv --with requirements when run falls back to a managed environment.
+                            *(
+                                resolve_local_path(spec)
+                                if self.backend_name == "uv"
+                                else parse_specifier_for_install(spec, pip_args)[0]
+                                for spec in extra_requirements
+                            ),
                         ],
                         pip_args=install_pip_args,
                         log_pip_errors=False,

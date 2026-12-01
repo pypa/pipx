@@ -1527,6 +1527,34 @@ def test_run_with() -> None:
     assert list(CTX.venv_cache.rglob("black-*.dist-info"))
 
 
+@pytest.mark.parametrize("route", ["tool", "script"])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_uv_with_comma_in_direct_reference(empty_project_wheel: Path, tmp_path: Path, route: str) -> None:
+    (wheel_dir := tmp_path / "one,two").mkdir()
+    wheel = wheel_dir / empty_project_wheel.name
+    shutil.copyfile(empty_project_wheel, wheel)
+    wheel_url = wheel.as_uri().replace("%2C", ",")
+    script = tmp_path / "demo.py"
+    script.write_text("# /// script\n# dependencies = []\n# ///\nprint('hi')\n", encoding="utf-8")
+    app = [str(script)] if route == "script" else ["pycowsay", "hello"]
+
+    run_pipx_cli_exit(
+        [
+            "run",
+            "--backend",
+            "uv",
+            "--with",
+            f"empty-project @ {wheel_url}",
+            "--with",
+            "unavailable-package; sys_platform == 'one,two'",
+            *app,
+        ],
+        assert_exit=0,
+    )
+
+    assert list(CTX.venv_cache.rglob("empty_project-*.dist-info"))
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_with_cooldown(
     package_cache_dir: Path, empty_project_wheel: Path, caplog: pytest.LogCaptureFixture
