@@ -31,6 +31,9 @@ Narrow or reshape it:
 Add ``--include-injected`` to upgrade injected packages alongside the main app. Pass ``--install`` to install the
 package spec when it is missing rather than error.
 
+For an app installed from a package index, pass a version specifier such as ``pipx upgrade 'black<26'`` to limit
+which releases pipx can select for that app.
+
 pipx exposes any apps, manual pages, and shell completions the new version adds, and removes the ones it no longer
 ships, so ``pipx list`` and ``PIPX_BIN_DIR`` match the upgraded package. ``upgrade-all`` and ``pipx install --upgrade``
 do the same.

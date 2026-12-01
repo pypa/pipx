@@ -60,7 +60,12 @@ from pipx.options import (
     OutdatedOptions,
     ReinstallOptions,
 )
-from pipx.package_specifier import parse_specifier_for_upgrade, trusted_recorded_pip_args, valid_pypi_name
+from pipx.package_specifier import (
+    get_version_specifier,
+    parse_specifier_for_upgrade,
+    trusted_recorded_pip_args,
+    valid_pypi_name,
+)
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -88,28 +93,31 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 def upgrade(venv_dirs: dict[str, Path], options: UpgradeOptions) -> OperationResult[UpgradeData]:
     """Upgrade the packages of the given environments, each under its lock.
 
-    :param venv_dirs: the environment directories, keyed by the package spec each was installed from.
+    :param venv_dirs: the environment directories, keyed by the package spec requested for each upgrade.
     :param options: the options of the upgrade.
     :returns: the result listing the upgraded packages.
     """
-    results: Final[list[_PackageUpgradeResult]] = []
+    results: Final[list[tuple[_PackageUpgradeResult, str]]] = []
     install_messages: Final[list[OutputMessage]] = []
 
     for package_spec, venv_dir in venv_dirs.items():
         with VenvContainer(venv_dir.parent).venv_lock(venv_dir) as venv_lock:
-            results.extend(
-                _upgrade_venv(
-                    venv_dir, options, package_spec=package_spec, venv_lock=venv_lock, messages=install_messages
-                )
+            package_results = _upgrade_venv(
+                venv_dir, options, package_spec=package_spec, venv_lock=venv_lock, messages=install_messages
             )
+        version_specifier = get_version_specifier(package_spec)
+        results.extend((result, version_specifier) for result in package_results)
 
-    package_results: Final[tuple[_PackageUpgradeResult, ...]] = tuple(results)
     return OperationResult(
         command=("upgrade",),
-        data=UpgradeData(packages=package_results, skipped=()),
+        data=UpgradeData(packages=tuple(result for result, _ in results), skipped=()),
         messages=(
             *install_messages,
-            *(message for result in package_results for message in _package_messages(result, upgrading_all=False)),
+            *(
+                message
+                for result, version_specifier in results
+                for message in _package_messages(result, upgrading_all=False, version_specifier=version_specifier)
+            ),
         ),
     )
 
@@ -172,7 +180,9 @@ def _upgrade_venv(
         messages=messages,
     )
     _validate_venv_for_upgrade(venv_dir, venv)
-    return _upgrade_venv_packages(venv, options, packages_to_upgrade=None)
+    return _upgrade_venv_packages(
+        venv, options, packages_to_upgrade=None, main_version_specifier=get_version_specifier(package_spec)
+    )
 
 
 def _repaired_venv(
@@ -230,7 +240,11 @@ def _validate_venv_for_upgrade(venv_dir: Path, venv: Venv) -> None:
 
 
 def _upgrade_venv_packages(
-    venv: Venv, options: UpgradeOptions, *, packages_to_upgrade: Collection[str] | None
+    venv: Venv,
+    options: UpgradeOptions,
+    *,
+    packages_to_upgrade: Collection[str] | None,
+    main_version_specifier: str = "",
 ) -> tuple[_PackageUpgradeResult, ...]:
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     if main_package.lock_file is not None:
@@ -264,7 +278,13 @@ def _upgrade_venv_packages(
         ),
         marked_unfinished(venv.root),
     ):
-        return _upgrade_packages(venv, main_pip_args, options, packages_to_upgrade=packages_to_upgrade)
+        return _upgrade_packages(
+            venv,
+            main_pip_args,
+            options,
+            packages_to_upgrade=packages_to_upgrade,
+            main_version_specifier=main_version_specifier,
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -295,6 +315,7 @@ def _upgrade_packages(
     options: UpgradeOptions,
     *,
     packages_to_upgrade: Collection[str] | None,
+    main_version_specifier: str,
 ) -> tuple[_PackageUpgradeResult, ...]:
     package_names: Final[list[str]] = [venv.main_package_name]
     if options.include_injected:
@@ -336,8 +357,8 @@ def _upgrade_packages(
             venv,
             package_name,
             selected_pip_args[package_name],
-            force=options.force,
-            cooldown_days=cooldown_days,
+            options,
+            version_specifier=main_version_specifier if package_name == venv.main_package_name else "",
         )
         if package_name in selected
         else _package_result(
@@ -353,9 +374,9 @@ def _upgrade_package(
     venv: Venv,
     package_name: str,
     pip_args: list[str],
+    options: UpgradeOptions,
     *,
-    force: bool,
-    cooldown_days: int | None,
+    version_specifier: str,
 ) -> _PackageUpgradeResult:
     package_metadata: Final[PackageInfo] = venv.package_metadata[package_name]
     if package_metadata.package_or_url is None:
@@ -364,10 +385,11 @@ def _upgrade_package(
     if package_metadata.pinned:
         return _package_result(venv, package_name, _UpgradeStatus.PINNED)
 
+    cooldown_days: Final[int | None] = options.cooldown.days
     previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir)
     venv.upgrade_package(
         package_name,
-        parse_specifier_for_upgrade(package_metadata.package_or_url),
+        parse_specifier_for_upgrade(package_metadata.package_or_url, version_specifier=version_specifier),
         pip_args,
         exposure=package_metadata.exposure,
         is_main_package=package_name == venv.main_package_name,
@@ -378,7 +400,7 @@ def _upgrade_package(
     upgraded_metadata: Final[PackageInfo] = venv.package_metadata[package_name]
     validate_expected_apps(venv, package_name, upgraded_metadata.expected_apps)
     if venv.pipx_metadata.exposure_enabled:
-        expose_package_resources(upgraded_metadata, CTX.bin_dir, CTX.man_dir, force=force)
+        expose_package_resources(upgraded_metadata, CTX.bin_dir, CTX.man_dir, force=options.force)
         remove_stale_venv_resources(previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir)
 
     return _PackageUpgradeResult(
@@ -435,7 +457,9 @@ class UpgradeData(OperationData):
     skipped: tuple[_SkippedUpgrade, ...]
 
 
-def _package_messages(result: _PackageUpgradeResult, *, upgrading_all: bool) -> tuple[OutputMessage, ...]:
+def _package_messages(
+    result: _PackageUpgradeResult, *, upgrading_all: bool, version_specifier: str = ""
+) -> tuple[OutputMessage, ...]:
     if result.status is _UpgradeStatus.LOCKED:
         return (OutputMessage(text=locked_package_message(result.environment)),)
     if result.status is _UpgradeStatus.PINNED:
@@ -464,16 +488,16 @@ def _package_messages(result: _PackageUpgradeResult, *, upgrading_all: bool) -> 
             if not result.injected and not is_script_spec(result.source):
                 message += _index_reinstall_hint(result)
             return (OutputMessage(text=message),)
-        return (
-            OutputMessage(
-                text=pipx_wrap(
-                    f"""
-                    {result.package} is already at latest version {result.previous_version}
-                    (location: {result.location})
-                    """
-                )
-            ),
-        )
+        if version_specifier and not result.injected:
+            message = (
+                f"{result.package} is unchanged at version {result.version} (requested {version_specifier}, "
+                f"location: {result.location})"
+            )
+        else:
+            message = (
+                f"{result.package} is already at latest version {result.previous_version} (location: {result.location})"
+            )
+        return (OutputMessage(text=pipx_wrap(message)),)
     return (
         OutputMessage(
             text=pipx_wrap(

@@ -395,6 +395,68 @@ def test_upgrade_specifier(capsys: pytest.CaptureFixture[str]) -> None:
     assert f"upgraded package isort from {PKG['isort']['spec'].split('==')[-1]} to" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("operand", "flags", "succeeds"),
+    [
+        pytest.param("isort==5.6.4", [], True, id="exact"),
+        pytest.param("isort<=5.6.4", ["--install"], True, id="install-range"),
+        pytest.param("isort==0", [], False, id="unavailable"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_existing_honors_requested_version(operand: str, flags: list[str], succeeds: bool) -> None:
+    assert not run_pipx_cli(["upgrade", "--install", PKG["isort"]["spec"]])
+    venv_dir: Final[Path] = CTX.venvs / "isort"
+    assert PipxMetadata(venv_dir).main_package.package_version == "5.6.4"
+
+    result: Final[int] = run_pipx_cli(["upgrade", *flags, operand])
+
+    assert (result == 0, PipxMetadata(venv_dir).main_package.package_version) == (succeeds, "5.6.4")
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_uv_applies_version_only_to_main_package(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    index: Final[Path] = tmp_path / "index"
+    write_wheel(index, "tool", "1.0", provides_extra=("feature",))
+    write_wheel(index, "tool", "2.0", provides_extra=("feature",))
+    write_wheel(index, "plug", "1.0")
+    write_wheel(index, "plug", "2.0")
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links {index}"
+    assert not run_pipx_cli(["install", "--backend", "uv", "--suffix=_test", pip_args, "tool[feature]==2.0"])
+    assert not run_pipx_cli(["inject", pip_args, "tool-test", "plug==1.0"])
+
+    assert not run_pipx_cli(["upgrade", "--include-injected", "tool_test<2"])
+
+    venv_dir: Final[Path] = CTX.venvs / "tool-test"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    assert (
+        metadata.main_package.package_version,
+        metadata.main_package.package_or_url,
+        metadata.injected_packages["plug"].package_version,
+    ) == ("1.0", "tool[feature]<2", "2.0")
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["upgrade", "tool_test<2"])
+    assert "tool_test is unchanged at version 1.0 (requested <2," in capsys.readouterr().out
+    assert not run_pipx_cli(["upgrade", "tool-test"])
+    assert PipxMetadata(venv_dir).main_package.package_version == "2.0"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_version_specifier_refuses_direct_source(
+    capsys: pytest.CaptureFixture[str], empty_project_wheel: Path
+) -> None:
+    assert not run_pipx_cli(["install", str(empty_project_wheel)])
+    venv_dir: Final[Path] = CTX.venvs / "empty-project"
+    before: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+
+    assert run_pipx_cli(["upgrade", "empty-project==0"])
+
+    assert "Version specifiers are only supported" in capsys.readouterr().err
+    assert PipxMetadata(venv_dir).main_package == before
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_missing_interpreter(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])

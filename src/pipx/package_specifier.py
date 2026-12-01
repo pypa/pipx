@@ -772,13 +772,30 @@ def parse_specifier_for_metadata(package_spec: str) -> str:
     return _parsed_package_to_package_or_url(_parse_specifier(package_spec), remove_version_specifiers=False)
 
 
-def parse_specifier_for_upgrade(package_spec: str) -> str:
-    """Return the package spec with its version specifiers removed, for upgrades.
+def parse_specifier_for_upgrade(package_spec: str, *, version_specifier: str = "") -> str:
+    """Return the package spec for an upgrade, replacing any recorded version specifier.
 
-    :param package_spec: the spec whose version specifiers are dropped.
-    :returns: the spec without version specifiers.
+    :param package_spec: the recorded spec whose version specifier is replaced.
+    :param version_specifier: the version specifier requested for this upgrade, if any.
+    :returns: the spec with the requested version specifier.
+    :raises PipxError: when a version specifier is requested for a package installed from a direct source.
     """
-    return _parsed_package_to_package_or_url(_parse_specifier(package_spec), remove_version_specifiers=True)
+    parsed: Final[_ParsedPackage] = _parse_specifier(package_spec)
+    if version_specifier and not (isinstance(parsed, _Pep508) and parsed.requirement.url is None):
+        msg = "Version specifiers are only supported when upgrading packages installed from a package index."
+        raise PipxError(msg)
+    return _parsed_package_to_package_or_url(parsed, remove_version_specifiers=True) + version_specifier
+
+
+def get_version_specifier(package_spec: str) -> str:
+    """Return the version specifier of a package index requirement.
+
+    :param package_spec: the operand to inspect.
+    :returns: the version specifier, or an empty string if there is none.
+    """
+    if (requirement := _requirement(package_spec)) is not None and not _is_archive_name(requirement.name):
+        return str(requirement.specifier)
+    return ""
 
 
 def source_without_extras(package_spec: str) -> str:
@@ -1069,6 +1086,7 @@ __all__ = [
     "extract_index_options",
     "fix_package_name",
     "get_extras",
+    "get_version_specifier",
     "install_specs",
     "local_project_name",
     "package_spec_satisfied",
