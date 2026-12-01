@@ -46,7 +46,7 @@ from pipx.redact import redact_command_line, redact_url_credentials
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Generator, Iterator, Sequence
     from concurrent.futures import Future
     from contextvars import Token
 
@@ -368,27 +368,41 @@ class _StreamChannel:
 
 def _tee_subprocess_output(source: int, destination: TextIO, chunks: list[str]) -> None:
     write_error: OSError | UnicodeError | None = None
-    pending_carriage_return: bool = False
-    for decoded in chain(
-        codecs.iterdecode(iter(lambda: _read_stream(source), b""), "utf-8", errors="replace"),
-        (None,),
-    ):
-        chunk = ("\r" if pending_carriage_return else "") + (decoded or "")
-        if decoded is not None:
-            # hold a trailing \r back until the next read shows whether it starts a \r\n
-            pending_carriage_return = chunk.endswith("\r")
-            chunk = (chunk[:-1] if pending_carriage_return else chunk).replace("\r\n", "\n")
-        if not chunk:
+    pending_line: list[str] = []
+    for chunk in chain(_decoded_subprocess_output(source), ("",)):
+        if chunk:
+            chunks.append(chunk)
+        if write_error is not None:
             continue
-        chunks.append(chunk)
-        if write_error is None:
+        # A URL may cross reads. Wait for the end of the line or progress update before printing it.
+        end = max(chunk.rfind("\r"), chunk.rfind("\n")) + 1
+        if chunk and not end:
+            pending_line.append(chunk)
+            continue
+        pending_line.append(chunk[:end])
+        output = "".join(pending_line)
+        pending_line[:] = [chunk[end:]]
+        if output:
             try:
-                destination.write(chunk)
+                destination.write(redact_url_credentials(output))
                 destination.flush()
             except (OSError, UnicodeError) as error:
                 write_error = error
     if write_error is not None:
         raise write_error
+
+
+def _decoded_subprocess_output(source: int) -> Iterator[str]:
+    pending_carriage_return = False
+    for decoded in codecs.iterdecode(iter(lambda: _read_stream(source), b""), "utf-8", errors="replace"):
+        chunk = f"\r{decoded}" if pending_carriage_return else decoded
+        # Hold a trailing \r until the next read shows whether it starts a \r\n.
+        pending_carriage_return = chunk.endswith("\r")
+        chunk = (chunk[:-1] if pending_carriage_return else chunk).replace("\r\n", "\n")
+        if chunk:
+            yield chunk
+    if pending_carriage_return:
+        yield "\r"
 
 
 def _read_stream(source: int) -> bytes:

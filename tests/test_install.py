@@ -245,14 +245,25 @@ def _served_archive_spec(project: Path) -> Generator[str, None, None]:
     archive: Final[Path] = Path(
         shutil.make_archive(str(project.parent / "empty-project-0.1.0"), "zip", project.parent, project.name)
     )
-    handler: Final[partial[SimpleHTTPRequestHandler]] = partial(SimpleHTTPRequestHandler, directory=str(project.parent))
+    with _served_file_url(archive) as url:
+        yield url
+
+
+@contextmanager
+def _served_file_url(path: Path) -> Generator[str, None, None]:
+    handler: Final[partial[_QuietFileHandler]] = partial(_QuietFileHandler, directory=str(path.parent))
     # not http.server.HTTPServer: its bind resolves the host name, which stalls for 30 s on macOS CI runners
     with ThreadingTCPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            yield f"http://127.0.0.1:{server.server_address[1]}/{archive.name}"
+            yield f"http://127.0.0.1:{server.server_address[1]}/{path.name}"
         finally:
             server.shutdown()
+
+
+class _QuietFileHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:  # ruff:ignore[builtin-argument-shadowing]  # stdlib API
+        pass
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1465,6 +1476,44 @@ def test_install_verbose_masks_index_credentials(
 
     output: Final[str] = capsys.readouterr().err + current_log_file().read_text(encoding="utf-8")
     assert ("****:****@127.0.0.1" in output, "s3cr3t" in output) == (True, False)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize("flags", [pytest.param([], id="plain"), pytest.param(["--verbose"], id="verbose")])
+def test_install_masks_url_query_token(
+    dotted_app_wheel: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    with _served_file_url(dotted_app_wheel) as url:
+        spec: Final[str] = f"{url}?private_token=glpat-test-token&download=1"
+        assert not run_pipx_cli(["install", "--backend", "uv", *flags, spec])
+
+    captured = capsys.readouterr()
+    log: Final[str] = current_log_file().read_text(encoding="utf-8")
+    assert PipxMetadata(CTX.venvs / "foo-bar-x").main_package.package_or_url == spec
+    assert "glpat-test-token" not in captured.out + captured.err + log
+    assert f"{url}?private_token=****&download=1" in log
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize("flags", [pytest.param([], id="plain"), pytest.param(["--verbose"], id="verbose")])
+@pytest.mark.parametrize(
+    "delimiter", [pytest.param("/", id="slash"), pytest.param("?", id="question-mark"), pytest.param("#", id="hash")]
+)
+def test_install_masks_unescaped_index_password(
+    capsys: pytest.CaptureFixture[str], delimiter: str, flags: list[str]
+) -> None:
+    password: Final[str] = f"test{delimiter}password"
+    index_url: Final[str] = f"http://deploy:{password}@127.0.0.1:9/simple"
+    assert run_pipx_cli(["install", "--backend", "uv", *flags, "--index-url", index_url, "pycowsay"]) == 1
+
+    captured = capsys.readouterr()
+    log_file: Final[Path] = current_log_file()
+    log: Final[str] = log_file.read_text(encoding="utf-8")
+    error_log: Final[str] = log_file.with_stem(f"{log_file.stem}_uv_errors").read_text(encoding="utf-8")
+    assert password not in captured.out + captured.err + log + error_log
+    assert "http://****:****@127.0.0.1:9/simple" in log
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")

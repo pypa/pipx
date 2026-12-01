@@ -44,3 +44,37 @@ from pipx.redact import redact_url_credentials
 )
 def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None:
     assert redact_url_credentials(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "https://user:p%2Fa@host/path@tag?q=a%26b&Private-Token=a%26b&%74oken=b==&token=#sha256=abc",
+            "https://****:****@host/path@tag?q=a%26b&Private-Token=****&%74oken=****&token=#sha256=abc",
+            id="userinfo-query-and-fragment",
+        ),
+        pytest.param(
+            "https://host:443/path@tag?email=a@b#token=fragment",
+            "https://host:443/path@tag?email=a@b#token=fragment",
+            id="at-after-port",
+        ),
+        pytest.param(
+            "https://[::1]:443/path@tag?token=abc",
+            "https://[::1]:443/path@tag?token=****",
+            id="ipv6-host",
+        ),
+        pytest.param(
+            "'https://deploy:p/a?b#c@part@host:443/path@tag?token=abc' and \"https://other?sig=xyz\"",
+            "'https://****:****@host:443/path@tag?token=****' and \"https://other?sig=****\"",
+            id="multiple-delimiters-and-urls",
+        ),
+        pytest.param(
+            "see https://host:invalid/path then user@host and token=outside",
+            "see https://host:invalid/path then user@host and token=outside",
+            id="non-url-text",
+        ),
+    ],
+)
+def test_redact_url_credentials_preserves_url_structure(text: str, expected: str) -> None:
+    assert redact_url_credentials(text) == expected

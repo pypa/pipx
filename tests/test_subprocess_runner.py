@@ -520,3 +520,14 @@ def test_run_subprocess_masks_url_credentials_in_output(stream: str) -> None:
     ])
 
     assert getattr(process, stream).strip() == redact_url_credentials(url)
+
+
+def test_run_subprocess_masks_streamed_url_across_reads(capsys: pytest.CaptureFixture[str]) -> None:
+    prefix: Final[str] = f"{'x' * (8 * 1024 - len(' https:'))} "
+    text: Final[str] = f"{prefix}https://host?token=streamed-secret"
+    process: Final[subprocess.CompletedProcess[str]] = run_subprocess(
+        [sys.executable, "-c", f"print({text!r}, end='')"], stream_output=True
+    )
+
+    expected: Final[str] = f"{prefix}https://host?token=****"
+    assert (capsys.readouterr().out, process.stdout) == (expected, expected)
