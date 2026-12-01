@@ -1811,10 +1811,16 @@ def test_preinstall(caplog: pytest.LogCaptureFixture) -> None:
 
 
 @pytest.mark.parametrize("backend", ["pip", "uv"])
-@pytest.mark.parametrize("relative", [pytest.param(True, id="relative"), pytest.param(False, id="absolute")])
+@pytest.mark.parametrize(
+    "find_links_template",
+    [pytest.param("./{wheel_dir.name}", id="relative"), pytest.param("{wheel_dir}", id="absolute")],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_preinstall_find_links(
-    backend: str, relative: bool, make_wheel: Callable[[dict[str, str]], Path], monkeypatch: pytest.MonkeyPatch
+    backend: str,
+    find_links_template: str,
+    make_wheel: Callable[[dict[str, str]], Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     wheel: Final[Path] = make_wheel({
         "foo_bar_x.py": "",
@@ -1826,7 +1832,7 @@ def test_preinstall_find_links(
     wheel_dir.mkdir()
     wheel.rename(wheel_dir / wheel.name)
     monkeypatch.chdir(wheel.parent)
-    find_links: Final[str] = f"./{wheel_dir.name}" if relative else str(wheel_dir)
+    find_links: Final[str] = find_links_template.format(wheel_dir=wheel_dir)
 
     assert not run_pipx_cli([
         "install",
