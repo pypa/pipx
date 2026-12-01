@@ -41,7 +41,7 @@ from pipx.commands.common import (
 )
 from pipx.commands.transaction import marked_unfinished, preserve_venv, runs_from_venv
 from pipx.options import ExposureOptions
-from pipx.package_specifier import add_extras, get_extras, source_without_extras, trusted_recorded_pip_args
+from pipx.package_specifier import add_extras, get_extras, source_without_extras, with_recorded_index
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.result import (
@@ -311,9 +311,7 @@ def _install_into(
     is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     pip_args: Final[list[str]] = (
-        options.pip_args or trusted_recorded_pip_args(main_package.pip_args, venv_dir)
-        if is_main_package
-        else options.pip_args
+        with_recorded_index(options.pip_args, main_package.pip_args, venv_dir) if is_main_package else options.pip_args
     )
     exposure: Final[ExposureOptions] = (
         main_package.exposure

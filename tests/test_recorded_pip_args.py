@@ -11,9 +11,11 @@ from harness import SKIP_IF_WINDOWS
 from pipx.package_specifier import (
     absolute_path_pip_args,
     extract_index_options,
+    kept_recorded_pip_args,
     recordable_pip_args,
     replayable_pip_args,
     trusted_recorded_pip_args,
+    with_recorded_index,
 )
 from pipx.util import PipxError
 
@@ -316,3 +318,70 @@ def test_trusted_recorded_pip_args_keeps_value_without_shared_source(shared_dir:
     recorded: Final[list[str]] = [argument.format(shared=shared_dir) for argument in pip_args]
 
     assert trusted_recorded_pip_args(recorded, shared_dir.parent) == recorded
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "recorded", "expected"),
+    [
+        pytest.param([], ["-i", "https://i.example", "--pre"], ["-i", "https://i.example", "--pre"], id="no-pip-args"),
+        pytest.param(["--no-cache-dir"], ["-i", "https://i.example", "--pre"], ["-i", "https://i.example"], id="other"),
+        pytest.param(["-c", "c.txt"], ["--no-index", "-f", "/wheels"], ["--no-index", "-f", "/wheels"], id="offline"),
+        pytest.param(
+            ["--find-links", "/new"],
+            ["--index-url", "https://i.example", "-f", "/old"],
+            ["--index-url", "https://i.example"],
+            id="find-links",
+        ),
+        pytest.param(
+            ["--trusted-host", "i.example"],
+            ["--index-url=https://i.example", "--extra-index-url", "https://e.example"],
+            ["--index-url=https://i.example", "--extra-index-url", "https://e.example"],
+            id="trusted-host",
+        ),
+        pytest.param(
+            ["--index", "https://n.example"],
+            ["--default-index", "https://i.example", "--extra-index-url", "https://e.example"],
+            ["--default-index", "https://i.example"],
+            id="extra-index",
+        ),
+        pytest.param(
+            ["--index-strategy", "first-index"],
+            ["--index", "https://i.example", "--index-strategy", "unsafe-best-match"],
+            ["--index", "https://i.example"],
+            id="uv-index-strategy",
+        ),
+        pytest.param(["--index-url", "https://n.example"], ["-i", "https://i.example", "-f", "/w"], [], id="index"),
+        pytest.param(["-i", "https://n.example"], ["--default-index", "https://i.example"], [], id="short-index"),
+        pytest.param(["--default-index=https://n.example"], ["--index-url", "https://i.example"], [], id="uv-index"),
+        pytest.param(["--pypi-url", "https://n.example"], ["--index-url", "https://i.example"], [], id="pypi-url"),
+        pytest.param(["--no-index", "-f", "/wheels"], ["--extra-index-url", "https://e.example"], [], id="no-index"),
+    ],
+)
+def test_kept_recorded_pip_args(pip_args: list[str], recorded: list[str], expected: list[str]) -> None:
+    assert kept_recorded_pip_args(pip_args, recorded) == expected
+
+
+def test_with_recorded_index_keeps_index_in_front(tmp_path: Path) -> None:
+    recorded: Final[list[str]] = ["--index-url", "https://index.example/simple", "--pre"]
+
+    assert with_recorded_index(["--no-cache-dir"], recorded, tmp_path) == [
+        "--index-url",
+        "https://index.example/simple",
+        "--no-cache-dir",
+    ]
+
+
+@SKIP_IF_WINDOWS
+def test_with_recorded_index_refuses_kept_index_others_can_change(shared_dir: Path) -> None:
+    recorded: Final[list[str]] = ["--index-url", f"{shared_dir.as_uri()}/simple"]
+
+    with pytest.raises(PipxError, match="refusing to replay the recorded --index-url"):
+        with_recorded_index(["--no-cache-dir"], recorded, shared_dir.parent)
+
+
+@SKIP_IF_WINDOWS
+def test_with_recorded_index_accepts_replaced_index_others_can_change(shared_dir: Path) -> None:
+    recorded: Final[list[str]] = ["--index-url", f"{shared_dir.as_uri()}/simple"]
+    pip_args: Final[list[str]] = ["--index-url", "https://index.example/simple"]
+
+    assert with_recorded_index(pip_args, recorded, shared_dir.parent) == pip_args

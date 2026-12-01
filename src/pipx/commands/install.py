@@ -64,9 +64,11 @@ from pipx.options import (
 )
 from pipx.package_specifier import (
     changeable_by_others,
+    kept_recorded_pip_args,
     package_spec_satisfied,
     translate_pip_args,
     trusted_recorded_pip_args,
+    with_recorded_index,
 )
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata, load_spec_file
@@ -182,9 +184,9 @@ def _install_spec_venv(
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:
         package_pip_args: Final[list[list[str]]] = (
-            [options.pip_args or trusted_recorded_pip_args(package.pip_args, venv_dir) for package in packages]
-            if options.pip_args or options.backend.cli in {None, venv_metadata.backend}
-            else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli)
+            [with_recorded_index(options.pip_args, package.pip_args, venv_dir) for package in packages]
+            if options.backend.cli in {None, venv_metadata.backend}
+            else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli, options.pip_args)
         )
         with locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock:
             package_cooldown: Final[int | None] = _resolve_cooldown(
@@ -284,12 +286,16 @@ def _distrusted_interpreter(python: Path) -> str | None:
 
 
 def _translate_recorded_pip_args(
-    venv_metadata: PipxMetadata, packages: list[PackageInfo], backend: str
+    venv_metadata: PipxMetadata, packages: list[PackageInfo], backend: str, pip_args: list[str]
 ) -> list[list[str]]:
     # recorded pip args can hold options only the recording backend accepts, such as pip's --progress-bar
     environment: Final[str] = f"{venv_metadata.main_package.package}{venv_metadata.main_package.exposure.suffix}"
     translations: Final[list[tuple[list[str], list[str]]]] = [
-        translate_pip_args(trusted_recorded_pip_args(package.pip_args, venv_metadata.venv_dir), backend, environment)
+        translate_pip_args(
+            trusted_recorded_pip_args(kept_recorded_pip_args(pip_args, package.pip_args), venv_metadata.venv_dir),
+            backend,
+            environment,
+        )
         for package in packages
     ]
     if dropped := list(
@@ -308,7 +314,7 @@ def _translate_recorded_pip_args(
             " ".join(dropped),
             f"; translated for {backend}: {' '.join(kept)}" if kept else "",
         )
-    return [translated for translated, _ in translations]
+    return [[*translated, *pip_args] for translated, _ in translations]
 
 
 def _resolve_cooldown(
@@ -811,9 +817,7 @@ def _upgrade_existing_venv(
         return reason, (OutputMessage(text=message),)
 
     with preserve_venv(venv.root, enabled=bool(build.expected_apps)):
-        main_pip_args: Final[list[str]] = options.pip_args or trusted_recorded_pip_args(
-            package_metadata.pip_args, venv.root
-        )
+        main_pip_args: Final[list[str]] = with_recorded_index(options.pip_args, package_metadata.pip_args, venv.root)
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
         venv.upgrade_packaging_libraries(main_pip_args)
         previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(

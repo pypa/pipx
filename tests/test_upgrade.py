@@ -770,6 +770,16 @@ def test_upgrade_pip_args(upgrade_args: list[str], expected_args: list[str]) -> 
     assert PipxMetadata(CTX.venvs / "pycowsay").main_package.pip_args == expected_args
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_pip_args_keep_recorded_index(package_cache_dir: Path) -> None:
+    index_args: Final[list[str]] = ["--no-index", f"--find-links={package_cache_dir}"]
+    assert not run_pipx_cli(["install", "pycowsay", f"--pip-args={' '.join(index_args)} --no-cache-dir"])
+
+    assert not run_pipx_cli(["upgrade", "pycowsay", "--pip-args=--no-deps"])
+
+    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.pip_args == [*index_args, "--no-deps"]
+
+
 @pytest.mark.parametrize(
     ("command", "expected_options", "expected_cooldowns"),
     [
