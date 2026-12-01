@@ -25,7 +25,7 @@ from pipx.backends.uv import PIP_TO_UV_INDEX_FLAGS, UvBackend, resolve_uv_binary
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.subprocess_runner import exec_app
-from pipx.util import PipxError
+from pipx.util import PipxError, cli_operand_path
 from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
@@ -216,7 +216,7 @@ def run_script_via_uv_run(script_path: Path, venv_dir: Path, options: RunOptions
         cmd += ["--with", dependency]
     cmd += translate_pip_args_for_uv(options.pip_args)
     cmd += UvBackend.cooldown_args(options.cooldown.days)
-    cmd += [str(script_path), *options.app_args]
+    cmd += [cli_operand_path(script_path), *options.app_args]
     exec_app(cmd, env={**os.environ, "VIRTUAL_ENV": str(venv_dir)})
 
 

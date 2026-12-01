@@ -166,9 +166,23 @@ def reject_empty_index(pip_args: Sequence[str]) -> None:
             raise PipxError(msg)
 
 
+def cli_operand_path(path: Path) -> str:
+    """Return ``path`` in a form a command-line parser will not treat as an option.
+
+    :param path: the filesystem path to pass as a command operand.
+    :returns: ``path`` as a string, prefixed with the current directory when it would otherwise start with ``-``.
+
+    ``Path("./-q")`` and ``Path("-q")`` both stringify to ``-q``, which Python and uv then consume as a flag.
+    """
+    rendered = os.fspath(path)
+    # Path(".") / "-q" stringifies back to "-q", so join the prefix as text
+    return f".{os.sep}{rendered}" if rendered.startswith("-") else rendered
+
+
 __all__ = [
     "InstalledNameMismatchError",
     "PipxError",
+    "cli_operand_path",
     "full_package_description",
     "get_pypackage_bin_path",
     "get_venv_paths",

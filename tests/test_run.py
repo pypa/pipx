@@ -1520,6 +1520,38 @@ def test_run_uv_dash_app_is_not_a_uv_option() -> None:
     run_pipx_cli_exit(["run", "--backend", "uv", "--", "-n", "pycowsay", "hi"], assert_exit=2)
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.parametrize(
+    "run_args",
+    [
+        pytest.param([f".{os.sep}-q", "submission.py"], id="dot-slash"),
+        pytest.param(["--path", f".{os.sep}-q", "submission.py"], id="path-option"),
+        pytest.param(["--", "-q", "submission.py"], id="bare-dash"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_dash_prefixed_script_is_not_an_option(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    backend: str,
+    run_args: list[str],
+) -> None:
+    # Path("./-q") and Path("-q") both stringify to -q, which Python and uv then read as a flag (#2545)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-q").write_text(
+        "# /// script\n# dependencies = []\n# ///\n"
+        "import sys\n"
+        'print("counted", len(open(sys.argv[1], encoding="utf-8").read()), "characters in", sys.argv[1])\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "submission.py").write_text('print("SUBMISSION EXECUTED")\n', encoding="utf-8")
+
+    run_pipx_cli_exit(["run", "--backend", backend, *run_args], assert_exit=0)
+
+    assert capfd.readouterr().out.splitlines()[-1] == "counted 29 characters in submission.py"
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_with() -> None:
     run_pipx_cli_exit(["run", "--refresh", "--with", "black", "pycowsay", "--help"])
