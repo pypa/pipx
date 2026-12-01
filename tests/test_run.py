@@ -210,6 +210,30 @@ def test_no_cache_removes_cached_venv(caplog: pytest.LogCaptureFixture) -> None:
     assert "Removing cached venv" in caplog.text
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_no_cache_rebuilds_entry_point_venv(empty_project: Path, backend: str) -> None:
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject
+        .read_text(encoding="utf-8")
+        .replace('scripts.empty-project = "empty_project.main:cli"\n', "")
+        .replace("empty_project.main:cli", "empty_project.main:main"),
+        encoding="utf-8",
+    )
+    command: Final[list[str]] = ["run", "--backend", backend, "--spec", str(empty_project)]
+    run_pipx_cli_exit([*command, "empty-project"], assert_exit=0)
+    venv_dir: Final[Path] = next(path for path in CTX.venv_cache.iterdir() if path.is_dir())
+    marker: Final[Path] = venv_dir / "marker"
+    marker.touch()
+
+    run_pipx_cli_exit([*command, "empty-project"], assert_exit=0)
+    assert marker.exists()
+
+    run_pipx_cli_exit([*command, "--no-cache", "empty-project"], assert_exit=0)
+    assert not marker.exists()
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_refresh_rebuilds_cached_environment() -> None:
     run_pipx_cli_exit(["run", "pycowsay", "cowsay", "args"])
