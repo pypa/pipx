@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import pytest
 
@@ -282,6 +282,36 @@ def test_trusted_recorded_pip_args_refuses_local_index_others_can_change(shared_
 def test_trusted_recorded_pip_args_refuses_sticky_dir(sticky_dir: Path, tmp_path: Path, pip_args: list[str]) -> None:
     with pytest.raises(PipxError, match=re.escape(f"another account can change {sticky_dir},")):
         trusted_recorded_pip_args([argument.format(sticky=sticky_dir) for argument in pip_args], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+def test_trusted_recorded_pip_args_refuses_directory_a_shared_group_can_write(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    wheels: Final[Path] = tmp_path.resolve() / "wheels"
+    wheels.mkdir()
+    wheels.chmod(0o775)
+    group: Final[Any] = mocker.Mock(gr_mem=["colleague"])
+    mocker.patch("grp.getgrgid", return_value=group, autospec=True)
+    mocker.patch("pwd.getpwnam", return_value=mocker.Mock(pw_uid=os.geteuid() + 1), autospec=True)
+    mocker.patch("pwd.getpwall", return_value=[], autospec=True)
+
+    with pytest.raises(PipxError, match=re.escape(f"another account can change {wheels},")):
+        trusted_recorded_pip_args(["--find-links", str(wheels)], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+def test_trusted_recorded_pip_args_keeps_directory_only_the_user_shares_with_its_group(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    wheels: Final[Path] = tmp_path.resolve() / "wheels"
+    wheels.mkdir()
+    wheels.chmod(0o775)
+    own: Final[Any] = mocker.Mock(pw_uid=os.geteuid(), pw_gid=wheels.stat().st_gid)
+    mocker.patch("grp.getgrgid", return_value=mocker.Mock(gr_mem=[]), autospec=True)
+    mocker.patch("pwd.getpwall", return_value=[own], autospec=True)
+
+    assert trusted_recorded_pip_args(["--find-links", str(wheels)], tmp_path) == ["--find-links", str(wheels)]
 
 
 @SKIP_IF_WINDOWS
