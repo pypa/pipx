@@ -685,17 +685,26 @@ def test_reinstall_restores_venv_on_sigterm_to_pipx_alone(
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "rollback_signal",
+    [
+        pytest.param(signal.SIGINT, id="sigint"),
+        pytest.param(getattr(signal, "SIGQUIT", signal.SIGINT), id="sigquit"),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env", "signal_handlers")
 def test_reinstall_finishes_the_restore_through_a_second_signal(
-    mocker: MockerFixture, before_venv_subprocess: Callable[[Path, Callable[[], None]], None]
+    mocker: MockerFixture, before_venv_subprocess: Callable[[Path, Callable[[], None]], None], rollback_signal: int
 ) -> None:
+    # Give SIGQUIT an observable fallback without terminating pytest on the unfixed code.
+    signal.signal(rollback_signal, signal.default_int_handler)
     assert not run_pipx_cli(["install", "pycowsay"])
     metadata_before: Final[str] = (record := CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME).read_text()
     before_venv_subprocess(CTX.venvs / "pycowsay", lambda: os.kill(os.getpid(), signal.SIGTERM))
 
     def rmdir_then_interrupt(path: Path, *, safe_rm: bool = True) -> None:
         rmdir(path, safe_rm=safe_rm)
-        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(rollback_signal)
 
     mocker.patch.object(reinstall_module, "rmdir", autospec=True, side_effect=rmdir_then_interrupt)
 

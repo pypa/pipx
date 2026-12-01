@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -28,7 +29,7 @@ from harness import (
     unwrap_log_text,
 )
 from package_info import PKG
-from pipx import main, shared_libs
+from pipx import fanout, main, shared_libs
 from pipx.constants import EXIT_CODE_OK
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
@@ -2230,6 +2231,39 @@ def test_install_keyboard_interrupt_removes_environment(mocker: MockerFixture) -
         run_pipx_cli(["install", "pycowsay"]),
         (CTX.venvs / "pycowsay").exists(),
     ) == (1, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env", "signal_handlers")
+def test_install_rolls_back_on_sigquit(dotted_app_wheel: Path, mocker: MockerFixture) -> None:
+    if shutil.which("uv") is None:
+        pytest.skip("needs the uv binary")
+    # Keep the test runner alive if pipx does not install a handler for SIGQUIT.
+    signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+    communicate = subprocess.Popen.communicate
+    stop = mocker.spy(fanout, "stop_process_group")
+    installers: Final[list[subprocess.Popen[str]]] = []
+
+    def interrupt_install(
+        process: subprocess.Popen[str],
+        input: str | None = None,  # ruff:ignore[builtin-argument-shadowing]  # match Popen.communicate
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
+        if process.args[1:3] == ["pip", "install"]:
+            # Deliver the signal once pipx has registered the installer process.
+            installers.append(process)
+            signal.raise_signal(signal.SIGQUIT)
+        return communicate(process, input, timeout)
+
+    mocker.patch.object(subprocess.Popen, "communicate", autospec=True, side_effect=interrupt_install)
+
+    assert (
+        run_pipx_cli(["install", "--backend", "uv", str(dotted_app_wheel)]),
+        (CTX.venvs / "foo-bar-x").exists(),
+        (CTX.bin_dir / app_name("tool3.12")).exists(),
+    ) == (1, False, False)
+    assert len(installers) == 1
+    stop.assert_called_once_with(installers[0])
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
