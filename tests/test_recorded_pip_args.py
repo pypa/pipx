@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
@@ -16,6 +16,10 @@ from pipx.package_specifier import (
     trusted_recorded_pip_args,
 )
 from pipx.util import PipxError
+
+if sys.platform != "win32":
+    import grp
+    import pwd
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -291,13 +295,20 @@ def test_trusted_recorded_pip_args_refuses_directory_a_shared_group_can_write(
     wheels: Final[Path] = tmp_path.resolve() / "wheels"
     wheels.mkdir()
     wheels.chmod(0o775)
-    group: Final[Any] = mocker.Mock(gr_mem=["colleague"])
-    mocker.patch("grp.getgrgid", return_value=group, autospec=True)
-    mocker.patch("pwd.getpwnam", return_value=mocker.Mock(pw_uid=os.geteuid() + 1), autospec=True)
+    mocker.patch("grp.getgrgid", return_value=_group(["colleague"]), autospec=True)
+    mocker.patch("pwd.getpwnam", return_value=_account(os.geteuid() + 1, 0), autospec=True)
     mocker.patch("pwd.getpwall", return_value=[], autospec=True)
 
     with pytest.raises(PipxError, match=re.escape(f"another account can change {wheels},")):
         trusted_recorded_pip_args(["--find-links", str(wheels)], tmp_path)
+
+
+def _group(members: list[str]) -> grp.struct_group:
+    return grp.struct_group(("wheels", "x", 0, members))
+
+
+def _account(uid: int, gid: int) -> pwd.struct_passwd:
+    return pwd.struct_passwd(("colleague", "x", uid, gid, "", "/", "/bin/sh"))
 
 
 @SKIP_IF_WINDOWS
@@ -307,9 +318,8 @@ def test_trusted_recorded_pip_args_keeps_directory_only_the_user_shares_with_its
     wheels: Final[Path] = tmp_path.resolve() / "wheels"
     wheels.mkdir()
     wheels.chmod(0o775)
-    own: Final[Any] = mocker.Mock(pw_uid=os.geteuid(), pw_gid=wheels.stat().st_gid)
-    mocker.patch("grp.getgrgid", return_value=mocker.Mock(gr_mem=[]), autospec=True)
-    mocker.patch("pwd.getpwall", return_value=[own], autospec=True)
+    mocker.patch("grp.getgrgid", return_value=_group([]), autospec=True)
+    mocker.patch("pwd.getpwall", return_value=[_account(os.geteuid(), wheels.stat().st_gid)], autospec=True)
 
     assert trusted_recorded_pip_args(["--find-links", str(wheels)], tmp_path) == ["--find-links", str(wheels)]
 
