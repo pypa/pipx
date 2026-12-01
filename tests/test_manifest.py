@@ -6,7 +6,6 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
-from unittest.mock import Mock
 
 import pytest
 
@@ -103,38 +102,54 @@ def test_sync_manifest_again_keeps_a_file_it_did_not_expose(write_manifest: Call
     assert (user_file.is_symlink(), user_file.read_text(encoding="utf-8")) == (False, "mine")
 
 
-@pytest.mark.parametrize("other_tools", [pytest.param(False, id="pinned-only"), pytest.param(True, id="mixed")])
-def test_sync_manifest_skips_pinned_tool(
-    write_manifest: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    other_tools: bool,
-) -> None:
+@pytest.fixture
+def pinned_metadata_file() -> Path:
     (venv_dir := CTX.venvs / "pinned").mkdir(parents=True)
     metadata = PipxMetadata(venv_dir)
     metadata.main_package = replace(
         metadata.main_package, package="pinned", package_or_url="pinned", package_version="1.0", pinned=True
     )
     metadata.write()
-    pinned_file = venv_dir / PIPX_INFO_FILENAME
-    original_metadata = pinned_file.read_bytes()
-    content = _manifest("pinned", "pinned", "expose = false\n")
-    if other_tools:
-        content = content.replace("[tool.pipx]", 'other = ["other"]\n\n[tool.pipx]')
-    manifest = write_manifest(content)
-    install = Mock(return_value=None)
-    monkeypatch.setattr(manifest_module, "_install_tool", install)
+    return venv_dir / PIPX_INFO_FILENAME
 
-    output_args = [] if other_tools else ["--output", "json"]
-    assert not run_pipx_cli(["manifest", "sync", str(manifest), *output_args])
 
-    assert [call.args[0].environment for call in install.call_args_list] == (["other"] if other_tools else [])
+def test_sync_manifest_skips_pinned_tool_json(
+    write_manifest: Callable[[str], Path],
+    pinned_metadata_file: Path,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = pinned_metadata_file.read_bytes()
+    manifest = write_manifest(_manifest("pinned", "pinned", "expose = false\n"))
+    install = mocker.patch.object(manifest_module, "_install_tool", autospec=True, return_value=None)
+
+    assert not run_pipx_cli(["manifest", "sync", str(manifest), "--output", "json"])
+
+    install.assert_not_called()
+    assert pinned_metadata_file.read_bytes() == original
     captured = capsys.readouterr()
     assert "pipx unpin pinned" in captured.err
-    if not other_tools:
-        result = json.loads(captured.out)
-        assert (result["status"], result["data"]["environments"], result["errors"]) == ("success", [], [])
-    assert pinned_file.read_bytes() == original_metadata
+    result = json.loads(captured.out)
+    assert (result["status"], result["data"]["environments"], result["errors"]) == ("success", [], [])
+
+
+def test_sync_manifest_skips_pinned_tool_and_continues(
+    write_manifest: Callable[[str], Path],
+    pinned_metadata_file: Path,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = pinned_metadata_file.read_bytes()
+    content = _manifest("pinned", "pinned", "expose = false\n")
+    manifest = write_manifest(content.replace("[tool.pipx]", 'other = ["other"]\n\n[tool.pipx]'))
+    install = mocker.patch.object(manifest_module, "_install_tool", autospec=True, return_value=None)
+
+    assert not run_pipx_cli(["manifest", "sync", str(manifest)])
+
+    install.assert_called_once()
+    assert install.call_args.args[0].environment == "other"
+    assert pinned_metadata_file.read_bytes() == original
+    assert "pipx unpin pinned" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
