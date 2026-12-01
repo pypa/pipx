@@ -243,6 +243,55 @@ def test_sync_manifest_clears_app_and_lock_state(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize("lock_with_manifest", [True, False], ids=["manifest-sync", "install-force"])
+@pytest.mark.parametrize("cooldown_days", [7, 0])
+def test_sync_manifest_preserves_cooldown_across_lock(
+    *,
+    write_manifest: Callable[[str], Path],
+    make_pylock: Callable[[str, str], Path],
+    package_cache_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+    lock_with_manifest: bool,
+    cooldown_days: int,
+) -> None:
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
+    lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+    unlocked: Final[str] = _manifest("pycowsay", "pycowsay")
+    manifest: Final[Path] = write_manifest(unlocked)
+    sync: Final[list[str]] = ["manifest", "sync", str(manifest)]
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    assert not run_pipx_cli(["install", "--cooldown", str(cooldown_days), pip_args, "pycowsay"])
+
+    caplog.clear()
+    assert not run_pipx_cli(sync)
+    assert ("--uploaded-prior-to P7D" in caplog.text) == bool(cooldown_days)
+
+    caplog.clear()
+    if lock_with_manifest:
+        write_manifest(_manifest("pycowsay", "pycowsay", f'lock = "{lock_file.name}"'))
+        assert not run_pipx_cli(sync)
+    else:
+        assert not run_pipx_cli(["install", "--force", "--lock", str(lock_file), pip_args, "pycowsay"])
+    locked: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (locked.lock_file, locked.package_version, "--uploaded-prior-to" in caplog.text) == (
+        lock_file.resolve(),
+        "0.0.0.2",
+        False,
+    )
+
+    write_manifest(unlocked)
+    caplog.clear()
+    assert not run_pipx_cli(sync)
+    restored: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (
+        locked.cooldown_days,
+        restored.lock_file,
+        restored.cooldown_days,
+        "--uploaded-prior-to P7D" in caplog.text,
+    ) == (cooldown_days, None, cooldown_days, bool(cooldown_days))
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_sync_manifest_replays_recorded_install_options(
     write_manifest: Callable[[str], Path],
     package_cache_dir: Path,

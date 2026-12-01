@@ -71,6 +71,28 @@ def test_install_all(
     )
 
 
+def test_install_all_restores_locked_cooldown(
+    package_cache_dir: Path,
+    make_pylock: Callable[[str, str], Path],
+    make_snapshot: Callable[[list[list[str]]], Path],
+) -> None:
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
+    lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+    spec_file: Final[Path] = make_snapshot([
+        ["install", "--cooldown", "7", pip_args, "pycowsay"],
+        ["install", "--force", "--lock", str(lock_file), "pycowsay"],
+    ])
+
+    assert not run_pipx_cli(["install-all", "--cooldown", "0", str(spec_file)])
+
+    metadata = PipxMetadata(CTX.venvs / "pycowsay").main_package
+    assert (metadata.lock_file, metadata.package_version, metadata.cooldown_days) == (
+        lock_file.resolve(),
+        "0.0.0.2",
+        7,
+    )
+
+
 @pytest.fixture
 def make_snapshot(
     pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing

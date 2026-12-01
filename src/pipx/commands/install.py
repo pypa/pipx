@@ -187,12 +187,6 @@ def _install_spec_venv(
             else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli)
         )
         with locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock:
-            package_cooldown: Final[int | None] = _resolve_cooldown(
-                main_package.lock_file,
-                CooldownOptions(cli_days=options.cooldown.days),
-                main_package.cooldown_days,
-                modifies_existing=False,
-            )
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
                 None,
@@ -223,7 +217,10 @@ def _install_spec_venv(
                         pinned=main_package.pinned,
                     ),
                     backend=replace(options.backend, cli=options.backend.cli or venv_metadata.backend),
-                    cooldown=CooldownOptions(cli_days=package_cooldown),
+                    cooldown=CooldownOptions(
+                        cli_days=options.cooldown.days if main_package.lock_file is None else None,
+                        recorded_days=main_package.cooldown_days,
+                    ),
                 ),
                 venv_lock=venv_lock,
             )
@@ -322,9 +319,9 @@ def _resolve_cooldown(
         msg = "--cooldown cannot modify a locked environment"
         raise PipxError(msg)
     if lock_file is not None:
-        return None
+        return _first_cooldown(requested.recorded_days, stored)
     # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
-    return _first_cooldown(requested.cli_days, requested.env_days, stored)
+    return _first_cooldown(requested.days, stored)
 
 
 def install(
@@ -694,7 +691,9 @@ class _EnvironmentBuild:
         # pipx writes the record last; a kill before it must not leave what looks like a pre-0.15 environment
         with marked_unfinished(venv.root):
             for dependency in self.creation.preinstall_packages or []:
-                venv.upgrade_package_no_metadata(dependency, self.pip_args, cooldown_days=self.cooldown_days)
+                venv.upgrade_package_no_metadata(
+                    dependency, self.pip_args, cooldown_days=self.cooldown_days if self.lock_file is None else None
+                )
             return venv.install_package(
                 package_name=self.package_name,
                 package_or_url=self.package_spec,

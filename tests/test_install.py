@@ -605,19 +605,30 @@ def test_install_rejects_invalid_pylock(tmp_path: Path, capsys: pytest.CaptureFi
         pytest.param(["reinstall", "pycowsay"], id="reinstall"),
     ],
 )
+@pytest.mark.parametrize("cooldown_days", [None, 7])
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_install_reapplies_recorded_pylock(make_pylock: Callable[[str, str], Path], command: list[str]) -> None:
+def test_install_reapplies_recorded_pylock(
+    make_pylock: Callable[[str, str], Path],
+    package_cache_dir: Path,
+    command: list[str],
+    cooldown_days: int | None,
+) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
-    assert not run_pipx_cli(["install", "--lock", str(lock_file), "pycowsay"])
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
+    force: Final[list[str]] = ["--force"] if cooldown_days is not None else []
+    if cooldown_days is not None:
+        assert not run_pipx_cli(["install", "--cooldown", str(cooldown_days), pip_args, "pycowsay"])
+    assert not run_pipx_cli(["install", *force, "--lock", str(lock_file), "pycowsay"])
     (marker := CTX.venvs / "pycowsay" / "marker").touch()
 
     assert not run_pipx_cli(command)
 
     metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "pycowsay").main_package
-    assert (marker.exists(), metadata.package_version, metadata.lock_file) == (
+    assert (marker.exists(), metadata.package_version, metadata.lock_file, metadata.cooldown_days) == (
         False,
         "0.0.0.2",
         lock_file.resolve(),
+        cooldown_days,
     )
 
 

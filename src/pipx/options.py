@@ -30,22 +30,23 @@ DEFAULT_BACKEND_OPTIONS: Final[BackendOptions] = BackendOptions()
 # --cooldown and PIPX_COOLDOWN stay apart, so install can let a lock file override the machine-wide policy
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CooldownOptions:
-    """Cooldown in days, chosen on the command line and in the environment.
+    """Cooldown in days from the command line, environment, or replayed metadata.
 
     :param cli_days: the cooldown given by ``--cooldown``, or None.
     :param env_days: the cooldown given by ``PIPX_COOLDOWN``, or None.
+    :param recorded_days: the cooldown replayed from saved metadata, or None.
     """
 
     cli_days: int | None = None
     env_days: int | None = None
+    recorded_days: int | None = None
 
     @property
     def days(self) -> int | None:
-        """Return the cooldown in days, the command line value first.
-
-        The result is None when neither value is set.
-        """
-        return self.cli_days if self.cli_days is not None else self.env_days
+        """Return the cooldown in days, preferring command line, environment, then metadata."""
+        if self.cli_days is not None:
+            return self.cli_days
+        return self.env_days if self.env_days is not None else self.recorded_days
 
 
 #: the cooldown options a command uses when none are given.

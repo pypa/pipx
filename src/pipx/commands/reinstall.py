@@ -244,7 +244,7 @@ def reinstall(
                         lock_file=venv.pipx_metadata.main_package.lock_file,
                         exposure_enabled=venv.pipx_metadata.exposure_enabled,
                     ),
-                    cooldown=CooldownOptions(cli_days=venv.pipx_metadata.main_package.cooldown_days),
+                    cooldown=CooldownOptions(recorded_days=venv.pipx_metadata.main_package.cooldown_days),
                     backend=(
                         recorded_backend := replace(
                             options.backend, cli=options.backend.cli or venv.pipx_metadata.backend

@@ -457,7 +457,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param expected_apps: the apps the package must provide, or None to check nothing.
         :param lock_file: the lock file the package is installed from.
         :param pinned: whether to pin the package, or None to keep its state.
-        :param cooldown_days: skip releases uploaded within this many days.
+        :param cooldown_days: record this cooldown and apply it when installing without a lock.
         :param extra_requirements: requirements to install with the package.
         :returns: the metadata of the environment after the installation.
         :raises PipxError: when the installation fails or the package does not provide the expected apps.
@@ -470,9 +470,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         # a user can pass a package name that does not match the one in the URL
         package_or_url = fix_package_name(package_or_url, package_name)
         package_or_url, pip_args = parse_specifier_for_install(package_or_url, pip_args)
-        install_pip_args: Final[list[str]] = self._with_cooldown(
-            [*(install_only_pip_args or []), *pip_args], cooldown_days
-        )
+        install_pip_args: Final[list[str]] = [*(install_only_pip_args or []), *pip_args]
 
         with installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec:
             if lock_file is None:
@@ -488,7 +486,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                             install_spec,
                             *(parse_specifier_for_install(spec, pip_args)[0] for spec in extra_requirements),
                         ],
-                        pip_args=install_pip_args,
+                        pip_args=self._with_cooldown(install_pip_args, cooldown_days),
                         log_pip_errors=False,
                         verbose=self.verbose,
                     )
