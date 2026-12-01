@@ -10,14 +10,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 import pipx.interpreter
+import pipx.requires_python
 import pipx.standalone_python
 from harness import run_pipx_cli
 from pipx.constants import WINDOWS, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError, find_python_interpreter, recordable_interpreter
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.util import PipxError
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -216,6 +220,78 @@ def test_get_default_python_resolves_bare_version(monkeypatch: pytest.MonkeyPatc
     result: Final[Path] = Path(pipx.interpreter.get_default_python())
 
     assert (result.is_absolute(), result.is_file()) == (True, True)
+
+
+@pytest.mark.skipif(WINDOWS, reason="Unix command resolution")
+@pytest.mark.parametrize("source", ["option", "environment"])
+@pytest.mark.usefixtures("pipx_temp_env", "uncached_default_python")
+def test_install_ignores_version_named_command(
+    empty_project_wheel: Path, monkeypatch: pytest.MonkeyPatch, source: str, tmp_path: Path
+) -> None:
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    python = Path(sys.executable).resolve()
+    commands = {version: str(tmp_path / version), f"python{version}": str(python)}
+    which = shutil.which
+    create_venv = Venv.create_venv
+
+    def check_interpreter(
+        venv: Venv, venv_args: list[str], pip_args: list[str], *, override_shared: bool = False
+    ) -> None:
+        assert venv.python == str(python)
+        create_venv(venv, venv_args, pip_args, override_shared=override_shared)
+
+    monkeypatch.setattr(shutil, "which", lambda name: commands[name] if name in commands else which(name))
+    monkeypatch.setattr(Venv, "create_venv", check_interpreter)
+    args = ["install", "--backend", "pip", str(empty_project_wheel)]
+    if source == "environment":
+        monkeypatch.setenv("PIPX_DEFAULT_PYTHON", version)
+    else:
+        args.extend(["--python", version])
+
+    assert not run_pipx_cli(args)
+    assert PipxMetadata(CTX.venvs / "empty-project").source_interpreter == python
+
+
+def test_requires_python_ignores_version_named_command(monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture) -> None:
+    monkeypatch.setattr(pipx.interpreter, "WINDOWS", False)
+    monkeypatch.setattr(shutil, "which", {"3.11": "/apps/3.11", "python3.11": "/bin/python3.11"}.get)
+    mocker.patch.object(
+        pipx.requires_python,
+        "run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess([], 0, stdout="3.11.9\n"),
+    )
+
+    assert pipx.requires_python.interpreter_for(SpecifierSet("==3.11.*"), FetchPythonOptions.NEVER) == "/bin/python3.11"
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["unix", "windows"])
+@pytest.mark.parametrize("use_default", [False, True], ids=["option", "environment"])
+@pytest.mark.usefixtures("uncached_default_python")
+def test_version_named_command_does_not_hide_launcher(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, windows: bool, use_default: bool
+) -> None:
+    monkeypatch.setattr(pipx.interpreter, "WINDOWS", windows)
+    monkeypatch.setattr(shutil, "which", {"3.11": "/apps/3.11", "py": "/bin/py"}.get)
+    launcher = mocker.patch.object(
+        subprocess, "run", autospec=True, return_value=subprocess.CompletedProcess([], 0, stdout="/opt/python3.11\n")
+    )
+
+    if use_default:
+        monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "3.11")
+        result = pipx.interpreter.get_default_python()
+    else:
+        result = find_python_interpreter("3.11", FetchPythonOptions.NEVER)
+
+    assert result == "/opt/python3.11"
+    assert launcher.call_args.args[0][:2] == ["/bin/py", "-3.11"]
+
+
+def test_version_named_command_is_not_a_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", {"3.11": "/apps/3.11"}.get)
+
+    with pytest.raises(InterpreterResolutionError, match="found in PATH"):
+        find_python_interpreter("3.11", FetchPythonOptions.NEVER)
 
 
 @pytest.mark.usefixtures("uncached_default_python")

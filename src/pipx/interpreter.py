@@ -31,6 +31,7 @@ from pipx.self_install import get_environment_value
 from pipx.util import PipxError
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_BARE_PYTHON_VERSION: Final[re.Pattern[str]] = re.compile(r"[0-9]+(?:\.[0-9]+){0,2}")
 _LAUNCHER_VERSION: Final[re.Pattern[str]] = re.compile(
     r"""
     [0-9]+        # major version
@@ -65,8 +66,9 @@ def find_python_interpreter(python_version: str, fetch_python: FetchPythonOption
     # a bare name such as 3.11 must not match a file of that name in the working directory
     if _has_path_separator(python_version) and Path(python_version).is_file():
         return python_version
-    # uv reads a bare name such as python3.11 as a version request and may settle on a .venv in a parent directory
-    if found := shutil.which(python_version):
+    # A bare version is a selector. Only look up literal command names for other inputs.
+    # Resolve names such as python3.11 here too, since uv may interpret them as version requests.
+    if not _BARE_PYTHON_VERSION.fullmatch(python_version) and (found := shutil.which(python_version)):
         return found
 
     if not WINDOWS and (python_unix_command := _find_unix_command_python(python_version)):
@@ -265,6 +267,11 @@ def has_venv() -> bool:
 
 
 def _resolve_python(python: str) -> str:
+    if _BARE_PYTHON_VERSION.fullmatch(python):
+        try:
+            return find_python_interpreter(python, FetchPythonOptions.NEVER)
+        except InterpreterResolutionError as error:
+            raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python) from error
     # a bare name goes to PATH only; testing it as a file first would pick up one sitting in the working directory
     if _has_path_separator(python) and (path := Path(python)).is_file():
         return str(path.resolve())

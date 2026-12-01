@@ -197,10 +197,10 @@ installer output.
 
 pipx prefers a real system Python and only downloads a standalone build as a fallback.
 
-When you pass ``--python``, it
-tries the value as a literal path, then as a command on ``PATH``, then as a ``pythonX.Y`` command, then through the
-``py`` launcher when one is on ``PATH``. Outside Windows pipx asks the launcher only for an ``X`` or ``X.Y`` version,
-the one form the Python Launcher for Unix reads as a version request. Only if every step fails, and
+When you pass ``--python``, pipx checks explicit paths and command names first. A bare version such as ``3.11`` goes
+directly to version lookup. On Unix, pipx looks for a command such as ``python3.11`` before trying the ``py`` launcher.
+Outside Windows pipx asks the launcher only for an ``X`` or ``X.Y`` version, the forms the Python Launcher for Unix
+reads as version requests. Only if every step fails and
 ``--fetch-python=missing`` is set, does pipx fetch a build from `python-build-standalone
 <https://github.com/astral-sh/python-build-standalone>`_.
 ``--fetch-python=always`` skips these steps and downloads a build. The default, ``--fetch-python=never``, keeps pipx
@@ -214,11 +214,13 @@ system Python, see :doc:`../how-to/standalone-python`.
     flowchart TD
         S["--python VALUE"] --> AL{"--fetch-python<br/>=always?"}
         AL -- yes --> DL["download standalone build"]
-        AL -- no --> A{"file exists?"}
+        AL -- no --> V{"bare version?"}
+        V -- yes --> C{"pythonX.Y?<br/>(non-Windows)"}
+        V -- no --> A{"explicit path exists?"}
         A -- yes --> USE["use interpreter"]
         A -- no --> B{"on PATH?<br/>shutil.which"}
         B -- yes --> USE
-        B -- no --> C{"pythonX.Y?<br/>(non-Windows)"}
+        B -- no --> C
         C -- yes --> USE
         C -- no --> D{"py launcher?"}
         D -- yes --> USE
@@ -231,6 +233,6 @@ system Python, see :doc:`../how-to/standalone-python`.
         classDef out fill:#388e3c,stroke:#256128,color:#fff
         classDef err fill:#b3261e,stroke:#7a1a15,color:#fff
         class S input
-        class AL,A,B,C,D,E decision
+        class AL,V,A,B,C,D,E decision
         class USE,DL out
         class ERR err
