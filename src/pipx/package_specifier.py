@@ -586,19 +586,6 @@ def recordable_pip_args(pip_args: list[str]) -> list[str]:
     return _render(_without_one_shot(_parse_pip_args(pip_args)))
 
 
-def without_requirements(pip_args: list[str]) -> list[str]:
-    """Return the pip arguments without the ones that name what to install.
-
-    :param pip_args: the pip arguments.
-    :returns: the pip arguments without requirement files, dependency groups, editable paths and requirements.
-    """
-    return _render(
-        argument
-        for argument in _parse_pip_args(pip_args)
-        if argument.name.startswith("-") and not _may_name(argument, _PIP_REQUIREMENT_OPTIONS)
-    )
-
-
 def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
     return [argument for argument in arguments if not _may_name(argument, _PIP_ONE_SHOT_OPTIONS)]
 
@@ -610,6 +597,19 @@ def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
         and argument.name.startswith("--")
         and _long_option_name(argument.name) is None
         and bool(_prefixed_options(argument.name, options))
+    )
+
+
+def without_requirements(pip_args: list[str]) -> list[str]:
+    """Return the pip arguments without the ones that name what to install.
+
+    :param pip_args: the pip arguments.
+    :returns: the pip arguments without requirement files, dependency groups, editable paths and requirements.
+    """
+    return _render(
+        argument
+        for argument in _parse_pip_args(pip_args)
+        if argument.name.startswith("-") and not _may_name(argument, _PIP_REQUIREMENT_OPTIONS)
     )
 
 

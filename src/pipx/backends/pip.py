@@ -8,6 +8,7 @@ from ._base import outdated_packages_from_process
 __lazy_modules__ = [
     "json",
     "packaging.version",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.shared_libs",
