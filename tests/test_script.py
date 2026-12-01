@@ -3,6 +3,7 @@ from __future__ import annotations
 import traceback
 from email.message import Message
 from http.client import HTTPResponse
+from io import BytesIO
 from typing import TYPE_CHECKING, Final
 from urllib.error import URLError
 from zipfile import ZipFile
@@ -278,12 +279,39 @@ def test_download_script_bounds_the_response_size(urlopen: MockType) -> None:
 
 def test_download_script_bounds_the_wait(urlopen: MockType) -> None:
     urlopen.return_value.configure_mock(
-        length=None, **{"read.return_value": b"print('hi')\n", "headers.get_content_charset.return_value": "utf-8"}
+        length=0, **{"read.return_value": b"print('hi')\n", "headers.get_content_charset.return_value": "utf-8"}
     )
 
     download_script("https://example.invalid/app.py")
 
     assert urlopen.call_args.kwargs["timeout"] == 30
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "expected"),
+    [
+        pytest.param(b"", b"# script\n", None, id="missing-length"),
+        pytest.param(b"Content-Length: invalid\r\n", b"# script\n", None, id="invalid-length"),
+        pytest.param(b"Content-Length: 9\r\n", b"# script\n", "# script\n", id="fixed-length"),
+        pytest.param(b"Content-Length: 0\r\n", b"", "", id="zero-length"),
+        pytest.param(b"Transfer-Encoding: chunked\r\n", b"9\r\n# script\n\r\n0\r\n\r\n", "# script\n", id="chunked"),
+    ],
+)
+def test_download_script_response_framing(
+    mocker: MockerFixture, urlopen: MockType, headers: bytes, body: bytes, expected: str | None
+) -> None:
+    sock: Final[MockType] = mocker.Mock()
+    sock.makefile.return_value = BytesIO(b"HTTP/1.1 200 OK\r\nConnection: close\r\n" + headers + b"\r\n" + body)
+    response: Final[HTTPResponse] = HTTPResponse(sock)
+    response.begin()
+    urlopen.return_value = response
+    url: Final[str] = "https://example.invalid/app.py"
+
+    if expected is None:
+        with pytest.raises(PipxError, match=r"has neither a valid Content-Length nor\s+chunked transfer encoding"):
+            download_script(url)
+    else:
+        assert download_script(url) == expected
 
 
 def test_read_script_metadata_invalid_requirement_hides_url_credentials() -> None:
@@ -310,7 +338,7 @@ def test_download_script_reports_decode_failure(
     urlopen: MockType, body: bytes, charset: str, cause: type[Exception]
 ) -> None:
     urlopen.return_value.configure_mock(
-        length=None, **{"read.return_value": body, "headers.get_content_charset.return_value": charset}
+        length=0, **{"read.return_value": body, "headers.get_content_charset.return_value": charset}
     )
 
     with pytest.raises(PipxError, match=r"^Unable to read script https://example\.invalid/app\.py: ") as error:

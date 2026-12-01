@@ -203,8 +203,13 @@ def _reject_incomplete_script(url: str, response: HTTPResponse | addinfourl, dat
         raise PipxError(msg)
     # read(amt) returns a body cut short of its Content-Length without raising (python/cpython#115997) and leaves the
     # missing byte count in length, which file:// responses lack; a script missing its tail can still run halfway
-    if missing := getattr(response, "length", None):
+    missing: Final[int | None] = getattr(response, "length", None)
+    if missing:
         msg = f"Script {redact_url_credentials(url)} ended {missing} bytes short of its Content-Length."
+        raise PipxError(msg)
+    # HTTP responses expose chunked even when length is unknown. A connection close alone cannot confirm completeness.
+    if missing is None and getattr(response, "chunked", None) is False:
+        msg = f"Script {redact_url_credentials(url)} has neither a valid Content-Length nor chunked transfer encoding."
         raise PipxError(msg)
 
 
