@@ -1182,8 +1182,8 @@ def test_run_script_rejects_uv_package_cooldown_override(
     cmd = [sys.executable, "-m", "pipx", "run", "--backend", "uv", "--index-url", dated_demodep_index]
     env = pipx_subprocess_env() | {"PIPX_COOLDOWN": cooldown_env}
     header = '# /// script\n# dependencies = ["demodep"]\n'
-    body = "# ///\nfrom demodep import VERSION\nprint(VERSION)\n"
     control_script = tmp_path / "control.py"
+    body = "# ///\nfrom demodep import VERSION\nprint(VERSION)\n"
     control_script.write_text(f"{header}# [tool.uv]\n# exclude-newer-package = {{}}\n{body}", encoding="utf-8")
     control = subprocess.run(
         [*cmd, *cooldown_args, str(control_script)], env=env, capture_output=True, text=True, check=False
