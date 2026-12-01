@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, app_name, drop_extra_app, run_pipx_cli
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.venv import Venv
@@ -94,6 +94,27 @@ def test_runpip_install_records_editable_spelling(
 
     main_package: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
     assert (main_package.package_or_url, main_package.pip_args) == (str(empty_project.resolve()), ["--editable"])
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_install_removes_dropped_app(two_app_project: Path, backend: str) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, str(two_app_project)])
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
+
+    main_package: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert (main_package.apps_to_expose, sorted(path.name for path in CTX.bin_dir.iterdir())) == (
+        ["empty-project"],
+        [app_name("empty-project")],
+    )
 
 
 _NEW_INDEX: Final[tuple[str, ...]] = ("--no-index", "--find-links", "{new}")
