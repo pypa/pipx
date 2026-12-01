@@ -56,6 +56,7 @@ from pipx.interpreter import get_default_python, recordable_interpreter
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions, ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
+    append_pip_install_args,
     fix_package_name,
     get_extras,
     package_spec_satisfied,
@@ -526,7 +527,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return venv_metadata
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
-        return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
+        return append_pip_install_args(pip_args, self.backend.cooldown_args(cooldown_days))
 
     @property
     def backend_name(self) -> str:

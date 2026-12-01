@@ -370,6 +370,20 @@ def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
     return _render(_absolute_paths(_parse_pip_args(pip_args), base))
 
 
+def append_pip_install_args(pip_args: list[str], extra_args: list[str]) -> list[str]:
+    """Add installer options before a trailing editable option that takes the package spec as its value.
+
+    :param pip_args: the existing installer arguments.
+    :param extra_args: the installer options to add.
+    :returns: the combined installer arguments.
+    """
+    if extra_args and (arguments := _parse_pip_args(pip_args)):
+        last = arguments[-1]
+        if last.name in {"--editable", "-e"} and last.value is None:
+            return [*pip_args[:-1], *extra_args, pip_args[-1]]
+    return [*pip_args, *extra_args]
+
+
 def _render(arguments: Iterable[_PipArgument]) -> list[str]:
     return [token for argument in arguments for token in argument.tokens]
 
@@ -1064,6 +1078,7 @@ def fix_package_name(package_or_url: str, package_name: str) -> str:
 __all__ = [
     "absolute_path_pip_args",
     "add_extras",
+    "append_pip_install_args",
     "changeable_by_others",
     "changeable_recorded_source",
     "extract_index_options",

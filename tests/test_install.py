@@ -447,6 +447,51 @@ def test_install_cooldown(
 
 
 @pytest.mark.parametrize(
+    ("backend", "backend_option"),
+    [
+        pytest.param("pip", "--uploaded-prior-to", id="pip"),
+        pytest.param(
+            "uv",
+            "--exclude-newer",
+            id="uv",
+            marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed"),
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_editable_with_cooldown(
+    empty_project: Path,
+    local_manpage_project: Path,
+    package_cache_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    backend: str,
+    backend_option: str,
+) -> None:
+    # The test index does not supply upload times for build dependencies.
+    for prefix in ("PIP", "UV"):
+        monkeypatch.setenv(f"{prefix}_NO_INDEX", "1")
+        monkeypatch.setenv(f"{prefix}_FIND_LINKS", package_cache_dir.as_uri())
+
+    assert not run_pipx_cli(["install", "--backend", backend, "--cooldown", "7", "--editable", str(empty_project)])
+    assert f"{backend_option} P7D --editable {empty_project.resolve()}" in caplog.text
+    caplog.clear()
+
+    assert not run_pipx_cli(["upgrade", "empty-project"])
+    assert f"{backend_option} P7D --editable {empty_project.resolve()}" in caplog.text
+    caplog.clear()
+
+    assert not run_pipx_cli(["inject", "empty-project", "--editable", str(local_manpage_project)])
+    assert f"{backend_option} P7D --editable {local_manpage_project.resolve()}" in caplog.text
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "empty-project")
+    injected: Final[PackageInfo] = metadata.injected_packages["local-manpage"]
+    assert (metadata.main_package.pip_args, metadata.main_package.cooldown_days) == (["--editable"], 7)
+    assert (injected.pip_args, injected.cooldown_days) == (["--editable"], 7)
+
+
+@pytest.mark.parametrize(
     ("cli_args", "expected_days"),
     [
         pytest.param([], 7, id="env"),
