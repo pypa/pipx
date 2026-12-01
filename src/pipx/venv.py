@@ -650,12 +650,27 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         )
         if self.pipx_metadata.python_version is None:
             self.pipx_metadata.python_version = venv_package_metadata.python_version
-        if expected_apps is None:
-            expected_apps = (
-                self.package_metadata[package_name].expected_apps if package_name in self.package_metadata else ()
+        previous_name: str = package_name
+        normalized_name: Final[str] = canonicalize_name(package_name)
+        if is_main_package:
+            main_package: Final[PackageInfo] = self.pipx_metadata.main_package
+            previous = (
+                main_package
+                if main_package.package and canonicalize_name(main_package.package) == normalized_name
+                else None
             )
-        if lock_file is None:
-            lock_file = self.package_metadata[package_name].lock_file if package_name in self.package_metadata else None
+        else:
+            injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages
+            if package_name not in injected:
+                previous_name = next(
+                    (name for name in injected if canonicalize_name(name) == normalized_name), package_name
+                )
+            previous = injected.get(previous_name)
+        if previous is not None:
+            expected_apps = previous.expected_apps if expected_apps is None else expected_apps
+            lock_file = previous.lock_file if lock_file is None else lock_file
+            cooldown_days = previous.cooldown_days if cooldown_days is None else cooldown_days
+            pinned = previous.pinned if pinned is None else pinned
         included_dependencies: Final[list[str]] = list(
             dict.fromkeys(canonicalize_name(name) for name in exposure.include_resources_from)
         )
@@ -671,12 +686,6 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 f"{', '.join(sorted(available_dependencies)) or 'none'}."
             )
             raise PipxError(msg)
-        if cooldown_days is None:
-            cooldown_days = (
-                self.package_metadata[package_name].cooldown_days if package_name in self.package_metadata else None
-            )
-        if pinned is None:
-            pinned = self.package_metadata[package_name].pinned if package_name in self.package_metadata else False
         package_info: Final[PackageInfo] = PackageInfo(
             package=package_name,
             package_or_url=parse_specifier_for_metadata(package_or_url),
@@ -684,14 +693,16 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             exposure=replace(exposure, include_resources_from=included_dependencies),
             resources=venv_package_metadata.resources,
             package_version=venv_package_metadata.package_version,
-            expected_apps=list(dict.fromkeys(expected_apps)),
+            expected_apps=list(dict.fromkeys(expected_apps or ())),
             lock_file=lock_file,
             cooldown_days=cooldown_days,
-            pinned=pinned,
+            pinned=pinned if pinned is not None else False,
         )
         if is_main_package:
             self.pipx_metadata.main_package = package_info
         else:
+            if previous_name != package_name:
+                self.pipx_metadata.injected_packages.pop(previous_name)
             self.pipx_metadata.injected_packages[package_name] = package_info
 
         self.pipx_metadata.write()

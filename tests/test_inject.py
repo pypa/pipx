@@ -25,6 +25,7 @@ from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -580,6 +581,33 @@ def test_force_inject_keeps_injected_pin() -> None:
     assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], "--force"])
 
     assert PipxMetadata(CTX.venvs / "pycowsay").injected_packages["black"].pinned
+
+
+@pytest.mark.parametrize("name", ["plugin", "My_Plugin"], ids=["normalized", "mixed-case"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_matches_normalized_name(tmp_path: Path, name: str) -> None:
+    index: Final[Path] = tmp_path / "index"
+    plugin: Final[Path] = write_wheel(index, name, "1.0")
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links {index}"
+    venv_dir: Final[Path] = CTX.venvs / "tool"
+    assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(index, "tool", "1.0"))])
+    assert not run_pipx_cli(["inject", "tool", str(plugin), "--cooldown", "7"])
+    assert not run_pipx_cli(["pin", "tool", "--injected-only"])
+    assert list(PipxMetadata(venv_dir).injected_packages) == [name]
+
+    spec: Final[str] = f"{name}==1.0"
+    assert not run_pipx_cli(["inject", "tool", spec, "--force", pip_args])
+    write_wheel(index, name, "2.0")
+    assert not run_pipx_cli(["upgrade", "tool", "--include-injected", pip_args])
+
+    injected: Final[dict[str, PackageInfo]] = PipxMetadata(venv_dir).injected_packages
+    installed_version: Final[str] = subprocess.check_output(
+        [Venv(venv_dir).python_path, "-c", f"import {name}; print({name}.VERSION)"], text=True
+    ).strip()
+    assert (
+        {key: (record.pinned, record.cooldown_days) for key, record in injected.items()},
+        installed_version,
+    ) == ({canonicalize_name(name): (True, 7)}, "1.0")
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
