@@ -174,10 +174,8 @@ def _install_spec_venv(
 ) -> tuple[str, bool]:
     main_package: Final[PackageInfo] = venv_metadata.main_package
     venv_dir: Final[Path] = venv_container.get_venv_dir(f"{main_package.package}{main_package.exposure.suffix}")
-    interpreter: Final[str | None] = (
-        options.environment.python
-        if options.environment.python_flag_passed
-        else _get_python_interpreter(venv_metadata.source_interpreter) or options.environment.python
+    recorded_python: Final[str | None] = (
+        None if options.environment.python_flag_passed else _get_python_interpreter(venv_metadata.source_interpreter)
     )
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:
@@ -201,9 +199,10 @@ def _install_spec_venv(
                     local_bin_dir=options.local_bin_dir,
                     local_man_dir=options.local_man_dir,
                     environment=EnvironmentOptions(
-                        python=interpreter,
+                        python=recorded_python or options.environment.python,
                         venv_args=options.environment.venv_args or venv_metadata.venv_args,
                         python_flag_passed=options.environment.python_flag_passed,
+                        python_is_required=recorded_python is not None,
                         preinstall_packages=[],
                     ),
                     existing=ExistingOptions(force=options.existing.force),
@@ -503,6 +502,7 @@ def _resolve_package_names(
                     error.constraint,
                     fetch_python=options.environment.fetch_python,
                     python_flag_passed=options.environment.python_flag_passed,
+                    python_is_required=options.environment.python_is_required,
                     messages=messages,
                 )
                 name = package_name_from_spec(
@@ -533,6 +533,7 @@ def _supported_python(
     *,
     fetch_python: FetchPythonOptions,
     python_flag_passed: bool,
+    python_is_required: bool,
     messages: list[OutputMessage],
 ) -> str:
     if python_flag_passed:
@@ -540,6 +541,9 @@ def _supported_python(
             f"The Python you named does not satisfy {str(constraint)!r}, which this package requires. "
             f"Name one that does, or leave --python out and let pipx choose."
         )
+        raise PipxError(msg)
+    if python_is_required:
+        msg = f"The selected Python does not satisfy {str(constraint)!r}, which this package requires."
         raise PipxError(msg)
     interpreter: Final[str] = interpreter_for(constraint, fetch_python)
     messages.append(
@@ -952,6 +956,7 @@ def _install_on_supported_python(
         constraint,
         fetch_python=options.environment.fetch_python,
         python_flag_passed=options.environment.python_flag_passed,
+        python_is_required=options.environment.python_is_required,
         messages=messages,
     )
     venv_backup.remove_venv()

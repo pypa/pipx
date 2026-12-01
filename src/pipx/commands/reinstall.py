@@ -229,6 +229,7 @@ def reinstall(
                         python=options.python,
                         venv_args=venv.pipx_metadata.venv_args,
                         python_flag_passed=options.python_flag_passed,
+                        python_is_required=options.python_is_required,
                         preinstall_packages=[],
                     ),
                     existing=ExistingOptions(force=True, reinstall=True),

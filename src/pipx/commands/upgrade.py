@@ -193,7 +193,7 @@ def _repaired_venv(
                 [python_path, "-c", "import sys; print(sys._base_executable)"], log_stdout=False
             ).stdout.strip()
             if python_path.is_file()
-            else get_default_python()
+            else ""
         )
         messages.extend(
             reinstall(
@@ -201,7 +201,8 @@ def _repaired_venv(
                 ReinstallOptions(
                     local_bin_dir=CTX.bin_dir,
                     local_man_dir=CTX.man_dir,
-                    python=base_python,
+                    python=base_python or get_default_python(),
+                    python_is_required=bool(base_python),
                     verbose=verbose,
                     backend=backend,
                 ),

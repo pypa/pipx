@@ -75,6 +75,7 @@ class EnvironmentOptions:
     :param python: the Python interpreter to build the environment with, or None for the default.
     :param venv_args: extra arguments passed when creating the environment.
     :param python_flag_passed: whether ``--python`` was given on the command line.
+    :param python_is_required: whether the caller requires this interpreter even without ``--python``.
     :param fetch_python: whether to fetch a missing Python interpreter.
     :param preinstall_packages: packages installed before the main package, or None.
     """
@@ -82,6 +83,7 @@ class EnvironmentOptions:
     python: str | None
     venv_args: list[str]
     python_flag_passed: bool = False
+    python_is_required: bool = False
     fetch_python: FetchPythonOptions = FetchPythonOptions.NEVER
     preinstall_packages: list[str] | None = None
 
@@ -247,6 +249,7 @@ class ReinstallOptions:
     :param python: the Python interpreter to rebuild the environment with.
     :param verbose: whether to print verbose output.
     :param python_flag_passed: whether ``--python`` was given on the command line.
+    :param python_is_required: whether the caller requires this interpreter even without ``--python``.
     :param backend: the backend that installs the package.
     :param skip: the packages to leave out of the reinstall.
     """
@@ -256,6 +259,7 @@ class ReinstallOptions:
     python: str
     verbose: bool
     python_flag_passed: bool = False
+    python_is_required: bool = False
     backend: BackendOptions = DEFAULT_BACKEND_OPTIONS
     skip: Sequence[str] = ()
 

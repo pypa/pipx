@@ -4,8 +4,9 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 from subprocess import CompletedProcess
-from typing import TYPE_CHECKING, Final, TypeAlias
+from typing import TYPE_CHECKING, Final, NamedTuple, TypeAlias
 
 import pytest
 from flit_core.wheel import make_wheel_in
@@ -13,6 +14,7 @@ from packaging.specifiers import SpecifierSet
 
 from harness import run_pipx_cli
 from pipx import standalone_python
+from pipx.commands.transaction import is_unfinished, marked_unfinished
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
 from pipx.paths import CTX
@@ -22,7 +24,6 @@ from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture
 
@@ -326,6 +327,79 @@ def test_install_refuses_a_named_python_the_package_rules_out(
     run_pipx_cli(["install", "--backend", backend, "--python", sys.executable, str(project_excluding_this_python)])
 
     assert "The Python you named does not satisfy" in capsys.readouterr().err
+
+
+class _InstalledWheel(NamedTuple):
+    wheel: Path
+    project: Path
+    python: Path
+    venv: Path
+
+
+@pytest.fixture(params=[pytest.param("pip", id="pip"), pytest.param("uv", id="uv", marks=_REQUIRES_UV)])
+def installed_wheel(
+    request: pytest.FixtureRequest,
+    older_python: str,
+    make_needs_project: Callable[[str], Path],
+    tmp_path: Path,
+) -> _InstalledWheel:
+    del older_python  # the fallback must be available on PATH for the regression
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    wheel: Final[Path] = make_wheel_in(project / "pyproject.toml", tmp_path).file
+    python: Final[Path] = Path(sys._base_executable).resolve()  # ruff:ignore[private-member-access]  # bypass the test venv
+    assert not run_pipx_cli(["install", "--backend", request.param, "--python", str(python), str(wheel)])
+    venv: Final[Path] = CTX.venvs / "needs-older"
+    assert PipxMetadata(venv).source_interpreter == python
+    return _InstalledWheel(wheel, project, python, venv)
+
+
+def _exclude_installed_python(installed: _InstalledWheel) -> None:
+    pyproject: Final[Path] = installed.project / "pyproject.toml"
+    lower_bound: Final[str] = f">={MINIMUM_PYTHON_VERSION}"
+    constraint: Final[str] = f"{lower_bound},<{sys.version_info.major}.{sys.version_info.minor}"
+    pyproject.write_text(pyproject.read_text().replace(lower_bound, constraint))
+    assert make_wheel_in(pyproject, installed.wheel.parent).file == installed.wheel
+
+
+def test_install_all_refuses_incompatible_snapshot_python(
+    installed_wheel: _InstalledWheel, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    capsys.readouterr()
+    assert not run_pipx_cli(["list", "--output", "json"])
+    snapshot: Final[Path] = tmp_path / "pipx.json"
+    snapshot.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert not run_pipx_cli(["uninstall", "needs-older"])
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+    assert PipxMetadata(installed_wheel.venv).source_interpreter == installed_wheel.python
+    assert not run_pipx_cli(["uninstall", "needs-older"])
+    _exclude_installed_python(installed_wheel)
+
+    assert run_pipx_cli(["install-all", "--python", str(installed_wheel.python), str(snapshot)]) == 1
+    assert "The Python you named does not satisfy" in capsys.readouterr().err
+    assert not installed_wheel.venv.exists()
+
+    exit_code: Final[int] = run_pipx_cli(["install-all", str(snapshot)])
+    assert (exit_code, PipxMetadata(installed_wheel.venv).source_interpreter) == (1, None)
+    assert "The selected Python does not satisfy" in capsys.readouterr().err
+    assert not installed_wheel.venv.exists()
+
+
+@pytest.mark.parametrize(
+    "command", [pytest.param(["upgrade", "needs-older"], id="upgrade"), pytest.param(["upgrade-all"], id="upgrade-all")]
+)
+def test_upgrade_refuses_incompatible_unfinished_venv_python(
+    installed_wheel: _InstalledWheel, capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    msg = "interrupted"
+    with pytest.raises(RuntimeError, match=msg), marked_unfinished(installed_wheel.venv):
+        raise RuntimeError(msg)
+    _exclude_installed_python(installed_wheel)
+
+    exit_code: Final[int] = run_pipx_cli(command)
+    assert (exit_code, PipxMetadata(installed_wheel.venv).source_interpreter) == (1, installed_wheel.python)
+    assert "The selected Python does not satisfy" in capsys.readouterr().err
+    assert is_unfinished(installed_wheel.venv)
 
 
 @pytest.mark.parametrize(
