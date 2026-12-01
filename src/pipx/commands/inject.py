@@ -196,7 +196,7 @@ def inject_dep(
     _LOGGER.debug("Injecting package %s", redact_url_credentials(package_spec))
 
     venv: Final[Venv] = _open_injection_target(venv_dir, package_spec, options)
-    cooldown_days: Final[int | None] = (
+    cooldown_days: int | None = (
         venv.pipx_metadata.main_package.cooldown_days if options.cooldown_days is None else options.cooldown_days
     )
     venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
@@ -211,6 +211,9 @@ def inject_dep(
             backend=replace(options.backend, cli=venv.backend_name),
             cooldown_days=cooldown_days,
         )
+
+    if options.cooldown_days is None and (recorded_package := venv.package_metadata.get(package_name)) is not None:
+        cooldown_days = recorded_package.cooldown_days
 
     # as at install: pip in a uv venv works for `pipx run` but breaks anyone reaching for the venv's missing pip
     assert_not_pip_under_uv(canonicalize_name(package_name), venv.backend_name)
