@@ -1403,6 +1403,42 @@ def test_run_local_dir_without_special_chars_infers_app(
     assert "NOTE: running app 'renamed' from 'empty-project'" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_cached_local_dir_keeps_pipx_run_entry_point(
+    root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    backend: str,
+) -> None:
+    # the pipx.run entry point is named after the distribution, while the sole console script is not
+    project_dir: Final[Path] = tmp_path / "project"
+    shutil.copytree(root / "testdata" / "empty_project", project_dir)
+    pyproject: Final[Path] = project_dir / "pyproject.toml"
+    declared: Final[str] = (
+        'scripts.empty-project = "empty_project.main:cli"\n'
+        'entry-points."pipx.run".empty-project = "empty_project.main:cli"'
+    )
+    pyproject.write_text(
+        pyproject.read_text().replace(
+            declared,
+            'scripts.renamed = "empty_project.main:main"\n'
+            'entry-points."pipx.run".empty-project = "empty_project.main:main"',
+        )
+    )
+    monkeypatch.chdir(tmp_path)
+    caplog.set_level(logging.INFO)
+    command: Final[list[str]] = ["run", "--backend", backend, f".{os.sep}project"]
+
+    run_pipx_cli_exit(command, assert_exit=0)
+    run_pipx_cli_exit(command, assert_exit=0)
+
+    assert "Reusing cached venv" in caplog.text
+    assert caplog.text.count("Using discovered entry point for 'pipx run'") == 2
+
+
 @pytest.fixture
 def vcs_project(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], str]:
     def create(old: str, new: str) -> str:

@@ -640,10 +640,11 @@ def run_package(
     with _locked_venv_cache(venv_dir):
         venv = Venv(venv_dir, backend=options.backend)
         if infer_app_name and (cached := venv.pipx_metadata.main_package).package is not None:
-            # repeat ``_prepare_venv``'s sole-script fallback, else the cache check below misses and rebuilds the venv
-            app, app_filename = _app_names(
-                cached.resources.apps[0] if len(cached.resources.apps) == 1 else cached.package
-            )
+            # repeat ``_prepare_venv``'s inference, so a pipx.run entry point named after the package still wins over
+            # the sole-script fallback, and the cache check below does not miss and rebuild the venv
+            app, app_filename = _app_names(cached.package)
+            if not venv.has_app(app, app_filename) and len(cached.resources.apps) == 1:
+                app, app_filename = _app_names(cached.resources.apps[0])
         _prepare_venv_cache(venv, venv.bin_path / app_filename, use_cache=options.use_cache, refresh=options.refresh)
 
         if venv.has_app(app, app_filename):
