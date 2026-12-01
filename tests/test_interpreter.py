@@ -265,8 +265,8 @@ def test_requires_python_ignores_version_named_command(monkeypatch: pytest.Monke
     assert pipx.requires_python.interpreter_for(SpecifierSet("==3.11.*"), FetchPythonOptions.NEVER) == "/bin/python3.11"
 
 
-@pytest.mark.parametrize("windows", [False, True], ids=["unix", "windows"])
-@pytest.mark.parametrize("use_default", [False, True], ids=["option", "environment"])
+@pytest.mark.parametrize("windows", [pytest.param(False, id="unix"), pytest.param(True, id="windows")])
+@pytest.mark.parametrize("use_default", [pytest.param(False, id="option"), pytest.param(True, id="environment")])
 @pytest.mark.usefixtures("uncached_default_python")
 def test_version_named_command_does_not_hide_launcher(
     monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, windows: bool, use_default: bool
