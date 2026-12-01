@@ -213,7 +213,10 @@ def _list_venv_outdated(
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="non-index"))
         elif (
             source := changeable_recorded_source(
-                kept := kept_recorded_pip_args(list(pip_args), package_info.pip_args), venv.root
+                kept := kept_recorded_pip_args(
+                    list(pip_args), package_info.pip_args, venv.backend_name, venv.backend_name
+                ),
+                venv.root,
             )
         ) is not None:
             failures.append(

@@ -902,16 +902,20 @@ def package_spec_satisfied(package_spec: str, package_name: str, installed_versi
     )
 
 
-def with_recorded_index(pip_args: list[str], recorded: list[str], venv_dir: Path) -> list[str]:
+def with_recorded_index(pip_args: list[str], recorded: list[str], venv_dir: Path, backend: str) -> list[str]:
     """Keep the recorded index unless this command selects one.
 
     :param pip_args: the command's pip arguments.
     :param recorded: the package's recorded pip arguments.
     :param venv_dir: the environment directory.
+    :param backend: the package's installer backend.
     :returns: the arguments to pass to the installer.
     :raises PipxError: if a recorded source to replay can be changed by another account.
     """
-    return [*trusted_recorded_pip_args(kept_recorded_pip_args(pip_args, recorded), venv_dir), *pip_args]
+    return [
+        *trusted_recorded_pip_args(kept_recorded_pip_args(pip_args, recorded, backend, backend), venv_dir),
+        *pip_args,
+    ]
 
 
 def trusted_recorded_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
@@ -998,24 +1002,30 @@ def changeable_by_others(path: Path) -> Path | None:
     return None
 
 
-def kept_recorded_pip_args(pip_args: list[str], recorded: list[str]) -> list[str]:
+def kept_recorded_pip_args(
+    pip_args: list[str], recorded: list[str], recorded_backend: str, command_backend: str
+) -> list[str]:
     """Select recorded arguments that this command still needs.
 
     :param pip_args: the command's pip arguments.
     :param recorded: the package's recorded pip arguments.
+    :param recorded_backend: the backend that recorded the package.
+    :param command_backend: the backend that runs this command.
     :returns: all recorded arguments when the command has none, otherwise index options it did not replace.
     """
     if not pip_args:
         return recorded
     # an option that says nothing about the index, such as --no-cache-dir, must not move the package to the default
     # index, where anyone can register its name
-    given: Final[set[str]] = {_index_option(argument) for argument in _parse_pip_args(extract_index_options(pip_args))}
+    given: Final[set[str]] = {
+        _index_option(argument) for argument in _recorded_index_arguments(pip_args, command_backend)
+    }
     if given & {"--default-index", "--no-index"}:
         return []
     # uv refuses an option like --index-strategy given twice, so the command's option replaces the recorded one
     return _render(
         argument
-        for argument in _parse_pip_args(extract_index_options(recorded))
+        for argument in _recorded_index_arguments(recorded, recorded_backend)
         if _index_option(argument) not in given
     )
 
@@ -1024,6 +1034,12 @@ def _index_option(argument: _PipArgument) -> str:
     # uv's spelling for both pip's and uv's names of an option; pip also takes --pypi-url for --index-url
     name: Final[str] = "--index-url" if argument.name == "--pypi-url" else argument.name
     return _VALUE_OPTION_SPELLINGS.get(name, (name, name))[0]
+
+
+def _recorded_index_arguments(pip_args: list[str], backend: str) -> list[_PipArgument]:
+    # pip accepts prefixes such as --index for --index-url; uv gives --index a different meaning
+    expanded = [_expand_pip_abbreviation(argument) if backend == PIP else argument for argument in pip_args]
+    return _parse_pip_args(extract_index_options(expanded))
 
 
 def extract_index_options(pip_args: list[str]) -> list[str]:

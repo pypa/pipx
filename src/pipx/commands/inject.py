@@ -311,7 +311,9 @@ def _install_into(
     is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     pip_args: Final[list[str]] = (
-        with_recorded_index(options.pip_args, main_package.pip_args, venv_dir) if is_main_package else options.pip_args
+        with_recorded_index(options.pip_args, main_package.pip_args, venv_dir, venv.backend_name)
+        if is_main_package
+        else options.pip_args
     )
     exposure: Final[ExposureOptions] = (
         main_package.exposure

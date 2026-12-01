@@ -184,7 +184,10 @@ def _install_spec_venv(
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:
         package_pip_args: Final[list[list[str]]] = (
-            [with_recorded_index(options.pip_args, package.pip_args, venv_dir) for package in packages]
+            [
+                with_recorded_index(options.pip_args, package.pip_args, venv_dir, venv_metadata.backend)
+                for package in packages
+            ]
             if options.backend.cli in {None, venv_metadata.backend}
             else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli, options.pip_args)
         )
@@ -292,7 +295,10 @@ def _translate_recorded_pip_args(
     environment: Final[str] = f"{venv_metadata.main_package.package}{venv_metadata.main_package.exposure.suffix}"
     translations: Final[list[tuple[list[str], list[str]]]] = [
         translate_pip_args(
-            trusted_recorded_pip_args(kept_recorded_pip_args(pip_args, package.pip_args), venv_metadata.venv_dir),
+            trusted_recorded_pip_args(
+                kept_recorded_pip_args(pip_args, package.pip_args, venv_metadata.backend, backend),
+                venv_metadata.venv_dir,
+            ),
             backend,
             environment,
         )
@@ -817,7 +823,9 @@ def _upgrade_existing_venv(
         return reason, (OutputMessage(text=message),)
 
     with preserve_venv(venv.root, enabled=bool(build.expected_apps)):
-        main_pip_args: Final[list[str]] = with_recorded_index(options.pip_args, package_metadata.pip_args, venv.root)
+        main_pip_args: Final[list[str]] = with_recorded_index(
+            options.pip_args, package_metadata.pip_args, venv.root, venv.backend_name
+        )
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
         venv.upgrade_packaging_libraries(main_pip_args)
         previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(

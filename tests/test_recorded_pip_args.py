@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 from harness import SKIP_IF_WINDOWS
+from pipx.backends import PIP, UV
 from pipx.package_specifier import (
     absolute_path_pip_args,
     extract_index_options,
@@ -358,13 +359,64 @@ def test_trusted_recorded_pip_args_keeps_value_without_shared_source(shared_dir:
     ],
 )
 def test_kept_recorded_pip_args(pip_args: list[str], recorded: list[str], expected: list[str]) -> None:
-    assert kept_recorded_pip_args(pip_args, recorded) == expected
+    assert kept_recorded_pip_args(pip_args, recorded, UV, UV) == expected
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "recorded", "recorded_backend", "command_backend", "expected"),
+    [
+        pytest.param(
+            ["--extra-index-url", "https://extra.example/simple"],
+            ["--index", "https://private.example/simple"],
+            PIP,
+            PIP,
+            ["--index-url", "https://private.example/simple"],
+            id="pip-recorded-default",
+        ),
+        pytest.param(
+            ["--extra-index-url", "https://extra.example/simple"],
+            ["--index", "https://private.example/simple"],
+            PIP,
+            UV,
+            ["--index-url", "https://private.example/simple"],
+            id="pip-recorded-uv-command",
+        ),
+        pytest.param(
+            ["--index", "https://new.example/simple"],
+            ["--index-url", "https://private.example/simple"],
+            PIP,
+            PIP,
+            [],
+            id="pip-command-default",
+        ),
+        pytest.param(
+            ["--no-cache-dir"],
+            ["--extra", "https://private.example/simple"],
+            PIP,
+            PIP,
+            ["--extra-index-url", "https://private.example/simple"],
+            id="pip-recorded-extra",
+        ),
+        pytest.param(
+            ["--extra-index-url", "https://new.example/simple"],
+            ["--index", "https://private.example/simple"],
+            UV,
+            PIP,
+            [],
+            id="uv-recorded-extra",
+        ),
+    ],
+)
+def test_kept_recorded_pip_args_backend(
+    pip_args: list[str], recorded: list[str], recorded_backend: str, command_backend: str, expected: list[str]
+) -> None:
+    assert kept_recorded_pip_args(pip_args, recorded, recorded_backend, command_backend) == expected
 
 
 def test_with_recorded_index_keeps_index_in_front(tmp_path: Path) -> None:
     recorded: Final[list[str]] = ["--index-url", "https://index.example/simple", "--pre"]
 
-    assert with_recorded_index(["--no-cache-dir"], recorded, tmp_path) == [
+    assert with_recorded_index(["--no-cache-dir"], recorded, tmp_path, UV) == [
         "--index-url",
         "https://index.example/simple",
         "--no-cache-dir",
@@ -376,7 +428,7 @@ def test_with_recorded_index_refuses_kept_index_others_can_change(shared_dir: Pa
     recorded: Final[list[str]] = ["--index-url", f"{shared_dir.as_uri()}/simple"]
 
     with pytest.raises(PipxError, match="refusing to replay the recorded --index-url"):
-        with_recorded_index(["--no-cache-dir"], recorded, shared_dir.parent)
+        with_recorded_index(["--no-cache-dir"], recorded, shared_dir.parent, UV)
 
 
 @SKIP_IF_WINDOWS
@@ -384,4 +436,4 @@ def test_with_recorded_index_accepts_replaced_index_others_can_change(shared_dir
     recorded: Final[list[str]] = ["--index-url", f"{shared_dir.as_uri()}/simple"]
     pip_args: Final[list[str]] = ["--index-url", "https://index.example/simple"]
 
-    assert with_recorded_index(pip_args, recorded, shared_dir.parent) == pip_args
+    assert with_recorded_index(pip_args, recorded, shared_dir.parent, UV) == pip_args

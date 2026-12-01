@@ -24,10 +24,11 @@ flags the same way:
 
 pipx records these options and passes them again on ``pipx upgrade`` and ``pipx reinstall``. ``--pip-args`` given to a
 later ``pipx upgrade``, ``pipx upgrade-all``, ``pipx install --upgrade`` or ``pipx install-all`` replace the other
-recorded arguments, but move the package to another index only when they name one with ``--index-url``, uv's
-``--default-index`` or ``--no-index``. Without one of these pipx keeps the recorded index options in front of them,
-apart from an option the command gives again, so ``pipx upgrade --pip-args=--no-cache-dir my-package`` still asks your
-index. A ``pipx runpip <venv> install`` that reinstalls the main package with index options (``--index-url``,
+recorded arguments, but move the package to another index only when they select a new default index (such as
+``--index-url`` or uv's ``--default-index``) or pass ``--no-index``. Otherwise pipx keeps the recorded index options
+ahead of the new arguments, except any option the command gives again. For example,
+``pipx upgrade --pip-args=--no-cache-dir my-package`` still asks your index. A ``pipx runpip <venv> install`` that
+reinstalls the main package with index options (``--index-url``,
 ``--extra-index-url``, ``--find-links``, ``--trusted-host``, ``--no-index``, or uv's ``--default-index``, ``--index``,
 ``--index-strategy``, ``--allow-insecure-host``, ``--keyring-provider``) replaces the recorded ones with them; without
 index options the record stays. pipx resolves a relative ``--find-links`` (``-f``) path against the directory you ran
