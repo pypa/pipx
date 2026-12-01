@@ -214,6 +214,16 @@ def test_pipx_metadata_file_keeps_only_recordable_venv_args(
     assert read_payload(payload).venv_args == ["--system-site-packages"]
 
 
+def test_pipx_metadata_file_drops_recorded_user_flag(
+    payload: dict[str, JsonValue], read_payload: Callable[[dict[str, JsonValue]], PipxMetadata]
+) -> None:
+    payload["injected_packages"] = {
+        "inj_package": replace(_INJECTED_PACKAGE, pip_args=["--no-user", "--user", "--no-compile"]).to_dict()
+    }
+
+    assert read_payload(payload).injected_packages["inj_package"].pip_args == ["--no-user", "--no-compile"]
+
+
 def test_pipx_metadata_file_warns_about_ignored_venv_args(
     payload: dict[str, JsonValue],
     read_payload: Callable[[dict[str, JsonValue]], PipxMetadata],

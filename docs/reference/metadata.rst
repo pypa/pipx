@@ -76,7 +76,7 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
         It stores a relative path given to a pip option, such as ``--cert ca.pem`` or ``--find-links wheels``, as an
         absolute path, and resolves a relative one already on file against the environment's directory.
 
-        Options naming a one-shot input or an output location (``-r``/``--requirement``,
+        Options naming a one-shot input or an output location (``--user``, ``-r``/``--requirement``,
         ``--requirements-from-script``, ``--group``, ``--report``, ``--log``, ``--log-file``, ``--local-log``,
         ``--cache-dir``, ``-t``/``--target``, ``--prefix``, ``--root`` and ``--src``) apply only to the command they
         were given on, so pipx neither stores nor replays them. An abbreviation the current pip finds ambiguous but an

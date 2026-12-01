@@ -87,6 +87,7 @@ def test_recordable_pip_args_drops_trailing_one_shot_option() -> None:
         pytest.param(["-qr=/shared/req.txt"], ["-q"], id="clustered-equals"),
         pytest.param(["-vvUr", "/shared/req.txt"], ["-vvU"], id="clustered-flags"),
         pytest.param(["-qt/shared/target"], ["-q"], id="clustered-target"),
+        pytest.param(["--user"], [], id="user"),
         pytest.param(["--log-f", "/shared/pip.log"], [], id="abbreviated-log-file"),
         pytest.param(["--loc=/shared/pip.log"], [], id="abbreviated-local-log"),
         pytest.param(["--rep", "/shared/report.json"], [], id="abbreviated-report"),

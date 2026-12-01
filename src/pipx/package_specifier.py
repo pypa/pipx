@@ -184,6 +184,7 @@ _PIP_ONE_SHOT_OPTIONS: Final[frozenset[str]] = frozenset({
     "--target",
     "--root",
     "--prefix",
+    "--user",
     "--src",
     "--source",
     "--source-dir",
