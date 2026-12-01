@@ -46,6 +46,53 @@ def test_create_venv_lists_every_shared_site_packages_path(tmp_path: Path, monke
 
 
 @pytest.mark.parametrize(
+    ("pip_args", "shared_pip_args"),
+    [
+        pytest.param(["-r", "requirements.txt"], [], id="requirement-file"),
+        pytest.param(["--requirement=requirements.txt"], [], id="requirement-file-equals"),
+        pytest.param(["--group", "pyproject.toml:dev"], [], id="dependency-group"),
+        pytest.param(["-e", "project"], [], id="editable"),
+        pytest.param(["--editable=project"], [], id="editable-equals"),
+        pytest.param(["corelib"], [], id="bare-requirement"),
+        pytest.param(["corelib @ file:///wheels/corelib-1.0-py3-none-any.whl"], [], id="direct-reference"),
+        pytest.param(
+            ["--pre", "-r", "requirements.txt", "--index-url", "https://index.example/simple", "corelib"],
+            ["--pre", "--index-url", "https://index.example/simple"],
+            id="keeps-index-and-other-options",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_create_venv_keeps_requirements_out_of_shared_libs(
+    tmp_path: Path, mocker: MockerFixture, pip_args: list[str], shared_pip_args: list[str]
+) -> None:
+    create: Final[MockType] = mocker.patch.object(type(shared_libs.SHARED_LIBS), "create", autospec=True)
+
+    PipBackend().create_venv(
+        tmp_path / "venv", python=sys.executable, venv_args=[], pip_args=pip_args, include_pip=True, verbose=False
+    )
+
+    assert create.call_args.kwargs["pip_args"] == shared_pip_args
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_check_upgrade_shared_libs_keeps_requirements_out_of_shared_libs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    (site_packages := tmp_path / "venv" / "lib" / "python" / "site-packages").mkdir(parents=True)
+    (site_packages / PIPX_SHARED_PTH).write_text("")
+    monkeypatch.setattr(type(shared_libs.SHARED_LIBS), "is_valid", property(lambda _self: True))
+    monkeypatch.setattr(type(shared_libs.SHARED_LIBS), "needs_upgrade", property(lambda _self: True))
+    upgrade: Final[MockType] = mocker.patch.object(shared_libs.SHARED_LIBS, "upgrade", autospec=True)
+
+    Venv(tmp_path / "venv").check_upgrade_shared_libs(
+        verbose=False, pip_args=["--no-index", "-r", "requirements.txt", "corelib"]
+    )
+
+    assert upgrade.call_args.kwargs["pip_args"] == ["--no-index"]
+
+
+@pytest.mark.parametrize(
     ("mtime_minus_now", "needs_upgrade"),
     [
         pytest.param(-SHARED_LIBS_MAX_AGE_SEC - 5 * 60, True, id="older-than-max-age"),

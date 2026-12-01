@@ -194,6 +194,16 @@ _PIP_ONE_SHOT_OPTIONS: Final[frozenset[str]] = frozenset({
     "--local-log",
     "--cache-dir",
 })
+# options that name what to install, which the shared libraries must never take from the arguments of another command
+_PIP_REQUIREMENT_OPTIONS: Final[frozenset[str]] = frozenset({
+    "-r",
+    "--requirement",
+    "--requirements",
+    "--requirements-from-script",
+    "--group",
+    "-e",
+    "--editable",
+})
 # recorded options naming what to install from, what to trust or where uv reads its configuration, by file or
 # directory
 _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
@@ -574,6 +584,19 @@ def recordable_pip_args(pip_args: list[str]) -> list[str]:
     :returns: the pip arguments to record.
     """
     return _render(_without_one_shot(_parse_pip_args(pip_args)))
+
+
+def without_requirements(pip_args: list[str]) -> list[str]:
+    """Return the pip arguments without the ones that name what to install.
+
+    :param pip_args: the pip arguments.
+    :returns: the pip arguments without requirement files, dependency groups, editable paths and requirements.
+    """
+    return _render(
+        argument
+        for argument in _parse_pip_args(pip_args)
+        if argument.name.startswith("-") and not _may_name(argument, _PIP_REQUIREMENT_OPTIONS)
+    )
 
 
 def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
@@ -1085,4 +1108,5 @@ __all__ = [
     "trusted_recorded_pip_args",
     "valid_pypi_name",
     "wheel_project_name",
+    "without_requirements",
 ]
