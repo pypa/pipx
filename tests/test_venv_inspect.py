@@ -11,6 +11,8 @@ from packaging.utils import canonicalize_name
 
 from harness import SKIP_IF_WINDOWS, write_dist_info
 from pipx import venv_inspect
+from pipx.options import ExposureOptions
+from pipx.venv import Venv
 from pipx.venv_inspect import list_not_required_packages
 
 if TYPE_CHECKING:
@@ -144,6 +146,7 @@ def test_inspect_venv_reads_first_record_of_a_name_on_sys_path(tmp_path: Path, v
     ("source", "expected"),
     [
         pytest.param("man/inside.1", [str(Path("man1") / "inside.1")], id="inside"),
+        pytest.param("man", [], id="directory"),
         pytest.param("{outside}", [], id="absolute-outside"),
         pytest.param("../outside.1", [], id="parent-outside"),
     ],
@@ -161,8 +164,22 @@ def _inspect_editable_man_pages(project: Path, source: str) -> list[str]:
     (project / "setup.cfg").write_text(f"[options.data_files]\nshare/man/man1 =\n    {source}\n", encoding="utf-8")
     venv: Final[Path] = project.parent
     return venv_inspect.inspect_venv(
-        "root-package", set(), venv / "bin", venv / "python", venv / "share" / "man"
+        "root-package", set(), venv / "bin", venv / "python", venv / "share" / "man", editable=True
     ).resources.man_pages
+
+
+def test_update_package_metadata_ignores_unrequested_editable_man_pages(editable_project: Path) -> None:
+    (editable_project / "setup.cfg").write_text(
+        "[options.data_files]\nshare/man/man1 = man/inside.1\n", encoding="utf-8"
+    )
+    venv: Final[Venv] = Venv(editable_project.parent)
+
+    result: Final[venv_inspect.VenvMetadata] = venv.update_package_metadata(
+        "root-package", "root-package", [], exposure=ExposureOptions(), is_main_package=True
+    )
+
+    assert result.resources.man_pages == []
+    assert not (venv.man_path / "man1" / "inside.1").exists()
 
 
 @pytest.fixture
@@ -193,16 +210,19 @@ def root_package_venv(tmp_path: Path, venv_sys_path: list[str]) -> Path:
 
 @SKIP_IF_WINDOWS
 @pytest.mark.parametrize(
-    "target",
+    ("target", "expected"),
     [
-        pytest.param("../../outside.1", id="out-of-the-project"),
-        pytest.param("link.1", id="symlink-loop"),
+        pytest.param("inside.1", [str(Path("man1") / "link.1")], id="inside-the-project"),
+        pytest.param("../../outside.1", [], id="out-of-the-project"),
+        pytest.param("link.1", [], id="symlink-loop"),
     ],
 )
-def test_inspect_venv_skips_editable_man_page_symlink(editable_project: Path, target: str) -> None:
+def test_inspect_venv_checks_editable_man_page_symlink(
+    editable_project: Path, target: str, expected: list[str]
+) -> None:
     (editable_project / "man" / "link.1").symlink_to(target)
 
-    assert _inspect_editable_man_pages(editable_project, "man/link.1") == []
+    assert _inspect_editable_man_pages(editable_project, "man/link.1") == expected
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -1389,6 +1390,24 @@ def test_editable_install_links_man_pages(capsys: pytest.CaptureFixture[str], lo
 
     assert not run_pipx_cli(["uninstall", "local-manpage"])
     assert not exposed_man_page.exists()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_editable_install_copies_man_pages_without_source_permissions(local_manpage_project: Path) -> None:
+    source: Final[Path] = local_manpage_project / "extra.1"
+    content: Final[str] = ".TH EXTRA 1\n"
+    source.write_text(content, encoding="utf-8")
+    source.chmod(0o4644)
+    (local_manpage_project / "setup.cfg").write_text(
+        "[options.data_files]\nshare/man/man1 = extra.1\n", encoding="utf-8"
+    )
+
+    assert not run_pipx_cli(["install", "--editable", local_manpage_project.as_posix()])
+
+    exposed: Final[Path] = CTX.man_dir / "man1" / "extra.1"
+    assert exposed.read_text(encoding="utf-8") == content
+    assert stat.S_IMODE(exposed.stat().st_mode) == 0o644
 
 
 _TEST_INSTALL_UV_FAILURE_SHOWS_UV_ERROR_PATTERN: Final[re.Pattern[str]] = re.compile(

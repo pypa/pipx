@@ -58,6 +58,7 @@ from pipx.package_specifier import (
     absolute_path_pip_args,
     fix_package_name,
     get_extras,
+    install_specs,
     package_spec_satisfied,
     parse_specifier_for_install,
     parse_specifier_for_metadata,
@@ -646,7 +647,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :raises PipxError: when a dependency whose resources are requested is not installed.
         """
         venv_package_metadata: Final[VenvMetadata] = self.get_venv_metadata_for_package(
-            package_name, get_extras(package_or_url)
+            package_name,
+            get_extras(package_or_url),
+            editable=(package_or_url, True) in install_specs([*pip_args, package_or_url]),
         )
         if self.pipx_metadata.python_version is None:
             self.pipx_metadata.python_version = venv_package_metadata.python_version
@@ -697,18 +700,21 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         self.pipx_metadata.write()
         return venv_package_metadata
 
-    def get_venv_metadata_for_package(self, package_name: str, package_extras: set[str]) -> VenvMetadata:
+    def get_venv_metadata_for_package(
+        self, package_name: str, package_extras: set[str], *, editable: bool = False
+    ) -> VenvMetadata:
         """Inspect the environment for the apps and resources of a package.
 
         :param package_name: the package whose recorded metadata is read.
         :param package_extras: the extras the package was installed with.
+        :param editable: whether pipx requested an editable install of this package.
         :returns: the metadata found.
         """
         from pipx.venv_inspect import inspect_venv  # ruff:ignore[import-outside-top-level]  # pulls in packaging.requirements, slows startup
 
         data_start: Final[float] = time.time()
         venv_metadata: Final[VenvMetadata] = inspect_venv(
-            package_name, package_extras, self.bin_path, self.python_path, self.man_path
+            package_name, package_extras, self.bin_path, self.python_path, self.man_path, editable=editable
         )
         _LOGGER.info("get_venv_metadata_for_package: %.0fms", 1e3 * (time.time() - data_start))
         return venv_metadata

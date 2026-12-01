@@ -15,6 +15,7 @@ __lazy_modules__ = [
     "pipx.subprocess_runner",
     "pipx.util",
     "shutil",
+    "tempfile",
     "textwrap",
     "tomllib",
     "urllib.parse",
@@ -26,11 +27,14 @@ import json
 import logging
 import os
 import shutil
+import stat
+import sys
 import textwrap
 import tomllib
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Final, NamedTuple, TypedDict
 from urllib.parse import urlparse
 
@@ -45,6 +49,7 @@ from pipx.util import PipxError, is_file_name
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
     from subprocess import CompletedProcess
+    from typing import BinaryIO
 
     from packaging.specifiers import SpecifierSet
 
@@ -53,12 +58,14 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
-def inspect_venv(
+def inspect_venv(  # ruff:ignore[too-many-arguments]  # inspection needs the paths and the root package's install options
     root_package_name: str,
     root_package_extras: set[str],
     venv_bin_path: Path,
     venv_python_path: Path,
     venv_man_path: Path,
+    *,
+    editable: bool = False,
 ) -> VenvMetadata:
     """Inspect a virtual environment for the apps, man pages and dependencies of its package.
 
@@ -67,6 +74,7 @@ def inspect_venv(
     :param venv_bin_path: the bin directory of the environment.
     :param venv_python_path: the interpreter of the environment.
     :param venv_man_path: the man directory of the environment.
+    :param editable: whether pipx requested an editable install of the root package.
     :returns: the metadata found.
     :raises PipxError: when the environment has no metadata for its package or cannot be inspected.
     """
@@ -96,7 +104,7 @@ def inspect_venv(
     )
 
     venv_share_path: Final[Path] = venv_man_path.parent
-    apps, man_pages, completions = _get_resources(root_dist, venv_bin_path, venv_man_path)
+    apps, man_pages, completions = _get_resources(root_dist, venv_bin_path, venv_man_path, editable=editable)
     app_paths: Final[list[Path]] = [venv_bin_path / app for app in apps]
     # named before the Windows companion files join the paths, so those stay out of the listed apps
     apps_of_dependencies: Final[list[str]] = [
@@ -298,7 +306,9 @@ def _get_package_dependencies(dist: metadata.Distribution, extras: set[str], env
     return dependencies
 
 
-def _get_resources(dist: metadata.Distribution, bin_path: Path, man_path: Path) -> _Resources:
+def _get_resources(
+    dist: metadata.Distribution, bin_path: Path, man_path: Path, *, editable: bool = False
+) -> _Resources:
     entry_point_apps: Final[set[str]] = _get_apps_from_entry_points(dist, bin_path)
     dist_file_apps, dist_file_man_pages, dist_file_completions = _get_resources_from_dist_files(
         dist, bin_path, man_path
@@ -309,7 +319,9 @@ def _get_resources(dist: metadata.Distribution, bin_path: Path, man_path: Path) 
     return _Resources(
         apps=sorted(entry_point_apps | dist_file_apps | inst_file_apps),
         man_pages=sorted(
-            dist_file_man_pages | inst_file_man_pages | _get_man_pages_from_editable_project(dist, man_path)
+            dist_file_man_pages
+            | inst_file_man_pages
+            | (_get_man_pages_from_editable_project(dist, man_path) if editable else set())
         ),
         completions=sorted(dist_file_completions | inst_file_completions),
     )
@@ -416,13 +428,10 @@ def _get_man_pages_from_editable_project(dist: metadata.Distribution, man_path: 
             continue
         for source_path in source_paths:
             source: Final[Path] = project_root / source_path
-            # a wheel can ship its own direct_url.json, so only files inside the project count as its man pages
-            if not (resolved := Path(os.path.realpath(source))).is_relative_to(project_root) or not resolved.is_file():
-                continue
             dest: Final[Path] = man_path / man_section / source.name
             try:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(resolved, dest)
+                if not _copy_editable_man_page(source, project_root, dest):
+                    continue
             except OSError as exc:
                 _LOGGER.warning("Unable to copy editable man page %s to %s: %s", source, dest, exc)
                 continue
@@ -435,11 +444,15 @@ def _get_editable_project_root(dist: metadata.Distribution) -> Path | None:
     if not (direct_url := dist.read_text("direct_url.json")):
         return None
     try:
-        data: Final[dict[str, JsonValue]] = json.loads(direct_url)
+        data: Final[JsonValue] = json.loads(direct_url)
     except json.JSONDecodeError:
         return None
 
-    if not isinstance(dir_info := data.get("dir_info", {}), dict) or not dir_info.get("editable"):
+    if (
+        not isinstance(data, dict)
+        or not isinstance(dir_info := data.get("dir_info"), dict)
+        or dir_info.get("editable") is not True
+    ):
         return None
 
     if not isinstance(url := data.get("url"), str):
@@ -536,6 +549,35 @@ def _get_man_section_from_data_files_target(target_dir: str) -> str | None:
     return parts[-1]
 
 
+def _copy_editable_man_page(source: Path, project_root: Path, dest: Path) -> bool:
+    # Resolve in-tree symlinks on POSIX, then open the resolved path without following any symlinks.
+    # On Windows the opened handle supplies the resolved path, including through junctions.
+    if sys.platform == "win32":
+        if not Path(os.path.abspath(source)).is_relative_to(project_root):  # ruff:ignore[os-path-abspath]  # lexical check
+            return False
+        source_file: BinaryIO = source.open("rb")
+    else:
+        resolved: Final[Path] = Path(os.path.realpath(source))
+        if not resolved.is_relative_to(project_root):
+            return False
+        source_file = os.fdopen(_open_without_symlinks(resolved), "rb")
+
+    with source_file:
+        if not stat.S_ISREG(os.fstat(source_file.fileno()).st_mode):
+            return False
+        if sys.platform == "win32" and not _windows_handle_path(source_file.fileno()).is_relative_to(project_root):
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # Replace the old copy with a new file, leaving it intact if reading the source fails.
+        with TemporaryDirectory(dir=dest.parent) as temporary_dir:
+            staged: Final[Path] = Path(temporary_dir) / dest.name
+            with staged.open("wb") as dest_file:
+                shutil.copyfileobj(source_file, dest_file)
+            staged.chmod(staged.stat().st_mode & 0o644)
+            staged.replace(dest)
+    return True
+
+
 def _windows_extra_app_paths(app_paths: list[Path]) -> list[Path]:
     # an editable app on Windows runs only with its *-script.py and *.exe.manifest companions in the same directory, so
     # they join app_paths while staying out of the listed apps
@@ -561,6 +603,43 @@ class VenvMetadata:
     package_version: str
     python_version: str
     unsupported_python: SpecifierSet | None
+
+
+if sys.platform == "win32":
+
+    def _windows_handle_path(fd: int) -> Path:
+        import ctypes  # ruff:ignore[import-outside-top-level]  # only needed for editable man pages
+        import msvcrt  # ruff:ignore[import-outside-top-level]  # Windows-only module
+        from ctypes import wintypes  # ruff:ignore[import-outside-top-level]  # Windows-only module
+
+        get_path = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        get_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+        get_path.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32768)
+        if not (length := get_path(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if length >= len(buffer):
+            msg = "The opened man page path is too long"
+            raise OSError(msg)
+        path: Final[str] = buffer.value
+        unc_prefix: Final[str] = "\\\\?\\UNC\\"
+        if path.startswith(unc_prefix):
+            return Path(rf"\\{path.removeprefix(unc_prefix)}")
+        return Path(path.removeprefix("\\\\?\\"))
+
+else:
+
+    def _open_without_symlinks(path: Path) -> int:
+        directory_flags: Final[int] = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory: int = os.open(path.anchor, directory_flags)
+        try:
+            for component in path.parts[1:-1]:
+                child = os.open(component, directory_flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            return os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
 
 
 class _VenvInfo(TypedDict):
