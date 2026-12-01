@@ -1811,7 +1811,7 @@ def test_preinstall(caplog: pytest.LogCaptureFixture) -> None:
 
 
 @pytest.mark.parametrize("backend", ["pip", "uv"])
-@pytest.mark.parametrize("relative", [True, False], ids=["relative", "absolute"])
+@pytest.mark.parametrize("relative", [pytest.param(True, id="relative"), pytest.param(False, id="absolute")])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_preinstall_find_links(
     backend: str, relative: bool, make_wheel: Callable[[dict[str, str]], Path], monkeypatch: pytest.MonkeyPatch
