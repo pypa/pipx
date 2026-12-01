@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "grp",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
@@ -10,6 +11,7 @@ __lazy_modules__ = [
     "pipx.redact",
     "pipx.util",
     "pipx.wrap",
+    "pwd",
     "tomllib",
     "urllib.parse",
 ]
