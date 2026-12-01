@@ -3,7 +3,6 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
-    "grp",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
@@ -11,7 +10,6 @@ __lazy_modules__ = [
     "pipx.redact",
     "pipx.util",
     "pipx.wrap",
-    "pwd",
     "tomllib",
     "urllib.parse",
 ]
@@ -32,14 +30,9 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
 from pipx.backends import PIP
-from pipx.constants import WINDOWS
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
 from pipx.wrap import pipx_wrap
-
-if not WINDOWS:
-    import grp
-    import pwd
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -685,31 +678,13 @@ def changeable_by_others(path: Path) -> Path | None:
             status = location.stat()
         except OSError:
             continue
-        writable_by_others = status.st_mode & stat.S_IWOTH or (
-            status.st_mode & stat.S_IWGRP and _group_has_other_members(status.st_gid, trusted)
-        )
+        writable_by_others = status.st_mode & (stat.S_IWOTH | stat.S_IWGRP)
         if status.st_uid not in trusted or (
             writable_by_others and not (has_existing_child and status.st_mode & stat.S_ISVTX)
         ):
             return location
         has_existing_child = True
     return None
-
-
-def _group_has_other_members(gid: int, trusted: set[int]) -> bool:
-    try:
-        listed: Final[list[str]] = grp.getgrgid(gid).gr_mem
-    except KeyError:
-        listed = []
-    uids: Final[set[int]] = set()
-    for name in listed:
-        try:
-            uids.add(pwd.getpwnam(name).pw_uid)
-        except KeyError:
-            continue
-    # an account lists its primary group in the user database, not in the group's member list
-    uids.update(account.pw_uid for account in pwd.getpwall() if account.pw_gid == gid)
-    return not uids <= trusted
 
 
 def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> tuple[list[str], list[str]]:

@@ -89,9 +89,9 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
         ``-c``/``--constraint``, ``--build-constraint``, ``--cert``, ``--client-cert``, `uv
         <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
         ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
-        path another account could change, because it or a directory above it is writable by others or owned by another
-        user. The record stays as it is; passing the options again with ``--pip-args`` uses them for that run. ``pipx
-        list --outdated`` reports such an environment as failed rather than checking it against that path.
+        path that is group- or world-writable, or owned by another user. The record stays as it is; passing the options
+        again with ``--pip-args`` uses them for that run. ``pipx list --outdated`` reports such an environment as failed
+        rather than checking it against that path.
     - - ``include_dependencies``
       - Whether pipx exposes apps and man pages from all dependencies.
     - - ``include_resources_from``
