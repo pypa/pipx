@@ -583,7 +583,7 @@ def test_force_inject_keeps_injected_pin() -> None:
     assert PipxMetadata(CTX.venvs / "pycowsay").injected_packages["black"].pinned
 
 
-@pytest.mark.parametrize("name", ["plugin", "My_Plugin"], ids=["normalized", "mixed-case"])
+@pytest.mark.parametrize("name", [pytest.param("plugin", id="normalized"), pytest.param("My_Plugin", id="mixed-case")])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_force_inject_matches_normalized_name(tmp_path: Path, name: str) -> None:
     index: Final[Path] = tmp_path / "index"
