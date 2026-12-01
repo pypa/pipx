@@ -103,7 +103,7 @@ def test_sync_manifest_again_keeps_a_file_it_did_not_expose(write_manifest: Call
     assert (user_file.is_symlink(), user_file.read_text(encoding="utf-8")) == (False, "mine")
 
 
-@pytest.mark.parametrize("other_tools", [False, True], ids=["pinned-only", "mixed"])
+@pytest.mark.parametrize("other_tools", [pytest.param(False, id="pinned-only"), pytest.param(True, id="mixed")])
 def test_sync_manifest_skips_pinned_tool(
     write_manifest: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
