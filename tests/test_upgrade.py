@@ -30,6 +30,7 @@ from harness import (
 from package_info import PKG
 from pipx import shared_libs
 from pipx.backends import uv as uv_backend
+from pipx.commands import common
 from pipx.main import cli
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
@@ -657,6 +658,85 @@ def test_upgrade_removes_dropped_app(
         sorted(path.name for path in CTX.bin_dir.iterdir()),
         "empty-project-extra" in capsys.readouterr().out,
     ) == ([app_name("empty-project")], False)
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param(
+            "uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_refreshes_and_removes_owned_copies(
+    backend: str,
+    tmp_path: Path,
+    package_cache_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(common, "can_symlink", lambda _directory: False)
+    index: Final[Path] = tmp_path / "index"
+    script: Final[str] = "scripts/tool.sh"
+    manual: Final[str] = "data/share/man/man1/tool.1"
+    completion: Final[str] = "fish/vendor_completions.d/tool.fish"
+    write_wheel(
+        index,
+        "tool",
+        "1.0",
+        data_files={
+            script: "#!/bin/sh\necho release 1.0\n",
+            manual: "Manual for release 1.0\n",
+            f"data/share/{completion}": "complete -c tool\n",
+            "scripts/tool-old.sh": "#!/bin/sh\necho obsolete\n",
+            "scripts/tool-user.sh": "#!/bin/sh\necho original\n",
+        },
+    )
+    # The pip backend also uses the installer arguments to bootstrap its shared pip.
+    pip_args: Final[str] = f"--no-index --find-links {index.as_uri()} --find-links {package_cache_dir.as_uri()}"
+    assert not run_pipx_cli(["install", "--backend", backend, f"--pip-args={pip_args}", "tool"])
+    exposed_script: Final[Path] = CTX.bin_dir / "tool.sh"
+    exposed_manual: Final[Path] = CTX.man_dir / "man1/tool.1"
+    exposed_completion: Final[Path] = CTX.completion_dir / completion
+    dropped_script: Final[Path] = CTX.bin_dir / "tool-old.sh"
+    user_script: Final[Path] = CTX.bin_dir / "tool-user.sh"
+    assert not exposed_script.is_symlink()
+    assert exposed_script.read_text() == "#!/bin/sh\necho release 1.0\n"
+    assert exposed_manual.read_text() == "Manual for release 1.0\n"
+    assert exposed_completion.is_file()
+    assert dropped_script.is_file()
+    user_script.write_text("user replacement\n")
+    capsys.readouterr()
+
+    write_wheel(
+        index,
+        "tool",
+        "2.0",
+        data_files={
+            script: "#!/bin/sh\necho release 2.0\n",
+            manual: "Manual for release 2.0\n",
+        },
+    )
+    assert not run_pipx_cli(["upgrade", "tool"])
+    output = capsys.readouterr()
+    assert "upgraded package tool from 1.0 to 2.0" in output.out
+    assert not run_pipx_cli(["upgrade", "tool"])
+    after_upgrade = (
+        exposed_script.read_text(),
+        exposed_manual.read_text(),
+        exposed_completion.exists(),
+        dropped_script.exists(),
+    )
+
+    assert not run_pipx_cli(["uninstall", "tool"])
+
+    assert after_upgrade == ("#!/bin/sh\necho release 2.0\n", "Manual for release 2.0\n", False, False)
+    assert "Not modifying" not in output.err
+    assert sorted(path.name for path in CTX.bin_dir.iterdir()) == ["tool-user.sh"]
+    assert user_script.read_text() == "user replacement\n"
+    assert not exposed_manual.exists()
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

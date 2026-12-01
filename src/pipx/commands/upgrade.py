@@ -43,6 +43,7 @@ from pipx.commands.common import (
     get_expected_venv_resource_paths,
     locked_package_message,
     remove_stale_venv_resources,
+    snapshot_venv_resource_copies,
     validate_expected_apps,
     validate_suffix,
 )
@@ -365,6 +366,7 @@ def _upgrade_package(
         return _package_result(venv, package_name, _UpgradeStatus.PINNED)
 
     previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir)
+    previous_copies = snapshot_venv_resource_copies(previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir)
     venv.upgrade_package(
         package_name,
         parse_specifier_for_upgrade(package_metadata.package_or_url),
@@ -378,8 +380,12 @@ def _upgrade_package(
     upgraded_metadata: Final[PackageInfo] = venv.package_metadata[package_name]
     validate_expected_apps(venv, package_name, upgraded_metadata.expected_apps)
     if venv.pipx_metadata.exposure_enabled:
-        expose_package_resources(upgraded_metadata, CTX.bin_dir, CTX.man_dir, force=force)
-        remove_stale_venv_resources(previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir)
+        expose_package_resources(
+            upgraded_metadata, CTX.bin_dir, CTX.man_dir, force=force, previous_copies=previous_copies
+        )
+        remove_stale_venv_resources(
+            previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir, previous_copies=previous_copies
+        )
 
     return _PackageUpgradeResult(
         environment=venv.name,

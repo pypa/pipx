@@ -44,6 +44,7 @@ from dataclasses import dataclass, fields, replace
 from importlib.machinery import all_suffixes
 from pathlib import Path
 from shutil import which
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
@@ -425,6 +426,7 @@ def expose_package_resources(
     local_man_dir: Path,
     *,
     force: bool,
+    previous_copies: ResourceCopySnapshot | None = None,
 ) -> list[Path]:
     """Expose the apps, man pages and completions of a package.
 
@@ -432,30 +434,43 @@ def expose_package_resources(
     :param local_bin_dir: the directory the apps are exposed in.
     :param local_man_dir: the directory the man pages are exposed in.
     :param force: replace resources that already exist.
+    :param previous_copies: owned copies that may be refreshed after an upgrade.
     :returns: the paths pipx left in place because another file holds them.
     """
     collisions: Final[list[Path]] = []
     if app_paths := package_metadata.app_paths_to_expose:
         collisions.extend(
             expose_resources_globally(
-                "app", local_bin_dir, app_paths, force=force, suffix=package_metadata.exposure.suffix
+                "app",
+                local_bin_dir,
+                app_paths,
+                force=force,
+                suffix=package_metadata.exposure.suffix,
+                previous_copies=previous_copies,
             )
         )
     if man_paths := package_metadata.man_paths_to_expose:
-        collisions.extend(expose_resources_globally("man", local_man_dir, man_paths, force=force))
+        collisions.extend(
+            expose_resources_globally("man", local_man_dir, man_paths, force=force, previous_copies=previous_copies)
+        )
     if completion_paths := package_metadata.completion_paths_to_expose:
         # the script names the command it completes, so a suffix here would point the shell at a command that is gone
-        collisions.extend(expose_resources_globally("completion", CTX.completion_dir, completion_paths, force=force))
+        collisions.extend(
+            expose_resources_globally(
+                "completion", CTX.completion_dir, completion_paths, force=force, previous_copies=previous_copies
+            )
+        )
     return collisions
 
 
-def expose_resources_globally(
+def expose_resources_globally(  # ruff:ignore[too-many-arguments]  # exposure settings are independent
     resource_type: str,
     local_resource_dir: Path,
     resource_paths: list[Path],
     *,
     force: bool,
     suffix: str = "",
+    previous_copies: ResourceCopySnapshot | None = None,
 ) -> list[Path]:
     """Expose resources of one type in their local directory.
 
@@ -464,6 +479,7 @@ def expose_resources_globally(
     :param resource_paths: the paths of the resources in the environment.
     :param force: replace resources that already exist.
     :param suffix: the suffix to add to each exposed name.
+    :param previous_copies: owned copies that may be refreshed after an upgrade.
     :returns: the paths pipx left in place because another file holds them.
     :raises PipxError: when a resource name is not a file name.
     """
@@ -505,7 +521,7 @@ def expose_resources_globally(
                     executable=(resource_type == "app"),
                 )
                 if can_symlink(dest_dir)
-                else _copy_package_resource(dest_dir, path, force=force, suffix=suffix)
+                else _copy_package_resource(dest_dir, path, force=force, suffix=suffix, previous_copies=previous_copies)
             ) is None:
                 _remove_resource_named_before_last_dot(dest_dir, path, suffix)
             else:
@@ -650,7 +666,9 @@ def _still_exposed_by(venv_dir: Path, target: Path) -> bool:
     )
 
 
-def _copy_package_resource(dest_dir: Path, path: Path, *, force: bool, suffix: str) -> Path | None:
+def _copy_package_resource(
+    dest_dir: Path, path: Path, *, force: bool, suffix: str, previous_copies: ResourceCopySnapshot | None
+) -> Path | None:
     src: Final[Path] = path.resolve()
     dest: Final[Path] = dest_dir / add_suffix(src.name, suffix)
     if not dest.parent.is_dir():
@@ -658,12 +676,13 @@ def _copy_package_resource(dest_dir: Path, path: Path, *, force: bool, suffix: s
     if dest.exists():
         if filecmp.cmp(dest, src, shallow=False):
             return None
-        if not force or not _force_replaces(dest):
+        refresh = previous_copies is not None and previous_copies.matches(dest)
+        if not refresh and (not force or not _force_replaces(dest)):
             _LOGGER.warning("%s  File exists at %s and does not match %s. Not modifying.", HAZARD, dest, src)
             return dest
         # a rebuilt launcher no longer matches its old copy (Windows .exe stubs embed their build time), but a copy
         # whose shebang names this venv is the one pipx exposed, so refreshing it needs no warning
-        if _directory_id_or_none(src.parent) in _launcher_owner_ids(dest):
+        if refresh or _directory_id_or_none(src.parent) in _launcher_owner_ids(dest):
             _LOGGER.info("Refreshing %s from %s", dest, src)
         else:
             _LOGGER.warning("%s  Overwriting file %s with %s", HAZARD, dest, src)
@@ -805,6 +824,8 @@ def remove_stale_venv_resources(
     venv: Venv,
     local_bin_dir: Path,
     local_man_dir: Path,
+    *,
+    previous_copies: ResourceCopySnapshot | None = None,
 ) -> None:
     """Remove the resources a package no longer exposes.
 
@@ -814,14 +835,23 @@ def remove_stale_venv_resources(
     :param venv: the environment of the package.
     :param local_bin_dir: the directory the apps are exposed in.
     :param local_man_dir: the directory the man pages are exposed in.
+    :param previous_copies: the owned copies recorded before the upgrade.
     """
     current_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, local_bin_dir, local_man_dir)
     # only remove a dropped destination pipx still owns, so a replacement the user or another package put there stays
     owned: Final[set[Path]] = _venv_owned_resource_paths(venv, local_bin_dir, local_man_dir)
-    for path in sorted(
-        drop_copies_claimed_elsewhere((previous_resource_paths - current_resource_paths) & owned, venv.bin_path)
-    ):
-        safe_unlink(path)
+    stale: Final[set[Path]] = previous_resource_paths - current_resource_paths
+    if previous_copies is None:
+        for path in sorted(drop_copies_claimed_elsewhere(stale & owned, venv.bin_path)):
+            safe_unlink(path)
+        return
+
+    for path in sorted(stale):
+        with _in_turn_if_shared(path), suppress(FileNotFoundError):
+            if previous_copies.matches(path) or (
+                path in owned and path.is_symlink() and _link_target(path).is_relative_to(venv.root.resolve())
+            ):
+                safe_unlink(path)
 
 
 def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
@@ -1217,6 +1247,72 @@ def _completion_is_exposed(destination: Path, source: Path) -> bool:
         return False
 
 
+def snapshot_venv_resource_copies(
+    resource_paths: set[Path], venv: Venv, local_bin_dir: Path, local_man_dir: Path
+) -> ResourceCopySnapshot:
+    """Record copies owned by the environment before its installer runs.
+
+    :param resource_paths: destinations recorded in the environment's metadata.
+    :param venv: the environment to upgrade.
+    :param local_bin_dir: the directory the apps are exposed in.
+    :param local_man_dir: the directory the man pages are exposed in.
+    :returns: the exposed copies that still match their sources.
+    """
+    copy_dirs: Final[set[Path]] = {
+        directory
+        for directory in {path.parent for path in resource_paths}
+        if directory.is_dir() and not can_symlink(directory)
+    }
+    identities: Final[dict[Path, _CopyIdentity]] = {
+        path: identity
+        for path in resource_paths
+        if path.parent in copy_dirs and (identity := _copy_identity(path)) is not None
+    }
+    if not identities:
+        return ResourceCopySnapshot({})
+    owned: Final[set[Path]] = _venv_owned_resource_paths(venv, local_bin_dir, local_man_dir)
+    return ResourceCopySnapshot({
+        path: identities[path] for path in drop_copies_claimed_elsewhere(owned & identities.keys(), venv.bin_path)
+    })
+
+
+def _copy_identity(path: Path) -> _CopyIdentity | None:
+    try:
+        info: Final[os.stat_result] = path.lstat()
+    except OSError:
+        return None
+    if not S_ISREG(info.st_mode):
+        return None
+    # Reading the copy can change atime. Record the fields that change on replacement or modification.
+    return _CopyIdentity(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class _CopyIdentity(NamedTuple):
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceCopySnapshot:
+    """Identify owned copies while their original sources still exist.
+
+    :param copies: file identities keyed by their exposed paths.
+    """
+
+    copies: dict[Path, _CopyIdentity]
+
+    def matches(self, path: Path) -> bool:
+        """Check that the destination is still the recorded copy.
+
+        :param path: the exposed destination.
+        :returns: whether the file remains as it was before the installer ran.
+        """
+        return (identity := self.copies.get(path)) is not None and identity == _copy_identity(path)
+
+
 def validate_expected_apps(venv: Venv, package_name: str, expected_apps: Sequence[str]) -> None:
     """Check that a package provides the apps it is expected to.
 
@@ -1377,6 +1473,7 @@ def get_package_completion_paths(
 
 
 __all__ = [
+    "ResourceCopySnapshot",
     "VenvProblems",
     "add_suffix",
     "can_symlink",
@@ -1404,6 +1501,7 @@ __all__ = [
     "remove_stale_venv_resources",
     "reuse_resource_dir_scans",
     "run_post_install_actions",
+    "snapshot_venv_resource_copies",
     "validate_expected_apps",
     "validate_suffix",
     "venv_health_check",
