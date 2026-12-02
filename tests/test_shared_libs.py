@@ -8,7 +8,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 import pytest
 from filelock import AcquireReturnProxy, FileLock
@@ -319,19 +319,15 @@ def test_fresh_shared_pip_needs_upgrade_below_floor(version: str, *, needs_upgra
     assert shared_libs.SHARED_LIBS.needs_upgrade is needs_upgrade
 
 
-@pytest.mark.parametrize(
-    ("cli_args", "initial_version", "upgrade_enabled"),
-    [
-        pytest.param(["install"], "26.1.2", True, id="install-below-floor"),
-        pytest.param(["run"], "26.1.2", True, id="run-below-floor"),
-        pytest.param(["install"], "26.2.2", False, id="install-at-floor"),
-        pytest.param(["install", "--skip-maintenance"], "26.1.2", False, id="install-skip-maintenance"),
-    ],
-)
+@pytest.mark.parametrize("cli_args", [pytest.param(["install"], id="install"), pytest.param(["run"], id="run")])
 @pytest.mark.usefixtures("pipx_ultra_temp_env")
-def test_new_environment_enforces_shared_pip_floor(
-    package_cache_dir: Path, cli_args: list[str], initial_version: str, *, upgrade_enabled: bool
-) -> None:
+def test_new_environment_upgrades_shared_pip_below_floor(package_cache_dir: Path, cli_args: list[str]) -> None:
+    outcome = _create_with_shared_pip(package_cache_dir, cli_args, "26.1.2")
+
+    assert Version(outcome.version) >= Version("26.2.2")
+
+
+def _create_with_shared_pip(package_cache_dir: Path, cli_args: list[str], initial_version: str) -> _SharedPipOutcome:
     shared = shared_libs.SHARED_LIBS
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", shared.root], check=True)
     subprocess.run(
@@ -360,10 +356,29 @@ def test_new_environment_enforces_shared_pip_floor(
     installed_version: Final[str] = subprocess.check_output(
         [shared.python_path, "-m", "pip", "--version"], text=True
     ).split()[1]
-    if upgrade_enabled:
-        assert Version(installed_version) >= Version("26.2.2")
-    else:
-        assert (installed_version, shared.pip_path.stat().st_mtime_ns) == (initial_version, last_upgrade)
+    return _SharedPipOutcome(installed_version, last_upgrade, shared.pip_path.stat().st_mtime_ns)
+
+
+class _SharedPipOutcome(NamedTuple):
+    version: str
+    modified_before_ns: int
+    modified_after_ns: int
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "initial_version"),
+    [
+        pytest.param(["install"], "26.2.2", id="at-floor"),
+        pytest.param(["install", "--skip-maintenance"], "26.1.2", id="skip-maintenance"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_new_environment_skips_unneeded_shared_pip_upgrade(
+    package_cache_dir: Path, cli_args: list[str], initial_version: str
+) -> None:
+    outcome = _create_with_shared_pip(package_cache_dir, cli_args, initial_version)
+
+    assert (outcome.version, outcome.modified_before_ns) == (initial_version, outcome.modified_after_ns)
 
 
 def test_install_rebuilds_shared_libs_missing_pip_before_running_pip(
