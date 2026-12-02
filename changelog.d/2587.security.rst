@@ -1,0 +1,1 @@
+Refuse to expose a script whose name shadows a standard library module once Win32 trailing dots and spaces are dropped, such as ``json.py.`` naming ``json.py``.

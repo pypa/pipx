@@ -517,10 +517,16 @@ def _shadowed_module(name: str, path: Path) -> str | None:
     # a script started from the bin dir, such as pip's pipx launcher, searches that dir first, and the launcher imports
     # re (and through it enum, functools and more) and then pipx itself before pipx can drop the entry from sys.path
     shadowed: Final[frozenset[str]] = frozenset({*sys.stdlib_module_names, "pipx"})
+    # Win32 drops trailing dots and spaces from the last path component, so "json.py." names "json.py" there
+    effective: Final[str] = name.rstrip(". ") if WINDOWS else name
     if path.is_dir():
-        return name if name in shadowed else None
+        return effective if effective in shadowed else None
     return next(
-        (module for suffix in all_suffixes() if (module := name.removesuffix(suffix)) != name and module in shadowed),
+        (
+            module
+            for suffix in all_suffixes()
+            if (module := effective.removesuffix(suffix)) != effective and module in shadowed
+        ),
         None,
     )
 
