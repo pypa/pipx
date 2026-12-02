@@ -9,14 +9,11 @@ from typing import TYPE_CHECKING, Final, NoReturn
 import pytest
 
 from harness import run_pipx_cli
-from pipx.backends import UV
-from pipx.commands import run as run_command
 from pipx.commands.run_uv import run_script_via_uv_run, run_via_uv_tool_run, translate_pip_args_for_uv
 from pipx.constants import FetchPythonOptions
 from pipx.options import (
     DEFAULT_BACKEND_OPTIONS,
     AppLookupOptions,
-    BackendOptions,
     CooldownOptions,
     RunInterpreterOptions,
     RunOptions,
@@ -211,35 +208,6 @@ def test_run_script_via_uv_run_refreshes_cache(exec_mock: MockType, script_run: 
         script_run(replace(_RUN_OPTIONS, refresh=True))
 
     assert "--refresh" in exec_mock.call_args.args[0]
-
-
-# uv stacks --with packages over the script's own dependencies instead of constraining them, so a local script run
-# with --with resolves both lists together in a pipx-managed venv rather than through `uv run --script`.
-def test_run_script_with_dependencies_resolves_jointly_under_uv(tmp_path: Path, mocker: MockerFixture) -> None:
-    (script := tmp_path / "demo.py").write_text('# /// script\n# dependencies = ["helper"]\n# ///\nprint("hi")\n')
-    uv_run = mocker.patch.object(run_command, "run_script_via_uv_run", autospec=True)
-    mocker.patch.object(run_command, "_get_temporary_venv_path", autospec=True, return_value=tmp_path / "venv")
-    mocker.patch.object(run_command, "_locked_venv_cache", autospec=True)
-    mocker.patch.object(run_command, "_prepare_venv_cache", autospec=True)
-    installed: list[list[str]] = []
-
-    def install(requirements: list[str], *_args: object, **_kwargs: object) -> NoReturn:
-        installed.append(requirements)
-        msg = "installed"
-        raise RuntimeError(msg)
-
-    venv = mocker.patch.object(run_command, "Venv", autospec=True)
-    venv.return_value.install_unmanaged_packages.side_effect = install
-
-    with pytest.raises(RuntimeError, match="installed"):
-        run_command.run(
-            str(script),
-            replace(_RUN_OPTIONS, dependencies=["helper==1.0"], backend=BackendOptions(cli=UV)),
-            spec=None,
-        )
-
-    uv_run.assert_not_called()
-    assert installed == [["helper", "helper==1.0"]]
 
 
 @pytest.mark.parametrize(

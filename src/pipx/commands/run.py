@@ -43,7 +43,7 @@ import secrets
 import sys
 import tempfile
 import urllib.parse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from shutil import which
@@ -64,12 +64,12 @@ from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
 from pipx.script import ScriptMetadata, download_script, local_script, read_script_metadata
 from pipx.subprocess_runner import exec_app, run_pypackage_bin
 from pipx.trash import rmdir
-from pipx.util import PipxError, get_pypackage_bin_path
+from pipx.util import PipxError, get_pypackage_bin_path, get_venv_paths
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     from pipx.constants import FetchPythonOptions
     from pipx.options import RunOptions
@@ -215,7 +215,7 @@ def _run_script(
     requirements = None if metadata is None else list(metadata.dependencies)
 
     if options.dependencies:
-        if requirements is None:
+        if metadata is None:
             # a plain script has no requirements list for ``--with`` to extend
             msg = (
                 "--with packages can only be applied to scripts with PEP 723 inline metadata "
@@ -223,7 +223,18 @@ def _run_script(
                 "via `pipx run --spec`."
             )
             raise PipxError(msg)
-        requirements = [*requirements, *options.dependencies]
+        if (
+            resolved_backend == UV
+            and script_source is not None
+            and not options.interpreter.python_args
+            and (metadata.has_uv_settings or script_source.with_name(f"{script_source.name}.lock").is_file())
+        ):
+            msg = (
+                "--with cannot preserve inline uv settings or a uv script lockfile. "
+                "Declare the extra dependencies in the script and run it without --with."
+            )
+            raise PipxError(msg)
+        requirements = [*metadata.dependencies, *map(_resolve_script_extra, options.dependencies)]
 
     # uv treats the --python pipx hands it as an explicit request and runs a script on it even when requires-python
     # rules it out, so pipx settles the interpreter for both backends
@@ -253,8 +264,8 @@ def _run_script(
                 UV,
                 cooldown_days=cooldown_days,
             )
-            with _running_uv_script_venv(
-                Venv(script_venv_dir, backend=options.backend), use_cache=options.use_cache, refresh=options.refresh
+            with _running_script_venv(
+                script_venv_dir, use_cache=options.use_cache, refresh=options.refresh
             ) as run_venv_dir:
                 run_script_via_uv_run(
                     script_source,
@@ -289,22 +300,58 @@ def _run_script(
         resolved_backend,
         cooldown_days=cooldown_days,
     )
-    with _locked_venv_cache(venv_dir):
-        venv = Venv(venv_dir, backend=options.backend)
-        _prepare_venv_cache(venv, None, use_cache=options.use_cache, refresh=options.refresh)
-        if venv_dir.exists():
-            _LOGGER.info("Reusing cached venv %s", venv_dir)
-        else:
-            venv = Venv(venv_dir, python=python, verbose=options.verbose, backend=options.backend)
-            venv.check_upgrade_shared_libs(pip_args=pip_args, verbose=options.verbose)
-            try:
-                venv.create_venv(options.venv_args, pip_args)
-                venv.install_unmanaged_packages(requirements, pip_args, cooldown_days=cooldown_days)
-            except (OSError, PipxError, KeyboardInterrupt):
-                # expire the cache so the next run reinstalls the requirements instead of reusing a broken venv
-                (venv_dir / _VENV_EXPIRED_FILENAME).touch()
-                raise
-        _exec_script(venv.python_path, content, options.app_args, options.interpreter.python_args)
+    script_requirements: Final[list[str]] = requirements
+
+    def install_dependencies(run_venv_dir: Path) -> None:
+        if run_venv_dir.exists():
+            _LOGGER.info("Reusing cached venv %s", run_venv_dir)
+            return
+        venv: Final[Venv] = Venv(run_venv_dir, python=python, verbose=options.verbose, backend=options.backend)
+        venv.check_upgrade_shared_libs(pip_args=pip_args, verbose=options.verbose)
+        try:
+            venv.create_venv(options.venv_args, pip_args)
+            venv.install_unmanaged_packages(script_requirements, pip_args, cooldown_days=cooldown_days)
+        except (OSError, PipxError, KeyboardInterrupt):
+            # expire the cache so the next run reinstalls the requirements instead of reusing a broken venv
+            (run_venv_dir / _VENV_EXPIRED_FILENAME).touch()
+            raise
+
+    with _running_script_venv(
+        venv_dir,
+        use_cache=options.use_cache,
+        refresh=options.refresh,
+        initialize=install_dependencies,
+    ) as run_venv_dir:
+        _, python_path, _ = get_venv_paths(run_venv_dir)
+        _exec_script(python_path, content, options.app_args, options.interpreter.python_args)
+
+
+def _resolve_script_extra(spec: str) -> str:
+    try:
+        requirement: Final[Requirement] = Requirement(spec)
+    except InvalidRequirement:
+        return resolve_local_path(spec)
+    if requirement.url is None:
+        return resolve_local_path(spec)
+    with suppress(ValueError):
+        location: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(requirement.url)
+        if (
+            not location.netloc
+            and location.scheme in {"", "file"}
+            and not (location.scheme == "file" and location.path.startswith("/"))
+        ):
+            local_path: Final[Path] = Path(urllib.parse.unquote(location.path)).expanduser()
+            if not local_path.is_absolute():
+                uri: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(local_path.resolve().as_uri())
+                requirement.url = urllib.parse.urlunsplit((
+                    uri.scheme,
+                    uri.netloc,
+                    uri.path,
+                    location.query,
+                    location.fragment,
+                ))
+                return str(requirement)
+    return spec
 
 
 def _interpreter_for_script(
@@ -474,14 +521,14 @@ def _write_cache_secret(secret_path: Path) -> bytes:
 
 
 @contextmanager
-def _running_uv_script_venv(venv: Venv, *, use_cache: bool, refresh: bool) -> Generator[Path]:
+def _running_script_venv(
+    venv_dir: Path, *, use_cache: bool, refresh: bool, initialize: Callable[[Path], None] | None = None
+) -> Generator[Path]:
     from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     # on Windows exec_app waits for the script, so holding the cache lock across it would block every concurrent run of
     # this script, including one the script starts itself; a lock file of each run's own lets those through while
-    # keeping a wipe or an expiry sweep away from an environment a script still runs in, and uv locks the environment
-    # while it syncs
-    venv_dir: Final[Path] = venv.root
+    # keeping a wipe or an expiry sweep away from an environment a script still runs in
     with _locked_venv_cache(venv_dir):
         if _in_use(venv_dir) and (refresh or not use_cache):
             if refresh and venv_dir.is_dir():
@@ -489,12 +536,16 @@ def _running_uv_script_venv(venv: Venv, *, use_cache: bool, refresh: bool) -> Ge
                 (venv_dir / _VENV_EXPIRED_FILENAME).touch()
             running = None
         else:
-            _prepare_venv_cache(venv, None, use_cache=use_cache, refresh=refresh)
+            _prepare_venv_cache(venv_dir, None, use_cache=use_cache, refresh=refresh)
+            if initialize is not None:
+                initialize(venv_dir)
             (running := FileLock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))).acquire()
     if running is None:
         _LOGGER.info("Another run uses the cached venv %s, so this run builds one of its own", venv_dir)
         private_venv_dir: Final[Path] = venv_dir.with_name(f"{venv_dir.name}-{secrets.token_hex(4)}")
         try:
+            if initialize is not None:
+                initialize(private_venv_dir)
             yield private_venv_dir
         finally:
             rmdir(private_venv_dir)
@@ -504,35 +555,6 @@ def _running_uv_script_venv(venv: Venv, *, use_cache: bool, refresh: bool) -> Ge
     finally:
         running.release()
         Path(running.lock_file).unlink(missing_ok=True)
-
-
-def _in_use(venv_dir: Path) -> bool:
-    from filelock import FileLock, Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
-    in_use = False
-    for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
-        lock = FileLock(lock_file)
-        try:
-            lock.acquire(timeout=0)
-        except Timeout:
-            in_use = True
-            continue
-        # the run that held it has ended or, on POSIX, handed its process over to uv
-        lock.release()
-        lock_file.unlink(missing_ok=True)
-    return in_use
-
-
-def _exec_script(
-    python_path: Path,
-    content: str | Path,
-    app_args: list[str],
-    python_args: list[str],
-) -> NoReturn:
-    if isinstance(content, Path):
-        exec_app([python_path, *python_args, content, *app_args])
-    else:
-        exec_app([python_path, "-P", *python_args, "-c", content, *app_args])
 
 
 @contextmanager
@@ -570,14 +592,42 @@ def _remove_expired_venv(venv_dir: Path) -> None:
         rmdir(venv_dir)
 
 
-def _prepare_venv_cache(venv: Venv, bin_path: Path | None, *, use_cache: bool, refresh: bool) -> None:
-    venv_dir: Final[Path] = venv.root
+def _in_use(venv_dir: Path) -> bool:
+    from filelock import FileLock, Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    in_use = False
+    for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
+        lock = FileLock(lock_file)
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            in_use = True
+            continue
+        # the run that held it has ended or, on POSIX, handed its process over to uv
+        lock.release()
+        lock_file.unlink(missing_ok=True)
+    return in_use
+
+
+def _prepare_venv_cache(venv_dir: Path, bin_path: Path | None, *, use_cache: bool, refresh: bool) -> None:
     if refresh and venv_dir.exists():
         _LOGGER.info("Refreshing cached venv %s", venv_dir)
         rmdir(venv_dir)
     elif not use_cache and (bin_path is None or bin_path.exists()):
         _LOGGER.info("Removing cached venv %s", venv_dir)
         rmdir(venv_dir)
+
+
+def _exec_script(
+    python_path: Path,
+    content: str | Path,
+    app_args: list[str],
+    python_args: list[str],
+) -> NoReturn:
+    if isinstance(content, Path):
+        exec_app([python_path, *python_args, content, *app_args])
+    else:
+        exec_app([python_path, "-P", *python_args, "-c", content, *app_args])
 
 
 def run_package(
@@ -647,7 +697,9 @@ def run_package(
             app, app_filename = _app_names(
                 cached.resources.apps[0] if len(cached.resources.apps) == 1 else cached.package
             )
-        _prepare_venv_cache(venv, venv.bin_path / app_filename, use_cache=options.use_cache, refresh=options.refresh)
+        _prepare_venv_cache(
+            venv_dir, venv.bin_path / app_filename, use_cache=options.use_cache, refresh=options.refresh
+        )
 
         if venv.has_app(app, app_filename):
             _LOGGER.info("Reusing cached venv %s", venv_dir)

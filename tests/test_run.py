@@ -453,6 +453,17 @@ def test_run_script_from_url(served_script: str) -> None:
     run_pipx_cli_exit(["run", served_script], assert_exit=0)
 
 
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_script_from_url_with_metadata_under_uv(
+    served_script: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "inline.py").write_text("# /// script\n# dependencies = []\n# ///\n")
+
+    run_pipx_cli_exit(["run", "--backend", "uv", served_script.replace("pipx-demo.py", "inline.py")], assert_exit=0)
+
+    assert "Script content is not a local file" in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "planted_json_cwd", "exec_via_subprocess")
 def test_run_script_from_url_ignores_working_directory_modules(
     served_script: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
@@ -833,6 +844,120 @@ def test_run_script_with_uv_ignores_uv_toml_beside_script(tmp_path: Path) -> Non
     run_pipx_cli_exit(["run", "--backend", "uv", str(script)], assert_exit=0)
 
     assert out.read_text() == "ran"
+
+
+@pytest.mark.parametrize(
+    ("requirement", "exit_code", "installed"),
+    [
+        pytest.param("helper", 0, ["helper-1.0.dist-info"], id="compatible"),
+        pytest.param("helper==2.0", 1, [], id="conflict"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_with_constrains_script_dependencies_under_uv(
+    tmp_path: Path, requirement: str, exit_code: int, installed: list[str]
+) -> None:
+    (script := tmp_path / "demo.py").write_text(f'# /// script\n# dependencies = ["{requirement}"]\n# ///\n')
+    write_wheel(tmp_path, "helper", "1.0")
+    write_wheel(tmp_path, "helper", "2.0")
+
+    result: Final[subprocess.CompletedProcess[str]] = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pipx",
+            "run",
+            "--backend",
+            "uv",
+            "--with",
+            "helper==1.0",
+            f"--pip-args=--no-index --find-links={tmp_path.as_uri()}",
+            str(script),
+        ],
+        capture_output=True,
+        check=False,
+        env=pipx_subprocess_env(),
+        text=True,
+    )
+
+    assert (
+        result.returncode,
+        sorted(path.name for path in CTX.venv_cache.rglob("helper-*.dist-info")),
+    ) == (exit_code, installed), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("settings", "lock_name"),
+    [
+        pytest.param('# [tool.uv]\n# exclude-newer = "2025-01-01"\n', "other.py.lock", id="inline"),
+        pytest.param("", "demo.py.lock", id="locked"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_with_refuses_to_discard_script_uv_settings(
+    tmp_path: Path, settings: str, lock_name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (script := tmp_path / "demo.py").write_text(f"# /// script\n# dependencies = []\n{settings}# ///\n")
+    (tmp_path / lock_name).touch()
+
+    assert run_pipx_cli(["run", "--backend", "uv", "--with", "helper==1.0", str(script)]) == 1
+
+    assert "--with cannot preserve inline uv settings or a uv script lockfile." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param("./{wheel}", id="wheel-path"),
+        pytest.param("helper @ ./{wheel}", id="named-reference"),
+        pytest.param("helper @ file:./{wheel}", id="relative-file-url"),
+        pytest.param("helper @ {uri}", id="file-url"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_with_relative_wheel_releases_script_cache_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, extra: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    wheel: Final[Path] = write_wheel(tmp_path, "helper", "1.0")
+    (script := tmp_path / "demo.py").write_text("# /// script\n# dependencies = []\n# ///\n")
+
+    def handover(cmd: Sequence[str | Path]) -> NoReturn:
+        venv_dir: Final[Path] = Path(cmd[0]).parent.parent
+        with VenvContainer(CTX.venv_cache).venv_lock(venv_dir).acquire(timeout=0):
+            raise SystemExit(0)
+
+    mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
+    run_pipx_cli_exit(
+        ["run", "--backend", "uv", "--with", extra.format(wheel=wheel.name, uri=wheel.as_uri()), str(script)],
+        assert_exit=0,
+    )
+
+    assert len(list(CTX.venv_cache.rglob("helper-1.0.dist-info"))) == 1
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_with_refresh_keeps_the_environment_a_script_is_using(tmp_path: Path, mocker: MockerFixture) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "helper", "1.0")
+    (script := tmp_path / "demo.py").write_text("# /// script\n# dependencies = []\n# ///\n")
+    args: Final[list[str]] = ["run", "--backend", "uv", "--with", str(wheel)]
+    environments: Final[list[Path]] = []
+
+    def handover(cmd: Sequence[str | Path]) -> NoReturn:
+        environments.append(Path(cmd[0]).parent.parent)
+        raise SystemExit(0)
+
+    mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
+    run_pipx_cli_exit([*args, str(script)], assert_exit=0)
+    used: Final[Path] = environments[0]
+    with FileLock(used.with_name(f".{used.name}.run-test.lock")):
+        run_pipx_cli_exit([*args, "--refresh", str(script)], assert_exit=0)
+
+    assert (
+        environments[1] != used,
+        (used / "pipx_expired_venv").is_file(),
+        environments[1].exists(),
+    ) == (True, True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

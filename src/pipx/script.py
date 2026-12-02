@@ -257,8 +257,11 @@ def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
         # packaging quotes the requirement in its message, so chaining it would log the credentials with the traceback
         raise PipxError(msg) from None
 
+    tool: Final[JsonValue] = raw.get("tool")
     return ScriptMetadata(
-        dependencies=tuple(normalized), requires_python=_normalize_requires_python(raw.get("requires-python"))
+        dependencies=tuple(normalized),
+        requires_python=_normalize_requires_python(raw.get("requires-python")),
+        has_uv_settings=isinstance(tool, dict) and "uv" in tool,
     )
 
 
@@ -268,10 +271,12 @@ class ScriptMetadata:
 
     :param dependencies: the requirements the script declares.
     :param requires_python: the Python version the script requires, or None.
+    :param has_uv_settings: whether the script declares inline uv settings.
     """
 
     dependencies: tuple[str, ...]
     requires_python: str | None
+    has_uv_settings: bool = False
 
 
 def _normalize_requires_python(value: JsonValue) -> str | None:

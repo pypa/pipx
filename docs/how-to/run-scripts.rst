@@ -4,8 +4,8 @@
 
 Run an app or a script in a temporary environment with ``pipx run``, without installing it first. pipx downloads the
 package, caches the environment, and runs the app. Under the `uv <https://github.com/astral-sh/uv>`__ backend, pipx
-hands packages to ``uv tool run`` and local scripts with inline metadata to ``uv run --script``. uv's cache applies to
-packages, while a script's environment stays in pipx's cache.
+hands packages to ``uv tool run``. It hands local scripts with inline metadata to ``uv run --script`` when neither
+``--with`` nor ``--python-args`` is given. uv caches packages, while a script's environment stays in pipx's cache.
 
 ***********************
  Run a specific version
@@ -40,6 +40,10 @@ dependencies:
 .. code-block:: console
 
     $ pipx run --with 'click<8.2' black --version
+
+With the uv backend, ``--with`` installs the script's dependencies and the extra packages together in one environment.
+For a local script that declares uv settings or has a uv lockfile, add the extra dependencies to the script instead
+and run it without ``--with`` so uv can apply those settings and the lock.
 
 *************************
  Pass arguments to Python
@@ -116,9 +120,9 @@ and installs the listed packages before running:
     1.9.0
 
 pipx caches an environment keyed to the script's dependency list. Changing the dependencies builds a fresh one. Under
-the uv backend pipx keys a local script's environment to the script's path instead, and uv syncs the dependencies into
-it on each run. Under both backends a changed ``--python``, ``--pip-args`` or ``--cooldown`` also builds a fresh one,
-and ``--refresh`` rebuilds it.
+the uv backend, when pipx can hand off to ``uv run --script``, it keys the environment to the script's path and uv
+syncs the dependencies into it on each run. Under both backends a changed ``--python``, ``--pip-args`` or
+``--cooldown`` also builds a fresh one. Use ``--refresh`` to rebuild it.
 
 On Windows under the uv backend, a ``--refresh`` or ``--no-cache`` run of a script that another run is still executing
 leaves that run's environment alone: it builds a throwaway one for itself, and after ``--refresh`` the next run to find
