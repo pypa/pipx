@@ -185,9 +185,10 @@ def _repaired_venv(
 ) -> Venv:
     if is_unfinished(venv_dir):
         _LOGGER.warning("%s was left half changed by an interrupted pipx run; reinstalling it first.", venv_dir.name)
+        venv: Final[Venv] = Venv(venv_dir, verbose=verbose, backend=backend)
         # rebuild on the Python the environment runs on, which only the interpreter knows on Windows, where the
         # environment's python.exe is a launcher rather than a link
-        python_path: Final[Path] = Venv(venv_dir).python_path
+        python_path: Final[Path] = venv.python_path
         base_python: Final[str] = (
             run_subprocess(
                 [python_path, "-c", "import sys; print(sys._base_executable)"], log_stdout=False
@@ -203,7 +204,8 @@ def _repaired_venv(
                     local_man_dir=CTX.man_dir,
                     python=base_python,
                     verbose=verbose,
-                    backend=backend,
+                    # reinstall treats a CLI backend as an explicit request to switch during the rebuild
+                    backend=replace(backend, cli=venv.backend_name),
                 ),
                 venv_lock=venv_lock,
             ).messages
