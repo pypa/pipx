@@ -148,8 +148,8 @@ def _list_environments_outdated(
     if len(venv_dirs) == 1:
         return (check(venv_dirs[0]),)
     with ThreadPoolExecutor(max_workers=min(8, len(venv_dirs))) as executor:
-        futures = [executor.submit(copy_context().run, check, path) for path in venv_dirs]
-        return tuple(future.result() for future in futures)
+        contexts = (copy_context() for _ in venv_dirs)
+        return tuple(executor.map(lambda context, path: context.run(check, path), contexts, venv_dirs))
 
 
 def _list_environment_outdated(

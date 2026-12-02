@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from threading import Event
 from typing import TYPE_CHECKING, Final
 
@@ -16,15 +17,18 @@ from filelock import AcquireReturnProxy, FileLock
 from harness import SKIP_IF_WINDOWS, run_pipx_cli
 from pipx import paths, shared_libs
 from pipx.backends.pip import PipBackend
+from pipx.commands.outdated import inspect_outdated
 from pipx.constants import PIPX_SHARED_PTH, WINDOWS
+from pipx.options import OutdatedOptions
 from pipx.shared_libs import DISABLE_SHARED_LIBS_AUTO_UPGRADE, SHARED_LIBS_MAX_AGE_SEC, shared_pip_cooldown
 from pipx.subprocess_runner import get_site_packages, run_subprocess
 from pipx.util import PipxError
-from pipx.venv import Venv
+from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from concurrent.futures import Future
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
@@ -515,6 +519,24 @@ def test_install_cooldown_applies_to_new_shared_pip(package_cache_dir: Path, cap
 def test_shared_libs_upgrade_under_cooldown_filters_by_upload_time(upgrade_subprocess: MockType) -> None:
     with shared_pip_cooldown(7):
         shared_libs.SHARED_LIBS.upgrade(pip_args=[], verbose=True, raises=True)
+
+    assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
+        ["install", "--upgrade", "--uploaded-prior-to", "P7D", "pip >= 26.2.2"]
+    ]
+
+
+def test_parallel_outdated_checks_keep_shared_pip_cooldown(
+    upgrade_subprocess: MockType, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    def upgrade_before_check(_container: VenvContainer, _path: Path) -> AbstractContextManager[None]:
+        shared_libs.SHARED_LIBS.upgrade(pip_args=[], verbose=True, raises=True)
+        return nullcontext()
+
+    mocker.patch.object(VenvContainer, "venv_lock", autospec=True, side_effect=upgrade_before_check)
+    with shared_pip_cooldown(7):
+        inspect_outdated(
+            VenvContainer(tmp_path), OutdatedOptions(include_injected=False), venv_dirs=[tmp_path / "a", tmp_path / "b"]
+        )
 
     assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
         ["install", "--upgrade", "--uploaded-prior-to", "P7D", "pip >= 26.2.2"]

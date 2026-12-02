@@ -167,6 +167,8 @@ the same policy to one command:
 
     $ pipx install --skip-maintenance my-package
 
+In ``pipx upgrade-all``, this setting applies during the update checks and during the upgrades.
+
 **********
  Verify it
 **********

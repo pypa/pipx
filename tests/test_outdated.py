@@ -571,13 +571,14 @@ def test_outdated_workers_preserve_maintenance_settings(
     monkeypatch.delenv(DISABLE_SHARED_LIBS_AUTO_UPGRADE, raising=False)
     assert not shared_libs_auto_upgrade_disabled()
 
-    def check_maintenance(_path: Path) -> AbstractContextManager[None]:
+    def check_maintenance(_container: VenvContainer, _path: Path) -> AbstractContextManager[None]:
         assert shared_libs_auto_upgrade_disabled()
         return nullcontext()
 
-    container = mocker.create_autospec(VenvContainer, instance=True)
-    container.venv_lock.side_effect = check_maintenance
-    paths = [tmp_path / "a", tmp_path / "b"]
+    lock: Final[MockType] = mocker.patch.object(
+        VenvContainer, "venv_lock", autospec=True, side_effect=check_maintenance
+    )
+    paths: Final[list[Path]] = [tmp_path / "a", tmp_path / "b"]
     with skip_shared_libs_maintenance(enabled=True):
-        inspect_outdated(container, OutdatedOptions(include_injected=False), venv_dirs=paths)
-    assert sorted(call.args[0] for call in container.venv_lock.call_args_list) == paths
+        inspect_outdated(VenvContainer(tmp_path), OutdatedOptions(include_injected=False), venv_dirs=paths)
+    assert sorted(call.args[1] for call in lock.call_args_list) == paths
