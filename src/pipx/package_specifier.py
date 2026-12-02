@@ -1052,10 +1052,10 @@ def extract_index_options(pip_args: list[str]) -> list[str]:
 
 
 def _split_index_options(
-    pip_args: list[str], extra_options: frozenset[str] = frozenset()
+    pip_args: list[str], connection_options: frozenset[str] = frozenset()
 ) -> tuple[list[str], list[str]]:
     # pip's and uv's spellings, since a uv environment records options as uv pip install accepts them
-    value_options: Final[frozenset[str]] = frozenset({
+    options: Final[frozenset[str]] = frozenset({
         "-f",
         "-i",
         "--allow-insecure-host",
@@ -1066,32 +1066,35 @@ def _split_index_options(
         "--index-strategy",
         "--index-url",
         "--keyring-provider",
+        "--no-index",
         "--pypi-url",
         "--trusted-host",
-        *extra_options,
+        *connection_options,
     })
     index_args: Final[list[str]] = []
     other_args: Final[list[str]] = []
     for argument in _parse_pip_args(pip_args):
-        if argument.name in value_options and argument.value is None:
+        is_index: Final[bool] = argument.name in options
+        if is_index and argument.value is None and argument.name not in _LONG_FLAGS:
             msg = f"Missing value for {argument.name!r} in --pip-args."
             raise PipxError(msg)
-        is_index: bool = argument.name in value_options or argument.name == "--no-index"
         (index_args if is_index else other_args).extend(argument.tokens)
     return index_args, other_args
 
 
 def extract_index_connection_options(pip_args: list[str]) -> list[str]:
-    """Return the index options of pip arguments with the options that decide how pip reaches the index.
+    """Select index and connection options for an update check.
 
-    :param pip_args: the pip arguments.
-    :returns: the index and connection options.
+    :param pip_args: the install arguments.
+    :returns: the index and connection options in their original order.
+    :raises PipxError: when an option is missing its value.
     """
-    # pip's general options, so pip list takes them as pip install does
     connection_options: Final[frozenset[str]] = frozenset({
         "--cert",
         "--client-cert",
         "--default-timeout",
+        "--isolated",
+        "--no-proxy-env",
         "--proxy",
         "--retries",
         "--timeout",

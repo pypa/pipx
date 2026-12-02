@@ -6,6 +6,7 @@ __lazy_modules__ = [
     "concurrent.futures",
     "functools",
     "packaging.utils",
+    "pathlib",
     "pipx.options",
     "pipx.package_specifier",
     "pipx.util",
@@ -15,12 +16,14 @@ __lazy_modules__ = [
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
 from pipx.options import OutdatedOptions
 from pipx.package_specifier import (
+    absolute_path_pip_args,
     changeable_recorded_source,
     extract_index_connection_options,
     kept_recorded_pip_args,
@@ -40,7 +43,6 @@ from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
-    from pathlib import Path
 
     from pipx.backends import OutdatedPackage
     from pipx.pipx_metadata_file import PackageInfo
@@ -193,6 +195,9 @@ def _list_venv_outdated(
     if upgradable_only and venv.pipx_metadata.main_package.lock_file is not None:
         return _EnvironmentOutdated()
 
+    given: Final[list[str]] = list(pip_args)
+    connection: Final[list[str]] = extract_index_connection_options(given)
+    given_index_args: Final[list[str]] = absolute_path_pip_args(connection, Path.cwd()) if connection else []
     failures: Final[list[_FailedEnvironment]] = []
     packages: Final[list[_OutdatedPackage]] = []
     packages_by_index: Final[dict[tuple[str, ...], dict[str, PackageInfo]]] = {}
@@ -213,9 +218,7 @@ def _list_venv_outdated(
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="non-index"))
         elif (
             source := changeable_recorded_source(
-                kept := kept_recorded_pip_args(
-                    list(pip_args), package_info.pip_args, venv.backend_name, venv.backend_name
-                ),
+                kept := kept_recorded_pip_args(given, package_info.pip_args, venv.backend_name, venv.backend_name),
                 venv.root,
             )
         ) is not None:
@@ -227,7 +230,7 @@ def _list_venv_outdated(
                 )
             )
         else:
-            index_key = tuple(extract_index_connection_options([*kept, *pip_args]))
+            index_key: Final[tuple[str, ...]] = (*extract_index_connection_options(kept), *given_index_args)
             packages_by_index.setdefault(index_key, {})[canonicalize_name(package_name)] = package_info
 
     for index_args, package_infos in packages_by_index.items():

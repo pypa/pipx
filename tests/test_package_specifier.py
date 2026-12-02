@@ -100,6 +100,7 @@ def test_extract_index_options(pip_args: list[str], expected: list[str]) -> None
             id="index-options",
         ),
         pytest.param(["--no-cache-dir", "--pre"], [], id="none"),
+        pytest.param(["--isolated", "--no-proxy-env", "--pre"], ["--isolated", "--no-proxy-env"], id="flags"),
     ],
 )
 def test_extract_index_connection_options(pip_args: list[str], expected: list[str]) -> None:

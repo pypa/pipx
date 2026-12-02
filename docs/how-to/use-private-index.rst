@@ -35,6 +35,10 @@ index options the record stays. pipx resolves a relative ``--find-links`` (``-f`
 ``runpip`` from and records the absolute path, so after ``pipx runpip my-package install --no-index -f ./wheels
 my-package`` a later upgrade or reinstall reads the same ``wheels`` directory from wherever you start it.
 
+With pip, ``pipx list --outdated`` and the update check in ``pipx upgrade-all`` use the same proxy, certificate,
+timeout, and retry options as the upgrade. If you pass a relative certificate path to ``upgrade-all``, pipx resolves
+it from the directory you ran the command in.
+
 Under the `uv <https://github.com/astral-sh/uv>`__ backend, pipx passes ``--index-url`` (``-i``) to uv as
 ``--default-index``, so it replaces a default index
 set through ``UV_DEFAULT_INDEX`` or a ``default = true`` ``[[index]]`` entry. uv still searches indexes added through

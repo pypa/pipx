@@ -570,7 +570,8 @@ def test_list_outdated_passes_recorded_connection_options(outdated_environment: 
     assert not run_pipx_cli(["list", "--outdated"])
 
     command: Final[list[str]] = [str(arg) for arg in outdated_environment.call_args.args[0]]
-    assert command[command.index("--format=json") + 1 : command.index("--format=json") + 7] == [
+    first_index_option: Final[int] = command.index("--format=json") + 1
+    assert command[first_index_option : first_index_option + 6] == [
         "--index-url",
         "https://index.example/simple",
         "--proxy",
@@ -580,14 +581,31 @@ def test_list_outdated_passes_recorded_connection_options(outdated_environment: 
     ]
 
 
-def test_upgrade_all_checks_through_given_proxy(outdated_environment: MockType) -> None:
-    outdated_environment.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr="")
+@pytest.mark.parametrize(
+    "outdated_environment",
+    [pytest.param(subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr=""), id="current")],
+    indirect=True,
+)
+def test_upgrade_all_checks_with_given_connection_options(
+    outdated_environment: MockType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
 
-    assert not run_pipx_cli(["upgrade-all", "--pip-args=--proxy=http://proxy.example:3128 --timeout 5"])
+    assert not run_pipx_cli([
+        "upgrade-all",
+        "--pip-args=--proxy=http://proxy.example:3128 --timeout 5 --cert=ca.pem --client-cert client.pem",
+    ])
 
-    assert {"--proxy=http://proxy.example:3128", "--timeout", "5"} <= {
-        str(arg) for arg in outdated_environment.call_args.args[0]
-    }
+    command: Final[list[str]] = [str(arg) for arg in outdated_environment.call_args.args[0]]
+    first_index_option: Final[int] = command.index("--format=json") + 1
+    assert command[first_index_option : first_index_option + 6] == [
+        "--proxy=http://proxy.example:3128",
+        "--timeout",
+        "5",
+        f"--cert={tmp_path.resolve() / 'ca.pem'}",
+        "--client-cert",
+        str(tmp_path.resolve() / "client.pem"),
+    ]
 
 
 @pytest.mark.usefixtures("outdated_environment")
