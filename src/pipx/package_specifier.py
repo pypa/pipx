@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "itertools",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
@@ -22,6 +23,7 @@ import sys
 import tomllib
 import urllib.parse
 from dataclasses import dataclass, replace
+from itertools import takewhile
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
@@ -193,16 +195,6 @@ _PIP_ONE_SHOT_OPTIONS: Final[frozenset[str]] = frozenset({
     "--log-file",
     "--local-log",
     "--cache-dir",
-})
-# options that name what to install, which the shared libraries must never take from the arguments of another command
-_PIP_REQUIREMENT_OPTIONS: Final[frozenset[str]] = frozenset({
-    "-r",
-    "--requirement",
-    "--requirements",
-    "--requirements-from-script",
-    "--group",
-    "-e",
-    "--editable",
 })
 # recorded options naming what to install from, what to trust or where uv reads its configuration, by file or
 # directory
@@ -601,15 +593,25 @@ def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
 
 
 def without_requirements(pip_args: list[str]) -> list[str]:
-    """Return the pip arguments without the ones that name what to install.
+    """Keep installer options for shared pip maintenance.
 
     :param pip_args: the pip arguments.
-    :returns: the pip arguments without requirement files, dependency groups, editable paths and requirements.
+    :returns: the options that do not select an app requirement.
     """
+    requirement_options: Final[frozenset[str]] = frozenset({
+        "-r",
+        "--requirement",
+        "--requirements",
+        "--requirements-from-script",
+        "--group",
+        "-e",
+        "--editable",
+    })
+    options = takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
     return _render(
         argument
-        for argument in _parse_pip_args(pip_args)
-        if argument.name.startswith("-") and not _may_name(argument, _PIP_REQUIREMENT_OPTIONS)
+        for argument in options
+        if argument.name.startswith("-") and not _may_name(argument, requirement_options)
     )
 
 

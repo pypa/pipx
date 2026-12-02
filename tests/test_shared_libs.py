@@ -49,12 +49,18 @@ def test_create_venv_lists_every_shared_site_packages_path(tmp_path: Path, monke
     ("pip_args", "shared_pip_args"),
     [
         pytest.param(["-r", "requirements.txt"], [], id="requirement-file"),
+        pytest.param(["-rrequirements.txt"], [], id="requirement-file-attached"),
+        pytest.param(["-qr", "requirements.txt"], ["-q"], id="requirement-file-with-short-flag"),
         pytest.param(["--requirement=requirements.txt"], [], id="requirement-file-equals"),
         pytest.param(["--group", "pyproject.toml:dev"], [], id="dependency-group"),
         pytest.param(["-e", "project"], [], id="editable"),
         pytest.param(["--editable=project"], [], id="editable-equals"),
         pytest.param(["corelib"], [], id="bare-requirement"),
         pytest.param(["corelib @ file:///wheels/corelib-1.0-py3-none-any.whl"], [], id="direct-reference"),
+        pytest.param(["--pre", "--"], ["--pre"], id="option-terminator"),
+        pytest.param(["--pre", "--", "corelib"], ["--pre"], id="operand-after-terminator"),
+        pytest.param(["--pre", "--", "--no-index"], ["--pre"], id="option-shaped-operand"),
+        pytest.param(["--log", "--", "--pre"], ["--log", "--", "--pre"], id="terminator-as-option-value"),
         pytest.param(
             ["--pre", "-r", "requirements.txt", "--index-url", "https://index.example/simple", "corelib"],
             ["--pre", "--index-url", "https://index.example/simple"],
@@ -67,6 +73,11 @@ def test_create_venv_keeps_requirements_out_of_shared_libs(
     tmp_path: Path, mocker: MockerFixture, pip_args: list[str], shared_pip_args: list[str]
 ) -> None:
     create: Final[MockType] = mocker.patch.object(type(shared_libs.SHARED_LIBS), "create", autospec=True)
+    mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+    )
 
     PipBackend().create_venv(
         tmp_path / "venv", python=sys.executable, venv_args=[], pip_args=pip_args, include_pip=True, verbose=False
@@ -90,6 +101,47 @@ def test_check_upgrade_shared_libs_keeps_requirements_out_of_shared_libs(
     )
 
     assert upgrade.call_args.kwargs["pip_args"] == ["--no-index"]
+
+
+@pytest.mark.usefixtures("shared_pip_layout")
+def test_shared_pip_repair_keeps_requirements_in_the_app(tmp_path: Path, mocker: MockerFixture) -> None:
+    failed: Final[subprocess.CompletedProcess[str]] = subprocess.CompletedProcess(
+        args=[], returncode=1, stdout="", stderr=""
+    )
+    succeeded: Final[subprocess.CompletedProcess[str]] = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout="", stderr=""
+    )
+    install: Final[MockType] = mocker.patch(
+        "pipx.backends.pip.run_subprocess", autospec=True, side_effect=[failed, succeeded]
+    )
+    maintenance: Final[MockType] = mocker.patch(
+        "pipx.shared_libs.run_subprocess",
+        autospec=True,
+        side_effect=[
+            failed,
+            failed,
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="bundled-pip.whl", stderr=""),
+            succeeded,
+        ],
+    )
+
+    result: Final[subprocess.CompletedProcess[str]] = PipBackend().install(
+        venv_root=tmp_path / "app",
+        venv_python=tmp_path / "app-python",
+        requirements=["example-app"],
+        pip_args=["--no-index", "-r", "app-requirements.txt"],
+        verbose=True,
+    )
+
+    assert (
+        result.returncode,
+        [call.args[0][-4:] for call in install.call_args_list],
+        maintenance.call_args.args[0][7:],
+    ) == (
+        0,
+        [["--no-index", "-r", "app-requirements.txt", "example-app"]] * 2,
+        ["--no-index", "--force-reinstall", "pip >= 26.2.2"],
+    )
 
 
 @pytest.mark.parametrize(

@@ -139,7 +139,6 @@ class PipBackend(Backend):
             venv_process: Final[CompletedProcess[str]] = run_subprocess(cmd, run_dir=str(root))
         subprocess_post_check(venv_process)
 
-        # the requirements are for the app, and everything the shared libraries install is importable by every app
         SHARED_LIBS.create(verbose=verbose, pip_args=without_requirements(pip_args))
         if not include_pip:
             _, python_path, _ = get_venv_paths(root)
