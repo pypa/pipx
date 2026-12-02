@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import app_name, mock_legacy_venv, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, app_name, mock_legacy_venv, run_pipx_cli
 from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
@@ -36,6 +37,38 @@ def test_expose_restores_resources(unexposed_pycowsay: Path, capsys: pytest.Capt
         PipxMetadata(unexposed_pycowsay).exposure_enabled,
         capsys.readouterr().out,
     ) == (True, True, True, "pycowsay: exposed\n")
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("destination", ["owned-link", "foreign-link", "user-file"])
+def test_expose_removes_only_owned_links_for_refused_apps(
+    installed_pycowsay: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, destination: str
+) -> None:
+    metadata: Final[PipxMetadata] = PipxMetadata(installed_pycowsay)
+    resources = metadata.main_package.resources
+    (refused_app := resources.app_paths[0].with_name("json")).mkdir()
+    resources.apps.append(refused_app.name)
+    resources.app_paths.append(refused_app)
+    metadata.write(raise_on_error=True)
+
+    exposed_app: Final[Path] = CTX.bin_dir / refused_app.name
+    if destination == "owned-link":
+        exposed_app.symlink_to(os.path.relpath(refused_app, exposed_app.parent))
+    elif destination == "foreign-link":
+        (foreign_target := tmp_path / "foreign").mkdir()
+        exposed_app.symlink_to(foreign_target)
+    else:
+        exposed_app.write_text("user file", encoding="utf-8")
+    assert run_pipx_cli(["expose", installed_pycowsay.name]) == 0
+    assert "Not exposing json" in caplog.text
+    assert refused_app.is_dir()
+    assert (CTX.bin_dir / app_name("pycowsay")).is_file()
+    if destination == "owned-link":
+        assert not os.path.lexists(exposed_app)
+    elif destination == "foreign-link":
+        assert exposed_app.readlink() == tmp_path / "foreign"
+    else:
+        assert exposed_app.read_text(encoding="utf-8") == "user file"
 
 
 @pytest.fixture

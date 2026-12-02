@@ -483,6 +483,10 @@ def expose_resources_globally(
                     local_resource_dir,
                     module,
                 )
+                dest: Final[Path] = local_resource_dir / name
+                with _in_turn_if_shared(dest), suppress(FileNotFoundError, RuntimeError):
+                    if dest.is_symlink() and _link_target(dest).is_relative_to(path.parent.resolve()):
+                        safe_unlink(dest)
                 continue
             _add_ignore_environment_to_python_shebang(path)
         src = path.resolve()
