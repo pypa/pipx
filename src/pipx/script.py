@@ -192,8 +192,11 @@ def download_script(url: str) -> str:
     except (OSError, HTTPException, ValueError, LookupError) as error:
         if isinstance(error, HTTPError):
             error.close()
-        msg = f"Unable to read script {redact_url_credentials(url)}: {redact_url_credentials(str(error))}"
-        raise PipxError(msg) from error
+        detail: Final[str] = str(error)
+        redacted: Final[str] = redact_url_credentials(detail)
+        msg = f"Unable to read script {redact_url_credentials(url)}: {redacted}"
+        # The traceback would otherwise put the original URL in the log.
+        raise PipxError(msg) from (error if detail == redacted else None)
 
 
 def _reject_http_credentials(url: str) -> None:
@@ -208,7 +211,7 @@ def _reject_http_credentials(url: str) -> None:
 def _urlopen(url: str, *, timeout: float) -> HTTPResponse | addinfourl:
     from urllib.request import build_opener  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
 
-    return cast("HTTPResponse | addinfourl", build_opener(_redirect_handler()).open(url, timeout=timeout))
+    return build_opener(_redirect_handler()).open(url, timeout=timeout)
 
 
 def _redirect_handler() -> HTTPRedirectHandler:
@@ -241,18 +244,18 @@ def _redirect_handler() -> HTTPRedirectHandler:
             newurl: str,
         ) -> Request | None:
             try:
-                target_url: Final[str] = _validate_redirect(req.full_url, newurl)
+                _reject_redirect(req.full_url, newurl)
+                _reject_http_credentials(newurl)
             except PipxError:
                 fp.close()
                 raise
-            return super().redirect_request(req, fp, code, msg, headers, target_url)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     return _ScriptRedirectHandler()
 
 
-def _validate_redirect(source_url: str, newurl: str) -> str:
+def _reject_redirect(source_url: str, target_url: str) -> None:
     source_scheme: Final[str] = urllib.parse.urlsplit(source_url).scheme
-    target_url: Final[str] = urllib.parse.urljoin(source_url, newurl)
     target_scheme: Final[str] = urllib.parse.urlsplit(target_url).scheme
     allowed: Final[set[str]] = {"https"} if source_scheme == "https" else {"http", "https"}
     if source_scheme not in {"http", "https"} or target_scheme not in allowed:
@@ -261,8 +264,6 @@ def _validate_redirect(source_url: str, newurl: str) -> str:
             f"{redact_url_credentials(target_url)}."
         )
         raise PipxError(msg)
-    _reject_http_credentials(target_url)
-    return target_url
 
 
 def _reject_incomplete_script(url: str, response: HTTPResponse | addinfourl, data: bytes) -> None:
