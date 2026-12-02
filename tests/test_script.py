@@ -340,7 +340,7 @@ def test_download_script_allows_redirect_without_downgrade(urlopen: MockType, ur
 
 
 def test_download_script_builds_the_opener_with_the_downgrade_guard(mocker: MockerFixture) -> None:
-    opener: Final[MockType] = mocker.MagicMock()
+    opener: Final[MockType] = mocker.create_autospec(OpenerDirector, instance=True)
     build_opener: Final[MockType] = mocker.patch("urllib.request.build_opener", autospec=True, return_value=opener)
 
     _open_url("https://example.invalid/tool.py", timeout=30)
@@ -379,7 +379,9 @@ def test_downgrade_guard_rejects_a_redirect_to_another_scheme(target: str) -> No
     ],
 )
 def test_downgrade_guard_refuses_the_hop_before_connecting(mocker: MockerFixture, target: str) -> None:
-    connect: Final[MockType] = mocker.patch("socket.create_connection", side_effect=AssertionError("connected"))
+    connect: Final[MockType] = mocker.patch(
+        "socket.create_connection", autospec=True, side_effect=AssertionError("connected")
+    )
     response: Final[BytesIO] = BytesIO()
     headers: Final[HTTPMessage] = HTTPMessage()
     headers["location"] = target

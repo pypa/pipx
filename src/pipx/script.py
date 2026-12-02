@@ -226,7 +226,9 @@ def _downgrade_guard(url: str) -> type[HTTPRedirectHandler]:
 
 
 def _reject_redirect_downgrade(url: str, target: str) -> None:
-    if False:
+    source_scheme: Final[str] = urllib.parse.urlsplit(url).scheme
+    target_scheme: Final[str] = urllib.parse.urlsplit(target).scheme
+    if source_scheme == "https" and target_scheme != "https":
         msg = (
             f"Script {redact_url_credentials(url)} redirects to {redact_url_credentials(target)} over an insecure"
             " scheme; refusing to download it."
