@@ -1439,13 +1439,39 @@ def test_run_spec_app_ignores_file_named_like_app(
     assert capfd.readouterr().out.splitlines()[-1] == "checked production"
 
 
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        pytest.param("", "deployed", id="package-fallback"),
+        pytest.param(
+            'entry-points."pipx.run".empty-project = "empty_project.main:check"\n'
+            'scripts.alternate = "empty_project.main:alternate"\n',
+            "checked",
+            id="exact-match",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("cache_args", "reuse_cache"),
+    [pytest.param([], True, id="reuse"), pytest.param(["--no-cache"], False, id="rebuild")],
+)
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
-def test_run_local_path_uses_package_named_entry_point(
-    empty_project: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+def test_run_local_path_selects_the_same_entry_point_from_cache(
+    empty_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    *,
+    entries: str,
+    expected: str,
+    cache_args: list[str],
+    reuse_cache: bool,
 ) -> None:
-    # under uv pipx records the normalized empty-project while the metadata spells Empty_Project, so only the
-    # package-named fallback finds the pipx.run entry point
-    (empty_project / "empty_project" / "main.py").write_text("def deploy():\n    print('deployed')\n")
+    (empty_project / "empty_project" / "main.py").write_text(
+        "def deploy():\n    print('deployed')\n\n"
+        "def check():\n    print('checked')\n\n"
+        "def alternate():\n    print('alternate')\n",
+        encoding="utf-8",
+    )
     pyproject: Final[Path] = empty_project / "pyproject.toml"
     pyproject.write_text(
         pyproject
@@ -1456,13 +1482,19 @@ def test_run_local_path_uses_package_named_entry_point(
             '"pipx.run".empty-project = "empty_project.main:cli"',
             '"pipx.run".Empty_Project = "empty_project.main:deploy"',
         )
-        + '\n[tool.flit.module]\nname = "empty_project"\n'
+        + f'\n{entries}\n[tool.flit.module]\nname = "empty_project"\n',
+        encoding="utf-8",
     )
     monkeypatch.chdir(empty_project.parent)
 
-    run_pipx_cli_exit(["run", "--backend", "uv", f".{os.sep}{empty_project.name}"], assert_exit=0)
+    app_args: Final[list[str]] = ["--backend", "uv", f".{os.sep}{empty_project.name}"]
+    run_pipx_cli_exit(["run", *app_args], assert_exit=0)
+    first: Final[str] = capfd.readouterr().out.splitlines()[-1]
+    marker: Final[Path] = next(path for path in CTX.venv_cache.iterdir() if path.is_dir()) / "cache-marker"
+    marker.touch()
+    run_pipx_cli_exit(["run", *cache_args, *app_args], assert_exit=0)
 
-    assert capfd.readouterr().out.splitlines()[-1] == "deployed"
+    assert (first, capfd.readouterr().out.splitlines()[-1], marker.exists()) == (expected, expected, reuse_cache)
 
 
 @pytest.fixture

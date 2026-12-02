@@ -287,8 +287,8 @@ def _run_script(
         cooldown_days=cooldown_days,
     )
     with _locked_venv_cache(venv_dir):
+        _prepare_venv_cache(venv_dir, use_cache=options.use_cache, refresh=options.refresh)
         venv = Venv(venv_dir, backend=options.backend)
-        _prepare_venv_cache(venv, None, use_cache=options.use_cache, refresh=options.refresh)
         if venv_dir.exists():
             _LOGGER.info("Reusing cached venv %s", venv_dir)
         else:
@@ -486,7 +486,7 @@ def _running_uv_script_venv(venv: Venv, *, use_cache: bool, refresh: bool) -> Ge
                 (venv_dir / _VENV_EXPIRED_FILENAME).touch()
             running = None
         else:
-            _prepare_venv_cache(venv, None, use_cache=use_cache, refresh=refresh)
+            _prepare_venv_cache(venv_dir, use_cache=use_cache, refresh=refresh)
             (running := FileLock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))).acquire()
     if running is None:
         _LOGGER.info("Another run uses the cached venv %s, so this run builds one of its own", venv_dir)
@@ -567,12 +567,13 @@ def _remove_expired_venv(venv_dir: Path) -> None:
         rmdir(venv_dir)
 
 
-def _prepare_venv_cache(venv: Venv, bin_path: Path | None, *, use_cache: bool, refresh: bool) -> None:
-    venv_dir: Final[Path] = venv.root
-    if refresh and venv_dir.exists():
+def _prepare_venv_cache(venv_dir: Path, *, use_cache: bool, refresh: bool) -> None:
+    if not venv_dir.exists():
+        return
+    if refresh:
         _LOGGER.info("Refreshing cached venv %s", venv_dir)
         rmdir(venv_dir)
-    elif not use_cache and (bin_path is None or bin_path.exists()):
+    elif not use_cache:
         _LOGGER.info("Removing cached venv %s", venv_dir)
         rmdir(venv_dir)
 
@@ -638,14 +639,12 @@ def run_package(
     )
 
     with _locked_venv_cache(venv_dir):
+        _prepare_venv_cache(venv_dir, use_cache=options.use_cache, refresh=options.refresh)
         venv = Venv(venv_dir, backend=options.backend)
         if infer_app_name and (cached := venv.pipx_metadata.main_package).package is not None:
-            # repeat ``_prepare_venv``'s sole-script fallback, else the cache check below misses and rebuilds the venv
-            app, app_filename = _app_names(
-                cached.resources.apps[0] if len(cached.resources.apps) == 1 else cached.package
-            )
-        _prepare_venv_cache(venv, venv.bin_path / app_filename, use_cache=options.use_cache, refresh=options.refresh)
-
+            app, app_filename = _app_names(cached.package)
+            if len(cached.resources.apps) == 1 and not venv.has_app(app, app_filename, app_inferred=True):
+                app, app_filename = _app_names(cached.resources.apps[0])
         if venv.has_app(app, app_filename, app_inferred=infer_app_name):
             _LOGGER.info("Reusing cached venv %s", venv_dir)
         else:

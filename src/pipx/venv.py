@@ -901,16 +901,21 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
     def _find_entry_point(self, app: str, group: str, *, app_inferred: bool = False) -> EntryPoint | None:
         if not self.python_path.exists():
             return None
+        fallback: EntryPoint | None = None
         for dist in self._distributions(self.main_package_name):
             for entry_point in dist.entry_points:
-                if entry_point.group == group:
-                    if entry_point.name == app:
-                        return entry_point
-                    # a local project path or URL does not name an app, so its matching pipx.run entry point stands in;
-                    # an app the user named (`--spec PKG APP`) must not, even when a file of that name exists
-                    if group == "pipx.run" and app_inferred and dist.metadata["Name"] == entry_point.name:
-                        return entry_point
-        return None
+                if entry_point.group != group:
+                    continue
+                if entry_point.name == app:
+                    return entry_point
+                if (
+                    fallback is None
+                    and group == "pipx.run"
+                    and app_inferred
+                    and dist.metadata["Name"] == entry_point.name
+                ):
+                    fallback = entry_point
+        return fallback
 
     @property
     def main_package_name(self) -> str:
