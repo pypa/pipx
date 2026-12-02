@@ -713,11 +713,6 @@ def _launcher_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
     return owner_ids
 
 
-def _is_unc_path(path: str) -> bool:
-    drive: Final[str] = PureWindowsPath(path).drive
-    return drive.startswith("\\\\") and (drive[2:3] != "?" or drive.lower().startswith("\\\\?\\unc\\"))
-
-
 def _shebang_interpreter(line: bytes, next_line: bytes) -> str:
     if line == b"/bin/sh" and next_line.startswith(b"'''exec' "):
         # pip and uv write a /bin/sh trampoline when the interpreter path is too long for a shebang or holds a space,
@@ -727,6 +722,11 @@ def _shebang_interpreter(line: bytes, next_line: bytes) -> str:
     if line.startswith(b'"'):
         return os.fsdecode(line[1:close]) if (close := line.find(b'"', 1)) != -1 else ""
     return os.fsdecode(parts[0]) if (parts := line.split()) else ""
+
+
+def _is_unc_path(path: str) -> bool:
+    drive: Final[str] = PureWindowsPath(path).drive
+    return drive.startswith("\\\\") and (drive[2:3] != "?" or drive.lower().startswith("\\\\?\\unc\\"))
 
 
 def _remove_resource_named_before_last_dot(dest_dir: Path, path: Path, suffix: str) -> None:
