@@ -288,7 +288,7 @@ def test_trusted_recorded_pip_args_refuses_sticky_dir(sticky_dir: Path, tmp_path
 
 
 @SKIP_IF_WINDOWS
-@pytest.mark.parametrize("mode", [0o770, 0o775])
+@pytest.mark.parametrize("mode", [pytest.param(0o770, id="group-only"), pytest.param(0o775, id="public-read")])
 def test_trusted_recorded_pip_args_refuses_group_writable_directory(tmp_path: Path, mode: int) -> None:
     wheels: Final[Path] = tmp_path.resolve() / "wheels"
     wheels.mkdir()
@@ -296,6 +296,18 @@ def test_trusted_recorded_pip_args_refuses_group_writable_directory(tmp_path: Pa
 
     with pytest.raises(PipxError, match=re.escape(f"another account can change {wheels},")):
         trusted_recorded_pip_args(["--find-links", str(wheels)], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+def test_trusted_recorded_pip_args_refuses_group_writable_parent(tmp_path: Path) -> None:
+    directory: Final[Path] = tmp_path.resolve() / "group"
+    directory.mkdir()
+    directory.chmod(0o775)
+    constraints: Final[Path] = directory / "constraints.txt"
+    constraints.touch()
+
+    with pytest.raises(PipxError, match=re.escape(f"another account can change {directory},")):
+        trusted_recorded_pip_args(["--constraint", str(constraints)], tmp_path)
 
 
 @SKIP_IF_WINDOWS
