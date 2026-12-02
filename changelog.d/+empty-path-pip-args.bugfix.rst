@@ -1,2 +1,1 @@
-``--pip-args`` with an empty path option, such as ``--find-links=`` from an unset variable, now fails with an error
-instead of using the current working directory.
+Reject empty installer paths such as ``--find-links=`` before resolving them against the working directory.

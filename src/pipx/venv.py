@@ -62,6 +62,7 @@ from pipx.package_specifier import (
     parse_specifier_for_install,
     parse_specifier_for_metadata,
     recordable_pip_args,
+    reject_empty_path_options,
     valid_pypi_name,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
@@ -841,7 +842,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param index_args: the index arguments to query.
         :param packages: the names of the packages to check.
         :returns: the outdated packages.
+        :raises PipxError: when a recorded index path is empty.
         """
+        reject_empty_path_options(index_args)
         # pip and uv query the index for every installed distribution unless told to exclude it
         return self.backend.list_outdated(
             venv_root=self.root,

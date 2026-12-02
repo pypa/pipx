@@ -551,6 +551,21 @@ def test_list_outdated_refuses_find_links_others_can_change(
     )
 
 
+def test_list_outdated_refuses_empty_recorded_path(
+    outdated_environment: MockType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(metadata.main_package, pip_args=["--find-links="])
+    metadata.write()
+
+    assert run_pipx_cli(["list", "--outdated"]) == 1
+
+    assert (capsys.readouterr().err, outdated_environment.call_count) == (
+        "pycowsay: --find-links is empty. Pass a path or leave the option out.\n",
+        0,
+    )
+
+
 @pytest.mark.usefixtures("outdated_environment")
 def test_upgrade_all_missing_index_value(capsys: pytest.CaptureFixture[str]) -> None:
     assert run_pipx_cli(["upgrade-all", "--pip-args=--index-url"]) == 1

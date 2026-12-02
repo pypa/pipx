@@ -349,6 +349,18 @@ def test_inject_main_package_extra_with_other_source_needs_force(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_main_package_extra_pip_args_keep_recorded_index(
+    local_extras_wheel: Path, package_cache_dir: Path
+) -> None:
+    index_args: Final[list[str]] = ["--no-index", f"--find-links={package_cache_dir}"]
+    assert not run_pipx_cli(["install", str(local_extras_wheel), f"--pip-args={' '.join(index_args)}"])
+
+    assert not run_pipx_cli(["inject", "repeatme", "repeatme[cow]", "--pip-args=--no-cache-dir"])
+
+    assert PipxMetadata(CTX.venvs / "repeatme").main_package.pip_args == [*index_args, "--no-cache-dir"]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_main_package_extra_missing_recorded_source(
     local_extras_wheel: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -641,6 +653,25 @@ def test_inject_inherits_cooldown(
     assert (
         "--uploaded-prior-to P7D" in caplog.text,
         metadata.injected_packages["empty-project"].cooldown_days,
+    ) == (True, 7)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_reuses_injected_package_cooldown(
+    package_cache_dir: Path,
+    empty_project_wheel: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
+    assert not run_pipx_cli(["install", pip_args, PKG["pycowsay"]["spec"]])
+    assert not run_pipx_cli(["inject", "--cooldown", "7", "pycowsay", pip_args, str(empty_project_wheel)])
+    caplog.clear()
+
+    assert not run_pipx_cli(["inject", "--force", "pycowsay", pip_args, str(empty_project_wheel)])
+
+    assert (
+        "--uploaded-prior-to P7D" in caplog.text,
+        PipxMetadata(CTX.venvs / "pycowsay").injected_packages["empty-project"].cooldown_days,
     ) == (True, 7)
 
 

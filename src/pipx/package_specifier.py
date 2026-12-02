@@ -215,6 +215,8 @@ _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
     "--overrides",
     "--project",
 })
+# --group accepts a group name, optionally preceded by a pyproject.toml path
+_PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group"}
 # value-taking options a recorded snapshot may carry, as their (uv, pip) spellings
 _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     **dict.fromkeys(("--default-index", "--index-url", "-i"), ("--default-index", "--index-url")),
@@ -366,34 +368,32 @@ def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
     :param pip_args: the pip arguments.
     :param base: the directory that relative paths are resolved against.
     :returns: the pip arguments with absolute paths.
+    :raises PipxError: when a path option has an empty value.
     """
-    return _render(_absolute_paths(_parse_pip_args(pip_args), base))
+    return _render(_absolute_paths(_parse_pip_args(pip_args), base, reject_empty=True))
 
 
 def _render(arguments: Iterable[_PipArgument]) -> list[str]:
     return [token for argument in arguments for token in argument.tokens]
 
 
-def _absolute_paths(arguments: list[_PipArgument], base: Path) -> list[_PipArgument]:
-    for argument in arguments:
-        # an empty value usually comes from an unset variable, as in --find-links "$WHEELHOUSE", and Path("") is the
-        # working directory
-        if (
-            argument.value is not None
-            and not argument.value.strip()
-            and (argument.name in _PIP_ONE_SHOT_OPTIONS or argument.name in _PIP_SOURCE_PATH_OPTIONS)
-        ):
-            msg = f"{argument.name} is empty; pass a path or leave the option out"
-            raise PipxError(msg)
-    # --group takes a group name, with an optional pyproject.toml path in front of it
+def _absolute_paths(arguments: list[_PipArgument], base: Path, *, reject_empty: bool) -> list[_PipArgument]:
+    if reject_empty:
+        _reject_empty_paths(arguments)
+    # Keep an empty recorded value readable without turning it into the environment directory.
     return [
         replace(argument, value=_absolute_path_value(argument.value, base))
-        if argument.value is not None
-        and argument.name != "--group"
-        and (argument.name in _PIP_ONE_SHOT_OPTIONS or argument.name in _PIP_SOURCE_PATH_OPTIONS)
+        if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and argument.value.strip()
         else argument
         for argument in arguments
     ]
+
+
+def _reject_empty_paths(arguments: list[_PipArgument]) -> None:
+    for argument in arguments:
+        if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and not argument.value.strip():
+            msg = f"{argument.name} is empty. Pass a path or leave the option out."
+            raise PipxError(msg)
 
 
 def _absolute_path_value(value: str, base: Path) -> str:
@@ -408,7 +408,7 @@ def _absolute_path_value(value: str, base: Path) -> str:
     return str((base / Path(value).expanduser()).resolve())
 
 
-def _parse_pip_args(pip_args: list[str]) -> list[_PipArgument]:
+def _parse_pip_args(pip_args: list[str], *, split_short_equals: bool = True) -> list[_PipArgument]:
     # read as pip's optparse does, so recording, replay and index handling all see the same options
     parsed: Final[list[_PipArgument]] = []
     arguments: Final[Iterator[str]] = iter(pip_args)
@@ -416,7 +416,7 @@ def _parse_pip_args(pip_args: list[str]) -> list[_PipArgument]:
         if argument.startswith("--"):
             parsed.append(_long_option(argument, arguments))
         elif argument.startswith("-") and argument != "-":
-            parsed.extend(_short_options(argument, arguments))
+            parsed.extend(_short_options(argument, arguments, split_short_equals=split_short_equals))
         else:
             parsed.append(_PipArgument(name=argument))
     return parsed
@@ -509,7 +509,7 @@ def _unresolved_long_option(argument: str, arguments: Iterator[str]) -> _PipArgu
     return _PipArgument(name=argument)
 
 
-def _short_options(argument: str, arguments: Iterator[str]) -> list[_PipArgument]:
+def _short_options(argument: str, arguments: Iterator[str], *, split_short_equals: bool) -> list[_PipArgument]:
     # optparse reads -qr FILE as -q -r FILE: flags up to the first option taking a value, which takes the rest; pip's
     # and uv's short options together, as neither assigns a letter differently
     for index, letter in enumerate(argument[1:], start=1):
@@ -522,8 +522,8 @@ def _short_options(argument: str, arguments: Iterator[str]) -> list[_PipArgument
         if not (attached := argument[index + 1 :]):
             return [*flags, _PipArgument(name=name, value=next(arguments, None))]
         if attached.startswith("="):
-            # uv reads -f=DIR as -f DIR while pip reads the value =DIR, so give both the same separate value
-            return [*flags, _PipArgument(name=name, value=attached[1:])]
+            # Raw pip reads -f=DIR as the literal path =DIR. The uv and pipx spellings use "=" as a separator.
+            return [*flags, _PipArgument(name=name, value=attached[1:] if split_short_equals else attached)]
         return [*flags, _PipArgument(name=name, value=attached, separator="")]
     return [_PipArgument(name=argument)]
 
@@ -609,91 +609,7 @@ def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     """
     # the record's installer ran in the venv root, so a relative path resolves there, never against the caller's
     # working directory, which another account may control
-    return _render(_absolute_paths(_without_one_shot(_parse_pip_args(pip_args)), venv_dir))
-
-
-def trusted_recorded_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
-    """Return the recorded pip arguments when none of them names a location another account can change.
-
-    :param pip_args: the recorded pip arguments.
-    :param venv_dir: the directory of the environment.
-    :returns: the pip arguments to replay.
-    :raises PipxError: when a recorded argument names a location another account can change.
-    """
-    if (source := changeable_recorded_source(pip_args, venv_dir)) is not None:
-        msg: Final[str] = (
-            f"{venv_dir.name}: refusing to replay {source}, and with it what gets installed. Move the file or "
-            "directory to a place only you and root can change, or pass the options again with --pip-args to use "
-            "them for this run."
-        )
-        # a wrapped line would split a long path
-        raise PipxError(msg, wrap_message=False)
-    return pip_args
-
-
-def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:
-    """Return the first recorded argument that names a location another account can change.
-
-    :param pip_args: the recorded pip arguments.
-    :param venv_dir: the directory of the environment.
-    :returns: a description of the argument and its location, or None when no argument is changeable.
-    """
-    for argument in _parse_pip_args(pip_args):
-        if (location := _changeable_source(argument, venv_dir)) is not None:
-            recorded: Final[str] = " ".join(map(redact_url_credentials, argument.tokens))
-            return f"the recorded {recorded}: another account can change {location}"
-    return None
-
-
-def _changeable_source(argument: _PipArgument, base: Path) -> Path | None:
-    if argument.value is None:
-        return None
-    if _may_name(argument, _PIP_SOURCE_PATH_OPTIONS):
-        # uv splits a --find-links value on commas, pip takes it whole
-        values: set[str] = {argument.value, *argument.value.split(",")}
-    elif _may_name(
-        argument,
-        frozenset({"-i", "--default-index", "--extra", "--extra-index-url", "--index", "--index-url", "--pypi-url"}),
-    ):
-        # index options whose value can be a local directory, with pip reading uv's --extra as --extra-index-url; uv
-        # takes a named index as name=url
-        name, separator, url = argument.value.partition("=")
-        values = {argument.value, url} if separator and _INDEX_NAME.fullmatch(name) else {argument.value}
-    else:
-        return None
-    return next(filter(None, (_changeable_by_others(value, base) for value in sorted(values))), None)
-
-
-def _changeable_by_others(value: str, base: Path) -> Path | None:
-    url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(value)
-    if url.scheme not in {"", "file"}:
-        return None
-    # the installer runs in the venv root, where a relative index directory resolves
-    return changeable_by_others(base / (urllib.parse.unquote(url.path) if url.scheme else value))
-
-
-def changeable_by_others(path: Path) -> Path | None:
-    """Return the first directory on the path of a location that another account can change.
-
-    :param path: the location to check.
-    :returns: the changeable directory, or None when none on the path is changeable or on Windows.
-    """
-    if sys.platform == "win32":
-        return None
-    trusted: Final[set[int]] = {0, os.geteuid()}
-    # the sticky bit keeps others from replacing an entry they do not own, but not from adding one where none exists
-    has_existing_child = False
-    for location in (path, *path.parents):
-        try:
-            status = location.stat()
-        except OSError:
-            continue
-        if status.st_uid not in trusted or (
-            status.st_mode & stat.S_IWOTH and not (has_existing_child and status.st_mode & stat.S_ISVTX)
-        ):
-            return location
-        has_existing_child = True
-    return None
+    return _render(_absolute_paths(_without_one_shot(_parse_pip_args(pip_args)), venv_dir, reject_empty=False))
 
 
 def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> tuple[list[str], list[str]]:
@@ -996,16 +912,167 @@ def package_spec_satisfied(package_spec: str, package_name: str, installed_versi
     )
 
 
-def extract_index_options(pip_args: list[str]) -> list[str]:
+def with_recorded_index(pip_args: list[str], recorded: list[str], venv_dir: Path, backend: str) -> list[str]:
+    """Keep the recorded index unless this command selects one.
+
+    :param pip_args: the command's pip arguments.
+    :param recorded: the package's recorded pip arguments.
+    :param venv_dir: the environment directory.
+    :param backend: the package's installer backend.
+    :returns: the arguments to pass to the installer.
+    :raises PipxError: if a recorded source to replay can be changed by another account.
+    """
+    return [
+        *trusted_recorded_pip_args(kept_recorded_pip_args(pip_args, recorded, backend, backend), venv_dir),
+        *pip_args,
+    ]
+
+
+def trusted_recorded_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
+    """Return the recorded pip arguments when none of them names a location another account can change.
+
+    :param pip_args: the recorded pip arguments.
+    :param venv_dir: the directory of the environment.
+    :returns: the pip arguments to replay.
+    :raises PipxError: when a recorded path is empty or names a location another account can change.
+    """
+    reject_empty_path_options(pip_args)
+    if (source := changeable_recorded_source(pip_args, venv_dir)) is not None:
+        msg: Final[str] = (
+            f"{venv_dir.name}: refusing to replay {source}, and with it what gets installed. Move the file or "
+            "directory to a place only you and root can change, or pass the options again with --pip-args to use "
+            "them for this run."
+        )
+        # a wrapped line would split a long path
+        raise PipxError(msg, wrap_message=False)
+    return pip_args
+
+
+def reject_empty_path_options(pip_args: list[str]) -> None:
+    """Reject empty installer paths before invoking a backend.
+
+    :param pip_args: the installer arguments.
+    :raises PipxError: when a path option has an empty value.
+    """
+    _reject_empty_paths(_parse_pip_args(pip_args))
+
+
+def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:
+    """Return the first recorded argument that names a location another account can change.
+
+    :param pip_args: the recorded pip arguments.
+    :param venv_dir: the directory of the environment.
+    :returns: a description of the argument and its location, or None when no argument is changeable.
+    """
+    for argument in _parse_pip_args(pip_args):
+        if (location := _changeable_source(argument, venv_dir)) is not None:
+            recorded: Final[str] = " ".join(map(redact_url_credentials, argument.tokens))
+            return f"the recorded {recorded}: another account can change {location}"
+    return None
+
+
+def _changeable_source(argument: _PipArgument, base: Path) -> Path | None:
+    if argument.value is None:
+        return None
+    if _may_name(argument, _PIP_SOURCE_PATH_OPTIONS):
+        # uv splits a --find-links value on commas, pip takes it whole
+        values: set[str] = {argument.value, *argument.value.split(",")}
+    elif _may_name(
+        argument,
+        frozenset({"-i", "--default-index", "--extra", "--extra-index-url", "--index", "--index-url", "--pypi-url"}),
+    ):
+        # index options whose value can be a local directory, with pip reading uv's --extra as --extra-index-url; uv
+        # takes a named index as name=url
+        name, separator, url = argument.value.partition("=")
+        values = {argument.value, url} if separator and _INDEX_NAME.fullmatch(name) else {argument.value}
+    else:
+        return None
+    return next(filter(None, (_changeable_by_others(value, base) for value in sorted(values))), None)
+
+
+def _changeable_by_others(value: str, base: Path) -> Path | None:
+    url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(value)
+    if url.scheme not in {"", "file"}:
+        return None
+    # the installer runs in the venv root, where a relative index directory resolves
+    return changeable_by_others(base / (urllib.parse.unquote(url.path) if url.scheme else value))
+
+
+def changeable_by_others(path: Path) -> Path | None:
+    """Return the first directory on the path of a location that another account can change.
+
+    :param path: the location to check.
+    :returns: the changeable directory, or None when none on the path is changeable or on Windows.
+    """
+    if sys.platform == "win32":
+        return None
+    trusted: Final[set[int]] = {0, os.geteuid()}
+    # the sticky bit keeps others from replacing an entry they do not own, but not from adding one where none exists
+    has_existing_child = False
+    for location in (path, *path.parents):
+        try:
+            status = location.stat()
+        except OSError:
+            continue
+        if status.st_uid not in trusted or (
+            status.st_mode & stat.S_IWOTH and not (has_existing_child and status.st_mode & stat.S_ISVTX)
+        ):
+            return location
+        has_existing_child = True
+    return None
+
+
+def kept_recorded_pip_args(
+    pip_args: list[str], recorded: list[str], recorded_backend: str, command_backend: str
+) -> list[str]:
+    """Select recorded arguments that this command still needs.
+
+    :param pip_args: the command's pip arguments.
+    :param recorded: the package's recorded pip arguments.
+    :param recorded_backend: the backend that recorded the package.
+    :param command_backend: the backend that runs this command.
+    :returns: all recorded arguments when the command has none, otherwise index options it did not replace.
+    """
+    if not pip_args:
+        return recorded
+    # an option that says nothing about the index, such as --no-cache-dir, must not move the package to the default
+    # index, where anyone can register its name
+    given: Final[set[str]] = {
+        _index_option(argument) for argument in _recorded_index_arguments(pip_args, command_backend)
+    }
+    if given & {"--default-index", "--no-index"}:
+        return []
+    # uv refuses an option like --index-strategy given twice, so the command's option replaces the recorded one
+    return _render(
+        argument
+        for argument in _recorded_index_arguments(recorded, recorded_backend)
+        if _index_option(argument) not in given
+    )
+
+
+def _index_option(argument: _PipArgument) -> str:
+    # uv's spelling for both pip's and uv's names of an option; pip also takes --pypi-url for --index-url
+    name: Final[str] = "--index-url" if argument.name == "--pypi-url" else argument.name
+    return _VALUE_OPTION_SPELLINGS.get(name, (name, name))[0]
+
+
+def _recorded_index_arguments(pip_args: list[str], backend: str) -> list[_PipArgument]:
+    # pip accepts prefixes such as --index for --index-url; uv gives --index a different meaning
+    expanded = [_expand_pip_abbreviation(argument) if backend == PIP else argument for argument in pip_args]
+    return _parse_pip_args(extract_index_options(expanded))
+
+
+def extract_index_options(pip_args: list[str], *, split_short_equals: bool = True) -> list[str]:
     """Return the index options of pip arguments.
 
     :param pip_args: the pip arguments.
+    :param split_short_equals: treat the equals sign in ``-f=PATH`` as a separator.
     :returns: the index options.
     """
-    return _split_index_options(pip_args)[0]
+    return _split_index_options(pip_args, split_short_equals=split_short_equals)[0]
 
 
-def _split_index_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
+def _split_index_options(pip_args: list[str], *, split_short_equals: bool = True) -> tuple[list[str], list[str]]:
     # pip's and uv's spellings, since a uv environment records options as uv pip install accepts them
     value_options: Final[frozenset[str]] = frozenset({
         "-f",
@@ -1023,7 +1090,7 @@ def _split_index_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
     })
     index_args: Final[list[str]] = []
     other_args: Final[list[str]] = []
-    for argument in _parse_pip_args(pip_args):
+    for argument in _parse_pip_args(pip_args, split_short_equals=split_short_equals):
         if argument.name in value_options and argument.value is None:
             msg = f"Missing value for {argument.name!r} in --pip-args."
             raise PipxError(msg)
@@ -1080,12 +1147,14 @@ __all__ = [
     "fix_package_name",
     "get_extras",
     "install_specs",
+    "kept_recorded_pip_args",
     "local_project_name",
     "package_spec_satisfied",
     "parse_specifier_for_install",
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
     "recordable_pip_args",
+    "reject_empty_path_options",
     "replace_index_options",
     "replayable_pip_args",
     "resolve_local_path",
@@ -1095,4 +1164,5 @@ __all__ = [
     "trusted_recorded_pip_args",
     "valid_pypi_name",
     "wheel_project_name",
+    "with_recorded_index",
 ]
