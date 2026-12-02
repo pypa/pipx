@@ -493,7 +493,7 @@ def _iter_normalized_data_files(data_files: JsonValue) -> Iterator[tuple[str, li
 def _iter_setup_cfg_data_files(project_root: Path) -> Iterator[tuple[str, list[str]]]:
     config: Final[configparser.ConfigParser] = configparser.ConfigParser(interpolation=None)
     try:
-        config.read(project_root / "setup.cfg")
+        config.read(project_root / "setup.cfg", encoding="utf-8")
     except (UnicodeDecodeError, configparser.Error):
         return
     if not config.has_section("options.data_files"):

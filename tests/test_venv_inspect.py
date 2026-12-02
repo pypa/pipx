@@ -209,18 +209,17 @@ def test_inspect_venv_skips_editable_man_page_symlink(editable_project: Path, ta
     assert _inspect_editable_man_pages(editable_project, "man/link.1") == []
 
 
-# a project pipx cannot decode declares no man pages, as the setup.py reader above already assumes
 @pytest.mark.parametrize(
     ("file_name", "content"),
     [
         pytest.param(
             "pyproject.toml",
-            b'[tool.setuptools.data-files]\n"share/man/man1" = ["man/inside.1"]\n# \x81\n',
+            b'[tool.setuptools.data-files]\n"share/man/man1" = ["man/undecodable.1"]\n# name \xe9\n',
             id="pyproject",
         ),
         pytest.param(
             "setup.cfg",
-            b"[options.data_files]\nshare/man/man1 =\n    man/inside.1\n# \x81\n",
+            b"[options.data_files]\nshare/man/man1 =\n    man/undecodable.1\n# name \xe9\n",
             id="setup-cfg",
         ),
     ],
@@ -229,8 +228,12 @@ def test_inspect_venv_skips_editable_project_file_that_is_not_utf8(
     editable_project: Path, file_name: str, content: bytes
 ) -> None:
     (editable_project / file_name).write_bytes(content)
+    (editable_project / "man" / "undecodable.1").touch()
+    (editable_project / "setup.py").write_text(
+        'setup(data_files=[("share/man/man1", ["man/inside.1"])])\n', encoding="utf-8"
+    )
 
-    assert _man_pages_of_project(editable_project) == []
+    assert _man_pages_of_project(editable_project) == [str(Path("man1") / "inside.1")]
 
 
 @pytest.mark.parametrize(
