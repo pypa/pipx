@@ -28,7 +28,7 @@ from pipx.util import PipxError
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from pytest_mock import MockerFixture, MockType
 
@@ -377,25 +377,65 @@ def test_get_exposed_paths_ignores_foreign_binary(tmp_path: Path, mocker: Mocker
     assert foreign not in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
 
 
-# stat() of a UNC path makes Windows connect to the named server, so a shebang naming one is never stat()ed,
-# whichever file in the bin directory carries it.
 @pytest.mark.parametrize(
     "interpreter",
     [
-        pytest.param(r"\\attacker.example\share\python.exe", id="unc"),
-        pytest.param("//attacker.example/share/python.exe", id="unc-forward-slashes"),
-        pytest.param(r"\\?\UNC\attacker.example\share\python.exe", id="extended-unc"),
+        pytest.param(r"\\files.invalid\share\python.exe", id="unc"),
+        pytest.param("//files.invalid/share/python.exe", id="unc-forward-slashes"),
+        pytest.param(r"\\?\UNC\files.invalid\share\python.exe", id="extended-unc"),
+        pytest.param("C:/elsewhere/python.exe", id="drive-letter"),
     ],
 )
-def test_get_exposed_paths_never_stats_unc_shebang(tmp_path: Path, mocker: MockerFixture, interpreter: str) -> None:
+def test_get_exposed_paths_does_not_stat_windows_shebang(
+    tmp_path: Path, mocker: MockerFixture, interpreter: str
+) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     directory_id = mocker.patch.object(common, "_directory_id", autospec=True, return_value=(0, 0))
     (venv_resource_path := tmp_path / "venv_bin").mkdir()
     (local_resource_dir := tmp_path / "bin").mkdir()
-    (script := local_resource_dir / "tool").write_text(f"#!{interpreter}\nthis file is never run\n")
+    (local_resource_dir / "tool").write_text(f"#!{interpreter}\n")
 
-    assert script not in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
-    assert all("attacker.example" not in str(call.args[0]) for call in directory_id.call_args_list)
+    assert get_exposed_paths_for_package(venv_resource_path, local_resource_dir) == set()
+    directory_id.assert_not_called()
+
+
+def test_get_exposed_paths_matches_configured_windows_share(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    directory_id = mocker.patch.object(common, "_directory_id", autospec=True, return_value=(0, 0))
+    venv_bin: Final[Path] = Path("//files.invalid/share/venvs/tool/Scripts")
+    real_iterdir = Path.iterdir
+
+    def iterdir(path: Path) -> Iterator[Path]:
+        return iter(()) if path == venv_bin else real_iterdir(path)
+
+    mocker.patch.object(Path, "iterdir", autospec=True, side_effect=iterdir)
+    (launcher := tmp_path / "tool.exe").write_text(f'#!"{venv_bin / "python.exe"}"\n')
+
+    assert get_exposed_paths_for_package(venv_bin, tmp_path) == {launcher}
+    directory_id.assert_not_called()
+
+
+@pytest.mark.skipif(not WIN, reason="requires Windows path equality")
+@pytest.mark.parametrize(
+    ("recorded", "shebang", "owned"),
+    [
+        pytest.param("Scripts", "scripts", False, id="case-distinct"),
+        pytest.param(r"\\?\{root}\Scripts", "{root}/Scripts", True, id="extended-drive"),
+    ],
+)
+def test_get_exposed_paths_matches_windows_launcher_directory(
+    tmp_path: Path, mocker: MockerFixture, recorded: str, shebang: str, owned: bool
+) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (tmp_path / "Scripts").mkdir()
+    (exposed := tmp_path / "bin").mkdir()
+    venv_bin: Final[Path] = tmp_path / recorded.format(root=tmp_path)
+    source: Final[Path] = tmp_path / shebang.format(root=tmp_path)
+    (launcher := exposed / "tool.exe").write_text(f'#!"{source / "python.exe"}"\n')
+
+    assert (launcher in get_exposed_paths_for_package(venv_bin, exposed)) is owned
 
 
 @pytest.mark.parametrize(
