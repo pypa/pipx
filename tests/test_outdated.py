@@ -11,9 +11,17 @@ import pytest
 from packaging.utils import canonicalize_name
 
 from harness import SKIP_IF_WINDOWS, mock_legacy_venv, remove_venv_interpreter, run_pipx_cli
+from pipx.commands.outdated import inspect_outdated
+from pipx.options import OutdatedOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
+from pipx.shared_libs import (
+    DISABLE_SHARED_LIBS_AUTO_UPGRADE,
+    shared_libs_auto_upgrade_disabled,
+    skip_shared_libs_maintenance,
+)
 from pipx.util import get_venv_paths
+from pipx.venv import VenvContainer
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -21,7 +29,6 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture, MockType
 
-    from pipx.venv import VenvContainer
 
 _JsonValue: TypeAlias = bool | int | float | str | list["_JsonValue"] | dict[str, "_JsonValue"] | None
 _OUTDATED_PROCESS: Final[subprocess.CompletedProcess[str]] = subprocess.CompletedProcess(
@@ -558,19 +565,19 @@ def test_upgrade_all_missing_index_value(capsys: pytest.CaptureFixture[str]) -> 
     assert "Missing value for '--index-url' in --pip-args." in capsys.readouterr().err
 
 
-def test_outdated_workers_preserve_maintenance_settings(mocker: MockerFixture, tmp_path: Path) -> None:
-    from pipx import shared_libs
-    from pipx.commands import outdated
-    from pipx.options import OutdatedOptions
+def test_outdated_workers_preserve_maintenance_settings(
+    mocker: MockerFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(DISABLE_SHARED_LIBS_AUTO_UPGRADE, raising=False)
+    assert not shared_libs_auto_upgrade_disabled()
 
-    def check(*_args: object, **_kwargs: object) -> outdated._EnvironmentOutdated:
-        assert shared_libs._SKIP_MAINTENANCE.get()
-        assert shared_libs._COOLDOWN_DAYS.get() == 7
-        return outdated._EnvironmentOutdated(packages_checked=1)
+    def check_maintenance(_path: Path) -> AbstractContextManager[None]:
+        assert shared_libs_auto_upgrade_disabled()
+        return nullcontext()
 
-    mocker.patch.object(outdated, "_list_environment_outdated", side_effect=check)
-    with shared_libs.skip_shared_libs_maintenance(enabled=True), shared_libs.shared_pip_cooldown(7):
-        result = outdated.inspect_outdated(
-            mocker.Mock(), OutdatedOptions(include_injected=False), venv_dirs=[tmp_path / "a", tmp_path / "b"]
-        )
-    assert result.packages_checked == 2
+    container = mocker.create_autospec(VenvContainer, instance=True)
+    container.venv_lock.side_effect = check_maintenance
+    paths = [tmp_path / "a", tmp_path / "b"]
+    with skip_shared_libs_maintenance(enabled=True):
+        inspect_outdated(container, OutdatedOptions(include_injected=False), venv_dirs=paths)
+    assert sorted(call.args[0] for call in container.venv_lock.call_args_list) == paths
