@@ -159,6 +159,18 @@ class InstallOptions:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class InjectPinOptions:
+    """Options controlling the pin restored for an injected package.
+
+    :param pinned: whether to pin the package, or None to keep its recorded state.
+    :param version: the exact version to restore for a pinned package, or None.
+    """
+
+    pinned: bool | None = None
+    version: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class InjectOptions:
     """Options of the inject command.
 
@@ -172,8 +184,7 @@ class InjectOptions:
     :param with_suffix: whether the exposed app names carry the environment suffix.
     :param backend: the backend that installs the package.
     :param cooldown_days: the cooldown in days applied to the new releases, or None.
-    :param pinned: whether the environment is pinned, or None to keep the recorded state.
-    :param pinned_version: the exact version to restore when replaying a pinned injection, or None.
+    :param pin: the recorded pin to restore, when replaying an injection.
     :param emit_output: whether to emit output messages.
     """
 
@@ -187,8 +198,7 @@ class InjectOptions:
     with_suffix: bool
     backend: BackendOptions = DEFAULT_BACKEND_OPTIONS
     cooldown_days: int | None
-    pinned: bool | None = None
-    pinned_version: str | None = None
+    pin: InjectPinOptions = InjectPinOptions()
     emit_output: bool = True
 
 
@@ -387,6 +397,7 @@ __all__ = [
     "ExistingOptions",
     "ExposureOptions",
     "InjectOptions",
+    "InjectPinOptions",
     "InstallOptions",
     "ListOptions",
     "OutdatedOptions",

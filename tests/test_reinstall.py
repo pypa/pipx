@@ -673,22 +673,22 @@ def test_reinstall_keeps_main_package_a_plugin_depends_on(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("command", "spec", "backend"),
     [
-        pytest.param("reinstall", "plug", "pip", id="bare"),
+        pytest.param(["reinstall", "tool"], "plug", "pip", id="bare"),
         pytest.param(
-            "reinstall-all",
+            ["reinstall-all"],
             "plug[feature]>=1",
             "uv",
             id="range-with-extra",
             marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH"),
         ),
-        pytest.param("repair", "plug>=1", "pip", id="repair"),
-        pytest.param("upgrade", "plug>=1", "pip", id="upgrade-repair"),
-        pytest.param("reinstall", "plug==1.0", "pip", id="exact"),
+        pytest.param(["repair", "tool"], "plug>=1", "pip", id="repair"),
+        pytest.param(["upgrade", "tool"], "plug>=1", "pip", id="upgrade-repair"),
+        pytest.param(["reinstall", "tool"], "plug==1.0", "pip", id="exact"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_preserves_pinned_injected_version(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, spec: str, backend: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], spec: str, backend: str
 ) -> None:
     monkeypatch.setenv("PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE", "1")
     index: Final[Path] = tmp_path / "index"
@@ -705,11 +705,9 @@ def test_reinstall_preserves_pinned_injected_version(
     write_wheel(index, "plug", "2.0", provides_extra=("feature",))
     write_wheel(index, "other", "2.0")
 
-    if command == "repair":
-        remove_venv_interpreter("tool")
-    if command == "upgrade":
-        (venv_dir / "pipx_unfinished").touch()
-    assert not run_pipx_cli([command] if command == "reinstall-all" else [command, "tool"])
+    _prepare_injection_rebuild(command[0], venv_dir)
+
+    assert not run_pipx_cli(command)
 
     packages: Final[dict[str, PackageInfo]] = PipxMetadata(venv_dir).injected_packages
     plug: Final[PackageInfo] = packages["plug"]
@@ -721,6 +719,13 @@ def test_reinstall_preserves_pinned_injected_version(
         packages["other"].package_version,
         packages["other"].pinned,
     ) == (["plug-1.0.dist-info"], "1.0", True, spec, "2.0", False)
+
+
+def _prepare_injection_rebuild(command: str, venv_dir: Path) -> None:
+    if command == "repair":
+        remove_venv_interpreter("tool")
+    if command == "upgrade":
+        (venv_dir / "pipx_unfinished").touch()
 
 
 @SKIP_IF_WINDOWS

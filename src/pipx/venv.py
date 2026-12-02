@@ -1027,6 +1027,22 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return ExitCode(process.returncode)
 
 
+class _ChosenBackend:
+    __slots__ = ("_backend", "name", "source")
+
+    def __init__(self, *, name: str, source: str) -> None:
+        self.name: Final[str] = name
+        self.source: Final[str] = source
+        self._backend: Backend | None = None
+
+    @property
+    def backend(self) -> Backend:
+        # built on first use, as the uv backend locates its binary when built
+        if self._backend is None:
+            self._backend = get_backend(self.name)
+        return self._backend
+
+
 @contextmanager
 def _required_version_args(package_name: str, version: str | None) -> Generator[list[str]]:
     if version is None:
@@ -1043,22 +1059,6 @@ def _required_version_args(package_name: str, version: str | None) -> Generator[
         # Arbitrary equality also excludes local builds of a pinned public release.
         constraint.write_text(f"{name}==={required_version}\n", encoding="utf-8")
         yield ["--constraint", str(constraint)]
-
-
-class _ChosenBackend:
-    __slots__ = ("_backend", "name", "source")
-
-    def __init__(self, *, name: str, source: str) -> None:
-        self.name: Final[str] = name
-        self.source: Final[str] = source
-        self._backend: Backend | None = None
-
-    @property
-    def backend(self) -> Backend:
-        # built on first use, as the uv backend locates its binary when built
-        if self._backend is None:
-            self._backend = get_backend(self.name)
-        return self._backend
 
 
 __all__ = [

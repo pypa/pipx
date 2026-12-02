@@ -59,6 +59,7 @@ from pipx.options import (
     ExistingOptions,
     ExposureOptions,
     InjectOptions,
+    InjectPinOptions,
     InstallOptions,
     RecordOptions,
 )
@@ -246,8 +247,10 @@ def _install_spec_venv(
                         force_reinstall=options.existing.force,
                         with_suffix=inject_package.exposure.suffix == main_package.exposure.suffix,
                         cooldown_days=_first_cooldown(options.cooldown.days, inject_package.cooldown_days),
-                        pinned=inject_package.pinned,
-                        pinned_version=inject_package.package_version if inject_package.pinned else None,
+                        pin=InjectPinOptions(
+                            pinned=inject_package.pinned,
+                            version=inject_package.package_version if inject_package.pinned else None,
+                        ),
                     ),
                 )
     except PipxError as error:
