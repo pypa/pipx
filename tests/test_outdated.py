@@ -556,3 +556,21 @@ def test_upgrade_all_missing_index_value(capsys: pytest.CaptureFixture[str]) -> 
     assert run_pipx_cli(["upgrade-all", "--pip-args=--index-url"]) == 1
 
     assert "Missing value for '--index-url' in --pip-args." in capsys.readouterr().err
+
+
+def test_outdated_workers_preserve_maintenance_settings(mocker: MockerFixture, tmp_path: Path) -> None:
+    from pipx import shared_libs
+    from pipx.commands import outdated
+    from pipx.options import OutdatedOptions
+
+    def check(*_args: object, **_kwargs: object) -> outdated._EnvironmentOutdated:
+        assert shared_libs._SKIP_MAINTENANCE.get()
+        assert shared_libs._COOLDOWN_DAYS.get() == 7
+        return outdated._EnvironmentOutdated(packages_checked=1)
+
+    mocker.patch.object(outdated, "_list_environment_outdated", side_effect=check)
+    with shared_libs.skip_shared_libs_maintenance(enabled=True), shared_libs.shared_pip_cooldown(7):
+        result = outdated.inspect_outdated(
+            mocker.Mock(), OutdatedOptions(include_injected=False), venv_dirs=[tmp_path / "a", tmp_path / "b"]
+        )
+    assert result.packages_checked == 2

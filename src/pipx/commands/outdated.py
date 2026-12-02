@@ -13,6 +13,7 @@ __lazy_modules__ = [
 ]
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Final
@@ -146,7 +147,8 @@ def _list_environments_outdated(
     if len(venv_dirs) == 1:
         return (check(venv_dirs[0]),)
     with ThreadPoolExecutor(max_workers=min(8, len(venv_dirs))) as executor:
-        return tuple(executor.map(check, venv_dirs))
+        futures = [executor.submit(copy_context().run, check, path) for path in venv_dirs]
+        return tuple(future.result() for future in futures)
 
 
 def _list_environment_outdated(
