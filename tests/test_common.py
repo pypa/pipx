@@ -505,6 +505,7 @@ def test_add_suffix(mocker: MockerFixture, name: str, windows: bool, expected: s
     mocker.patch.object(common, "WINDOWS", windows)
     assert add_suffix(name, "@1") == expected
 
+
 @pytest.mark.parametrize(
     ("name", "windows", "exposed"),
     [
