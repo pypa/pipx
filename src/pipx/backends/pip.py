@@ -137,7 +137,7 @@ class PipBackend(Backend):
             venv_process: Final[CompletedProcess[str]] = run_subprocess(cmd, run_dir=str(root))
         subprocess_post_check(venv_process)
 
-        SHARED_LIBS.create(verbose=verbose, pip_args=pip_args)
+        SHARED_LIBS.create(verbose=verbose, pip_args=pip_args, ensure_pip_floor=not include_pip)
         if not include_pip:
             _, python_path, _ = get_venv_paths(root)
             purelib: Final[Path] = get_site_packages(python_path)[0]

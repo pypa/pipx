@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from filelock import AcquireReturnProxy, FileLock
+from packaging.version import Version
 
-from harness import SKIP_IF_WINDOWS, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, pipx_subprocess_env, run_pipx_cli
 from pipx import paths, shared_libs
 from pipx.backends.pip import PipBackend
 from pipx.constants import PIPX_SHARED_PTH, WINDOWS
@@ -316,6 +317,53 @@ def test_fresh_shared_pip_needs_upgrade_below_floor(version: str, *, needs_upgra
     (dist_info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: pip\nVersion: {version}\n", encoding="utf-8")
 
     assert shared_libs.SHARED_LIBS.needs_upgrade is needs_upgrade
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "initial_version", "upgrade_enabled"),
+    [
+        pytest.param(["install"], "26.1.2", True, id="install-below-floor"),
+        pytest.param(["run"], "26.1.2", True, id="run-below-floor"),
+        pytest.param(["install"], "26.2.2", False, id="install-at-floor"),
+        pytest.param(["install", "--skip-maintenance"], "26.1.2", False, id="install-skip-maintenance"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_new_environment_enforces_shared_pip_floor(
+    package_cache_dir: Path, cli_args: list[str], initial_version: str, *, upgrade_enabled: bool
+) -> None:
+    shared = shared_libs.SHARED_LIBS
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", shared.root], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "--python",
+            str(shared.python_path),
+            "install",
+            "--no-index",
+            f"--find-links={package_cache_dir}",
+            f"pip=={initial_version}",
+        ],
+        check=True,
+    )
+    assert shared.is_valid
+    last_upgrade: Final[int] = shared.pip_path.stat().st_mtime_ns
+
+    subprocess.run(
+        [sys.executable, "-m", "pipx", *cli_args, "--backend", "pip", "pycowsay"],
+        check=True,
+        env=pipx_subprocess_env(),
+    )
+
+    installed_version: Final[str] = subprocess.check_output(
+        [shared.python_path, "-m", "pip", "--version"], text=True
+    ).split()[1]
+    if upgrade_enabled:
+        assert Version(installed_version) >= Version("26.2.2")
+    else:
+        assert (installed_version, shared.pip_path.stat().st_mtime_ns) == (initial_version, last_upgrade)
 
 
 def test_install_rebuilds_shared_libs_missing_pip_before_running_pip(

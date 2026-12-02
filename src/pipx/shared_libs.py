@@ -142,9 +142,20 @@ class _SharedLibs:
         _, python_path, _ = get_venv_paths(self.root)
         return python_path
 
-    def create(self, pip_args: list[str], *, verbose: bool) -> None:
+    def create(self, pip_args: list[str], *, verbose: bool, ensure_pip_floor: bool = False) -> None:
         with in_turn(lambda: self._is_valid is True), self._lock, self._maintenance_lock():
             self._create(pip_args, verbose=verbose)
+            below_floor: Final[bool] = (
+                ensure_pip_floor
+                and not shared_libs_auto_upgrade_disabled()
+                and not self.has_been_updated_this_run
+                and self._pip_below_floor()
+            )
+        if below_floor:
+            # Release the locks before waiting for this task's turn to change shared state.
+            with in_turn(lambda: self.has_been_updated_this_run), self._lock, self._maintenance_lock():
+                if not self.has_been_updated_this_run and self._pip_below_floor():
+                    self._upgrade(pip_args=pip_args, verbose=verbose, raises=False)
 
     def _maintenance_lock(self) -> BaseFileLock:
         from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
