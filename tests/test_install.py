@@ -972,6 +972,17 @@ def test_install_upgrade_reconciles_package_spec(capsys: pytest.CaptureFixture[s
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_install_upgrade_pip_args_keep_recorded_index(package_cache_dir: Path) -> None:
+    index_args: Final[list[str]] = ["--no-index", f"--find-links={package_cache_dir}"]
+    assert not run_pipx_cli(["install", f"--pip-args={' '.join(index_args)}", PKG["black"]["spec"]])
+
+    assert not run_pipx_cli(["install", "--upgrade", "--pip-args=--no-cache-dir", "black==22.10.0"])
+
+    metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "black").main_package
+    assert (metadata.package_version, metadata.pip_args) == ("22.10.0", [*index_args, "--no-cache-dir"])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_install_upgrade_multiple_existing(capsys: pytest.CaptureFixture[str]) -> None:
     package_specs: Final[list[str]] = [PKG["black"]["spec"], PKG["pycowsay"]["spec"]]
     assert run_pipx_cli(["install", *package_specs]) == EXIT_CODE_OK
