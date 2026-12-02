@@ -33,7 +33,15 @@ def discover_self_managed_environment() -> dict[str, str]:
     if not isinstance(metadata, dict):
         return {}
     main_package: Final[_JsonValue] = metadata.get("main_package")
-    if not isinstance(main_package, dict) or main_package.get("package") != "pipx":
+    # pipx names the directory after the package and the --suffix it was installed with, while an installer unpacks the
+    # data files of any wheel into the root of the environment, so a record in any other directory is no evidence that
+    # pipx created the environment
+    if (
+        not isinstance(main_package, dict)
+        or main_package.get("package") != "pipx"
+        or not isinstance(suffix := main_package.get("suffix", ""), str)
+        or venv.name != f"pipx{suffix}"
+    ):
         return {}
 
     environment: Final[dict[str, str]] = {}

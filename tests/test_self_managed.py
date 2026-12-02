@@ -212,6 +212,26 @@ def test_self_managed_invalid_metadata_is_ignored(
     assert discover(self_managed_installation.venv, str(self_managed_installation.executable)) == {}
 
 
+@_SKIP_ON_WINDOWS
+def test_self_managed_venv_not_named_after_the_package_is_ignored(
+    tmp_path: Path, discover: Callable[[Path, str], dict[str, str]]
+) -> None:
+    (venv := tmp_path / "home" / "venvs" / "web").mkdir(parents=True)
+    (venv / PIPX_INFO_FILENAME).write_text(json.dumps({"main_package": {"package": "pipx"}}), encoding="utf-8")
+    assert discover(venv, "pipx") == {}
+
+
+@_SKIP_ON_WINDOWS
+def test_self_managed_suffixed_venv_is_discovered(
+    tmp_path: Path, discover: Callable[[Path, str], dict[str, str]]
+) -> None:
+    (venv := tmp_path / "home" / "venvs" / "pipx-tools").mkdir(parents=True)
+    (venv / PIPX_INFO_FILENAME).write_text(
+        json.dumps({"main_package": {"package": "pipx", "suffix": "-tools"}}), encoding="utf-8"
+    )
+    assert discover(venv, "pipx") == {"PIPX_HOME": str(tmp_path / "home")}
+
+
 @pytest.fixture
 def discover(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path, str], dict[str, str]]:
     def run(prefix: Path, executable: str) -> dict[str, str]:

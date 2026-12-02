@@ -1,0 +1,2 @@
+Reject a ``pipx_metadata.json`` that names pipx in an environment pipx did not name after the package, so a wheel data
+file can no longer make pipx discover an environment as self-managed and point ``PIPX_HOME`` at a user directory.
