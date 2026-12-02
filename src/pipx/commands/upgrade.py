@@ -321,24 +321,7 @@ def _upgrade_packages(
     }
     cooldown_days: Final[int | None] = options.cooldown.days
     if cooldown_days is not None:
-        cooldown_packages: Final[tuple[str, ...]] = tuple(
-            package_name
-            for package_name in package_names
-            if package_name not in selected
-            and not venv.package_metadata[package_name].pinned
-            and venv.package_metadata[package_name].cooldown_days != cooldown_days
-        )
-        if venv.backend_name == PIP:
-            for package_name in cooldown_packages:
-                check_pip_cooldown(venv.package_metadata[package_name].pip_args, cooldown_days)
-        for package_name in cooldown_packages:
-            updated: Final[PackageInfo] = replace(venv.package_metadata[package_name], cooldown_days=cooldown_days)
-            if package_name == venv.main_package_name:
-                venv.pipx_metadata.main_package = updated
-            else:
-                venv.pipx_metadata.injected_packages[package_name] = updated
-        if cooldown_packages:
-            venv.pipx_metadata.write()
+        _record_cooldown_for_skipped_packages(venv, package_names, selected, cooldown_days)
     if selected:
         venv.upgrade_packaging_libraries(main_pip_args)
     return tuple(
@@ -357,6 +340,29 @@ def _upgrade_packages(
         )
         for package_name in package_names
     )
+
+
+def _record_cooldown_for_skipped_packages(
+    venv: Venv, package_names: list[str], selected: set[str], cooldown_days: int
+) -> None:
+    cooldown_packages: Final[tuple[str, ...]] = tuple(
+        package_name
+        for package_name in package_names
+        if package_name not in selected
+        and not venv.package_metadata[package_name].pinned
+        and venv.package_metadata[package_name].cooldown_days != cooldown_days
+    )
+    if venv.backend_name == PIP:
+        for package_name in cooldown_packages:
+            check_pip_cooldown(venv.package_metadata[package_name].pip_args, cooldown_days)
+    for package_name in cooldown_packages:
+        updated: Final[PackageInfo] = replace(venv.package_metadata[package_name], cooldown_days=cooldown_days)
+        if package_name == venv.main_package_name:
+            venv.pipx_metadata.main_package = updated
+        else:
+            venv.pipx_metadata.injected_packages[package_name] = updated
+    if cooldown_packages:
+        venv.pipx_metadata.write()
 
 
 def _upgrade_package(

@@ -412,18 +412,6 @@ def _parse_pip_args(pip_args: list[str]) -> list[_PipArgument]:
     return parsed
 
 
-def check_pip_cooldown(pip_args: list[str], cooldown_days: int | None) -> None:
-    """Reject a pip cutoff that would be overridden by an active pipx cooldown."""
-    if not cooldown_days:
-        return
-    for argument in _parse_pip_args(pip_args):
-        if argument.name == "--":
-            break
-        if _may_name(argument, frozenset({"--uploaded-prior-to"})):
-            msg = "--uploaded-prior-to cannot be combined with a pipx cooldown."
-            raise PipxError(msg)
-
-
 def _long_option(argument: str, arguments: Iterator[str]) -> _PipArgument:
     spelled, separator, value = argument.partition("=")
     if (name := _long_option_name(spelled)) is None:
@@ -564,6 +552,33 @@ class _LocalPath:
 _ParsedPackage: TypeAlias = _Pep508 | _Url | _LocalPath
 
 
+def check_pip_cooldown(pip_args: list[str], cooldown_days: int | None) -> None:
+    """Reject a pip cutoff that would be overridden by an active pipx cooldown.
+
+    :param pip_args: pip arguments to check for a user-supplied cutoff.
+    :param cooldown_days: the active pipx cooldown, if any.
+    :raises PipxError: if a cutoff is supplied while a pipx cooldown is active.
+    """
+    if not cooldown_days:
+        return
+    for argument in _parse_pip_args(pip_args):
+        if argument.name == "--":
+            break
+        if _may_name(argument, frozenset({"--uploaded-prior-to"})):
+            msg = "--uploaded-prior-to cannot be combined with a pipx cooldown."
+            raise PipxError(msg)
+
+
+def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
+    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
+    return argument.name in options or (
+        argument.value is not None
+        and argument.name.startswith("--")
+        and _long_option_name(argument.name) is None
+        and bool(_prefixed_options(argument.name, options))
+    )
+
+
 def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
     """Return the install specs that pip arguments name, such as requirement files and editable paths.
 
@@ -590,16 +605,6 @@ def recordable_pip_args(pip_args: list[str]) -> list[str]:
 
 def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
     return [argument for argument in arguments if not _may_name(argument, _PIP_ONE_SHOT_OPTIONS)]
-
-
-def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
-    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
-    )
 
 
 def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:

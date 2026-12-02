@@ -485,7 +485,7 @@ def dated_project_index(empty_project: Path, tmp_path: Path) -> Generator[str, N
     now: Final[datetime] = datetime.now(UTC)
     pyproject: Final[Path] = empty_project / "pyproject.toml"
     project_config: Final[str] = pyproject.read_text(encoding="utf-8")
-    files: Final[list[dict[str, object]]] = []
+    files: Final[list[dict[str, str | dict[str, str]]]] = []
     for version, age in [("0.1.0", 400), ("0.2.0", 30)]:
         pyproject.write_text(project_config.replace('version = "0.1.0"', f'version = "{version}"'), encoding="utf-8")
         wheel = make_wheel_in(pyproject, tmp_path).file
@@ -500,8 +500,8 @@ def dated_project_index(empty_project: Path, tmp_path: Path) -> Generator[str, N
     )
 
     class IndexHandler(SimpleHTTPRequestHandler):
-        def guess_type(self, path: str) -> str:
-            if path.endswith("index.html"):
+        def guess_type(self, path: str | os.PathLike[str]) -> str:
+            if os.fspath(path).endswith("index.html"):
                 return "application/vnd.pypi.simple.v1+json"
             return super().guess_type(path)
 
@@ -515,28 +515,10 @@ def dated_project_index(empty_project: Path, tmp_path: Path) -> Generator[str, N
             server.shutdown()
 
 
-@pytest.mark.parametrize(
-    ("command", "cutoff_option", "existing_version"),
-    [
-        pytest.param("install", "--uploaded-prior-to=P100D", None, id="install-equals"),
-        pytest.param("install", "--uploaded-prior=P100D", None, id="install-abbreviated"),
-        pytest.param("upgrade", "--uploaded-prior-to P100D", "0.1.0", id="upgrade-recorded"),
-        pytest.param("upgrade-all", "--uploaded-prior-to P100D", "0.1.0", id="upgrade-all-recorded"),
-        pytest.param("upgrade-all", "--uploaded-prior-to P20D", "0.2.0", id="upgrade-all-no-new-release"),
-    ],
-)
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_pip_cutoff_conflicts_with_cooldown(
-    dated_project_index: str,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    *,
-    command: str,
-    cutoff_option: str,
-    existing_version: str | None,
-) -> None:
+@pytest.fixture
+def pip_cutoff_install(dated_project_index: str, cutoff_option: str) -> list[str]:
     assert not run_pipx_cli(["upgrade-shared"])
-    install: Final[list[str]] = [
+    return [
         "install",
         "--backend",
         "pip",
@@ -545,23 +527,64 @@ def test_pip_cutoff_conflicts_with_cooldown(
         f"--pip-args={cutoff_option}",
         "empty-project",
     ]
-    venv_dir: Final[Path] = CTX.venvs / "empty-project"
-    if existing_version is not None:
-        assert not run_pipx_cli(install)
-        assert PipxMetadata(venv_dir).main_package.package_version == existing_version
-    capsys.readouterr()
 
+
+@pytest.mark.parametrize(
+    "cutoff_option",
+    [
+        pytest.param("--uploaded-prior-to=P100D", id="equals"),
+        pytest.param("--uploaded-prior=P100D", id="abbreviated"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_pip_cutoff_conflicts_with_cooldown(
+    pip_cutoff_install: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
     monkeypatch.setattr(main, "_COOLDOWN", 7)
-    upgrade: Final[list[str]] = ["upgrade", "empty-project"] if command == "upgrade" else ["upgrade-all"]
-    status: Final[int] = run_pipx_cli(install if command == "install" else upgrade)
-    metadata: Final[PackageInfo | None] = PipxMetadata(venv_dir).main_package if venv_dir.exists() else None
-    assert (status, metadata.package_version if metadata else None) == (1, existing_version)
+
+    assert run_pipx_cli(pip_cutoff_install) == 1
+
+    venv_dir: Final[Path] = CTX.venvs / "empty-project"
+    assert not venv_dir.exists()
     assert "--uploaded-prior-to cannot be combined with a pipx cooldown" in unwrap_log_text(capsys.readouterr().err)
-    if metadata is not None:
-        assert (metadata.cooldown_days, metadata.pip_args[-2:]) == (None, cutoff_option.split())
-    else:
-        assert not run_pipx_cli([*install, "--cooldown", "0"])
-        assert PipxMetadata(venv_dir).main_package.package_version == "0.1.0"
+    assert not run_pipx_cli([*pip_cutoff_install, "--cooldown", "0"])
+    assert PipxMetadata(venv_dir).main_package.package_version == "0.1.0"
+
+
+@pytest.mark.parametrize(
+    ("command", "cutoff_option", "existing_version"),
+    [
+        pytest.param(["upgrade", "empty-project"], "--uploaded-prior-to P100D", "0.1.0", id="upgrade-recorded"),
+        pytest.param(["upgrade-all"], "--uploaded-prior-to P100D", "0.1.0", id="upgrade-all-recorded"),
+        pytest.param(["upgrade-all"], "--uploaded-prior-to P20D", "0.2.0", id="upgrade-all-no-new-release"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_pip_cutoff_conflicts_with_cooldown(
+    pip_cutoff_install: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    command: list[str],
+    cutoff_option: str,
+    existing_version: str,
+) -> None:
+    venv_dir: Final[Path] = CTX.venvs / "empty-project"
+    assert not run_pipx_cli(pip_cutoff_install)
+    assert PipxMetadata(venv_dir).main_package.package_version == existing_version
+    capsys.readouterr()
+    monkeypatch.setattr(main, "_COOLDOWN", 7)
+
+    assert run_pipx_cli(command) == 1
+
+    assert "--uploaded-prior-to cannot be combined with a pipx cooldown" in unwrap_log_text(capsys.readouterr().err)
+    metadata: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (metadata.package_version, metadata.cooldown_days, metadata.pip_args[-2:]) == (
+        existing_version,
+        None,
+        cutoff_option.split(),
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
