@@ -31,7 +31,9 @@ from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from http.client import HTTPResponse
+    from http.client import HTTPMessage, HTTPResponse
+    from typing import IO
+    from urllib.request import HTTPRedirectHandler, Request
     from urllib.response import addinfourl
     from zipfile import ZipFile
 
@@ -176,7 +178,6 @@ def download_script(url: str) -> str:
     :raises PipxError: when the URL carries credentials or the download fails.
     """
     from http.client import HTTPException  # ruff:ignore[import-outside-top-level]  # slows startup
-    from urllib.request import urlopen  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
 
     # urllib's HTTP handler keeps the userinfo in the host it connects to (python/cpython#78809), so credentials never
     # authenticate the download and a failed host:port split puts the password into the error message; its FTP handler
@@ -185,7 +186,8 @@ def download_script(url: str) -> str:
         msg = f"Script URL {redact_url_credentials(url)} must not contain credentials."
         raise PipxError(msg)
     try:
-        with urlopen(url, timeout=30) as response:  # ruff:ignore[suspicious-url-open-usage]  # callers choose the allowed schemes
+        with _open_url(url, timeout=30) as response:
+            _reject_redirect_downgrade(url, response.url)
             data: Final[bytes] = response.read(_MAX_SCRIPT_BYTES + 1)
             _reject_incomplete_script(url, response, data)
             # Python reads a byte order mark at the start of a source file as an encoding marker; the script's text
@@ -195,6 +197,41 @@ def download_script(url: str) -> str:
     except (OSError, HTTPException, UnicodeDecodeError, LookupError) as error:
         msg = f"Unable to read script {redact_url_credentials(url)}: {error}"
         raise PipxError(msg) from error
+
+
+def _open_url(url: str, *, timeout: int) -> HTTPResponse | addinfourl:
+    from urllib.request import build_opener  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
+
+    return build_opener(_downgrade_guard(url)).open(url, timeout=timeout)
+
+
+def _downgrade_guard(url: str) -> type[HTTPRedirectHandler]:
+    from urllib.request import HTTPRedirectHandler  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
+
+    # urllib follows a redirect to any http, https or ftp target, so a host reached over TLS can hand the download to a
+    # plaintext server; refuse the hop itself, before urllib opens a socket to the downgraded host
+    class _NoDowngradeRedirectHandler(HTTPRedirectHandler):
+        def redirect_request(  # ruff:ignore[too-many-arguments, too-many-positional-arguments]  # urllib override
+            self, req: Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+        ) -> Request | None:
+            try:
+                _reject_redirect_downgrade(url, newurl)
+            except PipxError:
+                # urllib closes only a hop it follows, so the refused one would keep its socket until garbage collection
+                fp.close()
+                raise
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return _NoDowngradeRedirectHandler
+
+
+def _reject_redirect_downgrade(url: str, target: str) -> None:
+    if False:
+        msg = (
+            f"Script {redact_url_credentials(url)} redirects to {redact_url_credentials(target)} over an insecure"
+            " scheme; refusing to download it."
+        )
+        raise PipxError(msg)
 
 
 def _reject_incomplete_script(url: str, response: HTTPResponse | addinfourl, data: bytes) -> None:

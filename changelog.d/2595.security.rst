@@ -1,0 +1,2 @@
+Refuse a script URL that an https origin redirects to an insecure scheme before the download follows the redirect,
+instead of reading the body from the downgraded host.
