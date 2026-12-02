@@ -995,7 +995,9 @@ def extract_index_options(pip_args: list[str]) -> list[str]:
     return _split_index_options(pip_args)[0]
 
 
-def _split_index_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
+def _split_index_options(
+    pip_args: list[str], extra_options: frozenset[str] = frozenset()
+) -> tuple[list[str], list[str]]:
     # pip's and uv's spellings, since a uv environment records options as uv pip install accepts them
     value_options: Final[frozenset[str]] = frozenset({
         "-f",
@@ -1010,6 +1012,7 @@ def _split_index_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
         "--keyring-provider",
         "--pypi-url",
         "--trusted-host",
+        *extra_options,
     })
     index_args: Final[list[str]] = []
     other_args: Final[list[str]] = []
@@ -1020,6 +1023,24 @@ def _split_index_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
         is_index: bool = argument.name in value_options or argument.name == "--no-index"
         (index_args if is_index else other_args).extend(argument.tokens)
     return index_args, other_args
+
+
+def extract_index_connection_options(pip_args: list[str]) -> list[str]:
+    """Return the index options of pip arguments with the options that decide how pip reaches the index.
+
+    :param pip_args: the pip arguments.
+    :returns: the index and connection options.
+    """
+    # pip's general options, so pip list takes them as pip install does
+    connection_options: Final[frozenset[str]] = frozenset({
+        "--cert",
+        "--client-cert",
+        "--default-timeout",
+        "--proxy",
+        "--retries",
+        "--timeout",
+    })
+    return _split_index_options(pip_args, connection_options)[0]
 
 
 def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[str]:
@@ -1066,6 +1087,7 @@ __all__ = [
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",
+    "extract_index_connection_options",
     "extract_index_options",
     "fix_package_name",
     "get_extras",

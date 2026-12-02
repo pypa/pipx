@@ -20,7 +20,11 @@ from typing import TYPE_CHECKING, Final
 from packaging.utils import canonicalize_name
 
 from pipx.options import OutdatedOptions
-from pipx.package_specifier import changeable_recorded_source, extract_index_options, valid_pypi_name
+from pipx.package_specifier import (
+    changeable_recorded_source,
+    extract_index_connection_options,
+    valid_pypi_name,
+)
 from pipx.result import (
     JsonValue,
     OperationData,
@@ -215,9 +219,8 @@ def _list_venv_outdated(
                 )
             )
         else:
-            packages_by_index.setdefault(tuple(extract_index_options(list(pip_args) or package_info.pip_args)), {})[
-                canonicalize_name(package_name)
-            ] = package_info
+            index_key = tuple(extract_index_connection_options(list(pip_args) or package_info.pip_args))
+            packages_by_index.setdefault(index_key, {})[canonicalize_name(package_name)] = package_info
 
     for index_args, package_infos in packages_by_index.items():
         index_packages, index_failures = _collect_outdated(venv, index_args, package_infos)

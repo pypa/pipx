@@ -551,6 +551,45 @@ def test_list_outdated_refuses_find_links_others_can_change(
     )
 
 
+def test_list_outdated_passes_recorded_connection_options(outdated_environment: MockType, tmp_path: Path) -> None:
+    cert: Final[str] = str(tmp_path.resolve() / "ca.pem")
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(
+        metadata.main_package,
+        pip_args=[
+            "--index-url",
+            "https://index.example/simple",
+            "--proxy",
+            "http://proxy.example:3128",
+            "--cert",
+            cert,
+        ],
+    )
+    metadata.write()
+
+    assert not run_pipx_cli(["list", "--outdated"])
+
+    command: Final[list[str]] = [str(arg) for arg in outdated_environment.call_args.args[0]]
+    assert command[command.index("--format=json") + 1 : command.index("--format=json") + 7] == [
+        "--index-url",
+        "https://index.example/simple",
+        "--proxy",
+        "http://proxy.example:3128",
+        "--cert",
+        cert,
+    ]
+
+
+def test_upgrade_all_checks_through_given_proxy(outdated_environment: MockType) -> None:
+    outdated_environment.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr="")
+
+    assert not run_pipx_cli(["upgrade-all", "--pip-args=--proxy=http://proxy.example:3128 --timeout 5"])
+
+    assert {"--proxy=http://proxy.example:3128", "--timeout", "5"} <= {
+        str(arg) for arg in outdated_environment.call_args.args[0]
+    }
+
+
 @pytest.mark.usefixtures("outdated_environment")
 def test_upgrade_all_missing_index_value(capsys: pytest.CaptureFixture[str]) -> None:
     assert run_pipx_cli(["upgrade-all", "--pip-args=--index-url"]) == 1
