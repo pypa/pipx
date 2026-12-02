@@ -43,6 +43,7 @@ from packaging.utils import canonicalize_name
 
 from pipx.commands.common import (
     add_suffix,
+    defer_post_install_actions,
     drop_copies_claimed_elsewhere,
     drop_links_taken_over,
     expose_shared_resources_in_order,
@@ -72,7 +73,7 @@ from pipx.options import (
     InstallOptions,
     RecordOptions,
 )
-from pipx.package_specifier import trusted_recorded_pip_args
+from pipx.package_specifier import with_recorded_index
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -184,35 +185,72 @@ def reinstall(
         )
 
     venv: Final[Venv] = Venv(venv_dir, verbose=options.verbose, backend=options.backend)
+    main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
+    given: Final[list[str]] = list(options.pip_args) if main_package.lock_file is None else []
     # checked before the backup, so a refused source leaves the environment as it was
-    # pip args given by the caller replace the recorded ones, as an upgrade's do
-    main_pip_args: Final[list[str]] = (
-        list(options.pip_args)
-        if options.pip_args
-        else trusted_recorded_pip_args(venv.pipx_metadata.main_package.pip_args, venv_dir)
-    )
+    main_pip_args: Final[list[str]] = _repair_pip_args(venv, main_package, given)
     injected_pip_args: Final[dict[str, list[str]]] = {
-        name: list(options.pip_args)
-        if options.pip_args and options.include_injected
-        else trusted_recorded_pip_args(package.pip_args, venv_dir)
+        name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [])
         for name, package in venv.pipx_metadata.injected_packages.items()
     }
     venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
+    return _rebuild_venv(venv, options, main_pip_args, injected_pip_args, venv_lock=venv_lock)
 
+
+def _outcome(environment: str, message: OutputMessage, *, exit_code: ExitCode) -> OperationResult[ReinstallData]:
+    return OperationResult(
+        command=("reinstall",),
+        data=ReinstallData(environments=()),
+        messages=(message,),
+        exit_code=exit_code,
+        errors=(OperationError(code="environment_reinstall_failed", message=message.text, environment=environment),),
+    )
+
+
+def _repair_pip_args(venv: Venv, package: PackageInfo, given: list[str]) -> list[str]:
+    pip_args: Final[list[str]] = with_recorded_index(given, package.pip_args, venv.root, venv.backend_name)
+    # Editable mode belongs to the package spec, which the repair replays.
+    if "--editable" in package.pip_args and "--editable" not in pip_args:
+        pip_args.append("--editable")
+    return pip_args
+
+
+def _rebuild_venv(
+    venv: Venv,
+    options: ReinstallOptions,
+    main_pip_args: list[str],
+    injected_pip_args: dict[str, list[str]],
+    *,
+    venv_lock: BaseFileLock | None,
+) -> OperationResult[ReinstallData]:
+    venv_dir: Final[Path] = venv.root
+    main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     package_or_url: Final[str] = (
         venv.pipx_metadata.main_package.package_or_url
         if venv.pipx_metadata.main_package.package_or_url is not None
         else _unrecorded_package_spec(venv)
     )
 
-    if venv.pipx_metadata.main_package.pinned:
+    if main_package.pinned:
         msg: Final[str] = (
             f"{ERROR} Package {venv_dir.name} is pinned. Run `pipx unpin {venv_dir.name}` to unpin it first."
         )
         raise PipxError(msg)
 
-    old_resource_paths: Final[set[Path]] = _get_reinstall_resource_paths(
-        venv, options.local_bin_dir, options.local_man_dir
+    package_infos: Final[tuple[PackageInfo, ...] | None] = get_venv_package_infos(venv)
+    old_resource_paths: Final[set[Path]] = get_venv_resource_paths(
+        "app", venv.bin_path, options.local_bin_dir, package_infos
+    ).union(
+        *(
+            get_venv_resource_paths("man", venv.man_path / section, options.local_man_dir / section, package_infos)
+            for section in MAN_SECTIONS
+        ),
+        *(
+            get_venv_resource_paths(
+                "completion", venv.man_path.parent / section, CTX.completion_dir / section, package_infos
+            )
+            for section in COMPLETION_SECTIONS
+        ),
     )
     running: Final[bool] = runs_from_venv(venv_dir)
     reinstall_backup_dir: Final[Path] = _create_reinstall_backup(venv_dir)
@@ -222,9 +260,15 @@ def reinstall(
 
     # a legacy environment directory can carry a name that is not canonical; the rebuild uses the canonical one
     canonical_venv_dir: Final[Path] = venv_dir.with_name(canonicalize_name(venv_dir.name))
+    cooldown: Final[int | None] = options.cooldown.days
 
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # the whole rebuild must share one handler so any failure restores the backup
-        with force_replaces_only(old_resource_paths):
+        with (
+            force_replaces_only(old_resource_paths),
+            defer_post_install_actions(
+                enabled=bool(injected_pip_args and (options.pip_args or cooldown is not None))
+            ) as deferred_messages,
+        ):
             installed: Final[OperationResult[InstallData]] = install(
                 canonical_venv_dir,
                 [venv.main_package_name],
@@ -252,9 +296,9 @@ def reinstall(
                         exposure_enabled=venv.pipx_metadata.exposure_enabled,
                     ),
                     cooldown=CooldownOptions(
-                        cli_days=options.cooldown.days
-                        if options.cooldown.days is not None
-                        else venv.pipx_metadata.main_package.cooldown_days
+                        cli_days=cooldown
+                        if cooldown is not None and main_package.lock_file is None
+                        else main_package.cooldown_days,
                     ),
                     backend=(
                         recorded_backend := replace(
@@ -279,8 +323,12 @@ def reinstall(
                 )
             )
 
+            rebuilt: Final[Venv] = Venv(canonical_venv_dir, verbose=options.verbose)
+            if deferred_messages is not None:
+                _verify_rebuilt_main_version(rebuilt)
+        messages.extend(deferred_messages or ())
         new_resource_paths: Final[set[Path]] = _get_expected_reinstall_resource_paths(
-            Venv(canonical_venv_dir, verbose=options.verbose), options.local_bin_dir, options.local_man_dir
+            rebuilt, options.local_bin_dir, options.local_man_dir
         )
         _remove_stale_reinstall_resources(
             drop_links_taken_over(
@@ -319,16 +367,6 @@ def reinstall(
     )
 
 
-def _outcome(environment: str, message: OutputMessage, *, exit_code: ExitCode) -> OperationResult[ReinstallData]:
-    return OperationResult(
-        command=("reinstall",),
-        data=ReinstallData(environments=()),
-        messages=(message,),
-        exit_code=exit_code,
-        errors=(OperationError(code="environment_reinstall_failed", message=message.text, environment=environment),),
-    )
-
-
 def _unrecorded_package_spec(venv: Venv) -> str:
     # only pipx before 0.15.0.0 wrote no record, and it named the environment after the package inside; a killed install
     # or an unreadable record hides a spec, index and suffix the directory name cannot recover
@@ -341,22 +379,6 @@ def _unrecorded_package_spec(venv: Venv) -> str:
         "installed from. Uninstall and install this package to fix it."
     )
     raise PipxError(msg)
-
-
-def _get_reinstall_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
-    package_infos: Final[tuple[PackageInfo, ...] | None] = get_venv_package_infos(venv)
-    return get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos).union(
-        *(
-            get_venv_resource_paths("man", venv.man_path / section, local_man_dir / section, package_infos)
-            for section in MAN_SECTIONS
-        ),
-        *(
-            get_venv_resource_paths(
-                "completion", venv.man_path.parent / section, CTX.completion_dir / section, package_infos
-            )
-            for section in COMPLETION_SECTIONS
-        ),
-    )
 
 
 def _create_reinstall_backup(venv_dir: Path) -> Path:
@@ -384,7 +406,13 @@ def _reinject_packages(
     backend: BackendOptions,
 ) -> list[OutputMessage]:
     messages: Final[list[OutputMessage]] = []
+    requested_cooldown: Final[int | None] = options.cooldown.days
     for injected_name, injected_package in venv.pipx_metadata.injected_packages.items():
+        cooldown: Final[int | None] = (
+            requested_cooldown
+            if options.include_injected and not injected_package.pinned and requested_cooldown is not None
+            else injected_package.cooldown_days
+        )
         injected: Final[OperationResult[InjectionData]] = inject_dep(
             canonical_venv_dir,
             injected_name,
@@ -401,12 +429,11 @@ def _reinject_packages(
                 force_reinstall=False,
                 with_suffix=injected_package.exposure.suffix == venv.pipx_metadata.main_package.exposure.suffix,
                 backend=backend,
-                cooldown_days=options.cooldown.days
-                if options.include_injected and options.cooldown.days is not None
-                else injected_package.cooldown_days,
+                cooldown_days=cooldown,
                 pinned=injected_package.pinned,
                 emit_output=False,
             ),
+            inherit_cooldown=False,
         )
         messages.extend(injected.messages)
     return messages
@@ -420,6 +447,14 @@ def _require_injected_url(injected_package: PackageInfo, venv_name: str) -> str:
         )
         raise PipxError(msg)
     return injected_package.package_or_url
+
+
+def _verify_rebuilt_main_version(venv: Venv) -> None:
+    expected: Final[str | None] = venv.pipx_metadata.main_package.package_version
+    actual: Final[str | None] = venv.get_venv_metadata_for_package(venv.main_package_name, set()).package_version
+    if actual != expected:
+        msg = f"Reinjecting packages changed {venv.main_package_name} from {expected} to {actual}."
+        raise PipxError(msg)
 
 
 def _get_expected_reinstall_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:

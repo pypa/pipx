@@ -60,7 +60,7 @@ from pipx.options import (
     OutdatedOptions,
     ReinstallOptions,
 )
-from pipx.package_specifier import parse_specifier_for_upgrade, trusted_recorded_pip_args, valid_pypi_name
+from pipx.package_specifier import parse_specifier_for_upgrade, valid_pypi_name, with_recorded_index
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -252,8 +252,10 @@ def _upgrade_venv_packages(
         )
 
     upgrading: Final[bool] = packages_to_upgrade is None or bool(packages_to_upgrade)
-    main_pip_args: Final[list[str]] = options.pip_args or (
-        trusted_recorded_pip_args(main_package.pip_args, venv.root) if upgrading else main_package.pip_args
+    main_pip_args: Final[list[str]] = (
+        with_recorded_index(options.pip_args, main_package.pip_args, venv.root, venv.backend_name)
+        if upgrading
+        else main_package.pip_args
     )
     if upgrading:
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
@@ -311,7 +313,9 @@ def _upgrade_packages(
     selected_pip_args: Final[dict[str, list[str]]] = {
         package_name: main_pip_args
         if package_name == venv.main_package_name
-        else options.pip_args or trusted_recorded_pip_args(venv.package_metadata[package_name].pip_args, venv.root)
+        else with_recorded_index(
+            options.pip_args, venv.package_metadata[package_name].pip_args, venv.root, venv.backend_name
+        )
         for package_name in selected
     }
     cooldown_days: Final[int | None] = options.cooldown.days
