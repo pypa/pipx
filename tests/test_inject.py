@@ -600,6 +600,39 @@ def test_inject_reports_unreadable_req_file(
     assert "Cannot read requirements file" in capsys.readouterr().err
 
 
+def test_inject_bad_requirements_leaves_packages_unchanged(
+    installed_pycowsay: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (valid := tmp_path / "valid.txt").write_text(f"{PKG['black']['spec']}\n", encoding="utf-8")
+    (invalid := tmp_path / "truncated requirements file.txt").write_bytes(b"\xef\xbb")
+    capsys.readouterr()
+
+    assert (
+        run_pipx_cli([
+            "inject",
+            installed_pycowsay.name,
+            "--output",
+            "json",
+            "--requirement",
+            str(valid),
+            "--requirement",
+            str(invalid),
+        ])
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert (
+        result["command"],
+        result["status"],
+        result["errors"][0]["code"],
+        result["errors"][0]["message"].startswith(f"Cannot read requirements file {invalid}:"),
+        captured.err,
+        PipxMetadata(installed_pycowsay).injected_packages,
+    ) == (["inject"], "error", "pipx_error", True, "", {})
+
+
 @pytest.mark.usefixtures("installed_pycowsay")
 def test_force_inject_keeps_injected_pin() -> None:
     assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"]])

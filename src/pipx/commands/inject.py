@@ -6,6 +6,7 @@ from pipx.emojis import HAZARD, STARS
 
 __lazy_modules__ = [
     "functools",
+    "itertools",
     "packaging.utils",
     "pathlib",
     "pipx.backends",
@@ -27,6 +28,7 @@ import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -81,6 +83,7 @@ def inject(
     :param requirement_files: the requirement files whose packages are injected too.
     :param options: the options of the injection.
     :returns: the result of the injection.
+    :raises PipxError: when a requirements file cannot be opened or decoded.
     """
     package_set: Final[set[str]] = set(package_specs)
     for filename in requirement_files:
@@ -143,15 +146,15 @@ def inject(
 
 def _parse_requirements(filename: str) -> Iterator[str]:
     try:
-        # pip skips the byte order mark that Windows tools such as PowerShell 5 write
-        content: Final[str] = Path(filename).read_text(encoding="utf-8-sig")
+        # The utf-8-sig decoder can discard a truncated byte order mark without reporting invalid UTF-8.
+        with Path(filename).open(encoding="utf-8") as requirements:
+            for line in chain((requirements.readline().removeprefix("\ufeff"),), requirements):
+                if spec := _REQUIREMENT_COMMENT.sub("", line).strip():
+                    yield spec
     except (OSError, UnicodeDecodeError) as error:
         msg = f"Cannot read requirements file {filename}: {error}"
-        raise PipxError(msg) from error
-    # strips comments the way pip does: https://github.com/pypa/pip/blob/main/src/pip/_internal/req/req_file.py
-    for line in content.splitlines():
-        if spec := _REQUIREMENT_COMMENT.sub("", line).strip():
-            yield spec
+        # Keep the full path intact in the JSON error.
+        raise PipxError(msg, wrap_message=False) from error
 
 
 def _finish_inject(
