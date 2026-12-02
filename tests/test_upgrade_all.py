@@ -599,31 +599,49 @@ def test_upgrade_all_repairs_unfinished_venv_whose_python_is_gone(capsys: pytest
     assert (run_pipx_cli(["list"]), "interrupted" in capsys.readouterr().err) == (0, False)
 
 
+@pytest.fixture
+def existing_backend_venv(pipx_temp_env: None, recorded_backend: str) -> Path:
+    del pipx_temp_env  # sets the isolated pipx paths and package index
+    assert not run_pipx_cli(["install", "--backend", recorded_backend, "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    assert PipxMetadata(venv_dir).backend == recorded_backend
+    return venv_dir
+
+
+@pytest.fixture
+def backend_venv_marker(existing_backend_venv: Path, request: pytest.FixtureRequest) -> Path:
+    marker: Final[Path] = existing_backend_venv / "pipx_unfinished"
+    if request.param:
+        marker.touch()
+    return marker
+
+
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
 @pytest.mark.parametrize(("recorded_backend", "requested_backend"), [("pip", "uv"), ("uv", "pip")])
 @pytest.mark.parametrize(
-    ("command", "unfinished"),
+    ("command", "backend_venv_marker"),
     [
         pytest.param(["upgrade", "pycowsay"], True, id="repair-upgrade"),
         pytest.param(["upgrade-all"], True, id="repair-upgrade-all"),
         pytest.param(["upgrade", "pycowsay"], False, id="healthy-upgrade"),
         pytest.param(["upgrade-all"], False, id="healthy-upgrade-all"),
-        pytest.param(["reinstall", "pycowsay"], True, id="explicit-reinstall"),
     ],
+    indirect=["backend_venv_marker"],
 )
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_backend_selection_for_existing_venv(
-    command: list[str], unfinished: bool, recorded_backend: str, requested_backend: str
+def test_upgrade_keeps_recorded_backend(
+    command: list[str], backend_venv_marker: Path, recorded_backend: str, requested_backend: str
 ) -> None:
-    assert not run_pipx_cli(["install", "--backend", recorded_backend, "pycowsay"])
-    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
-    assert PipxMetadata(venv_dir).backend == recorded_backend
-    marker: Final[Path] = venv_dir / "pipx_unfinished"
-    if unfinished:
-        marker.touch()
-
     assert not run_pipx_cli([*command, "--backend", requested_backend])
 
-    expected_backend: Final[str] = requested_backend if command[0] == "reinstall" else recorded_backend
-    assert PipxMetadata(venv_dir).backend == expected_backend
-    assert not marker.exists()
+    assert PipxMetadata(backend_venv_marker.parent).backend == recorded_backend
+    assert not backend_venv_marker.exists()
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.parametrize(("recorded_backend", "requested_backend"), [("pip", "uv"), ("uv", "pip")])
+@pytest.mark.parametrize("backend_venv_marker", [True], indirect=True)
+def test_reinstall_uses_requested_backend(backend_venv_marker: Path, requested_backend: str) -> None:
+    assert not run_pipx_cli(["reinstall", "pycowsay", "--backend", requested_backend])
+
+    assert PipxMetadata(backend_venv_marker.parent).backend == requested_backend
+    assert not backend_venv_marker.exists()
