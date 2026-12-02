@@ -377,6 +377,27 @@ def test_get_exposed_paths_ignores_foreign_binary(tmp_path: Path, mocker: Mocker
     assert foreign not in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
 
 
+# stat() of a UNC path makes Windows connect to the named server, so a shebang naming one is never stat()ed,
+# whichever file in the bin directory carries it.
+@pytest.mark.parametrize(
+    "interpreter",
+    [
+        pytest.param(r"\\attacker.example\share\python.exe", id="unc"),
+        pytest.param("//attacker.example/share/python.exe", id="unc-forward-slashes"),
+        pytest.param(r"\\?\UNC\attacker.example\share\python.exe", id="extended-unc"),
+    ],
+)
+def test_get_exposed_paths_never_stats_unc_shebang(tmp_path: Path, mocker: MockerFixture, interpreter: str) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    directory_id = mocker.patch.object(common, "_directory_id", autospec=True, return_value=(0, 0))
+    (venv_resource_path := tmp_path / "venv_bin").mkdir()
+    (local_resource_dir := tmp_path / "bin").mkdir()
+    (script := local_resource_dir / "tool").write_text(f"#!{interpreter}\nthis file is never run\n")
+
+    assert script not in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
+    assert all("attacker.example" not in str(call.args[0]) for call in directory_id.call_args_list)
+
+
 @pytest.mark.parametrize(
     ("shebang_dir_name", "owned"),
     [pytest.param("venv_bin", True, id="shebang-into-venv"), pytest.param("other", False, id="shebang-elsewhere")],

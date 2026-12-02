@@ -42,7 +42,7 @@ from contextlib import AbstractContextManager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from importlib.machinery import all_suffixes
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from shutil import which
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
@@ -706,8 +706,16 @@ def _launcher_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
         # quotes, and stat an embedded NUL; none makes the copy ours
         with suppress(OSError, ValueError):
             if interpreter := _shebang_interpreter(data[start:end].strip(), data[end + 1 : next_end]):
-                owner_ids.append(_directory_id(Path(interpreter).parent))
+                # stat() of a UNC path makes Windows connect to the named server, and the bytes naming it may come
+                # from any file in the bin directory, so a shebang pointing at a share is never ours to stat
+                if not _is_unc_path(interpreter):
+                    owner_ids.append(_directory_id(Path(interpreter).parent))
     return owner_ids
+
+
+def _is_unc_path(path: str) -> bool:
+    drive: Final[str] = PureWindowsPath(path).drive
+    return drive.startswith("\\\\") and (drive[2:3] != "?" or drive.lower().startswith("\\\\?\\unc\\"))
 
 
 def _shebang_interpreter(line: bytes, next_line: bytes) -> str:

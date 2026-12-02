@@ -1,0 +1,1 @@
+Stop stat()ing UNC paths named in shebang lines of exposed files, which made Windows connect to the named server.
