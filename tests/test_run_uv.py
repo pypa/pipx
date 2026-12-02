@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from functools import partial
 from itertools import chain
@@ -9,6 +10,8 @@ from typing import TYPE_CHECKING, Final, NoReturn
 import pytest
 
 from harness import run_pipx_cli
+from pipx.backends import UV
+from pipx.commands import run as run_command
 from pipx.commands.run_uv import run_script_via_uv_run, run_via_uv_tool_run, translate_pip_args_for_uv
 from pipx.constants import FetchPythonOptions
 from pipx.options import (
@@ -208,6 +211,43 @@ def test_run_script_via_uv_run_refreshes_cache(exec_mock: MockType, script_run: 
         script_run(replace(_RUN_OPTIONS, refresh=True))
 
     assert "--refresh" in exec_mock.call_args.args[0]
+
+
+# uv stacks --with packages over the script's own dependencies instead of constraining them, so a local script run
+# with --with resolves both lists together in a pipx-managed venv rather than through `uv run --script`.
+def test_run_script_with_dependencies_resolves_jointly_under_uv(tmp_path: Path, mocker: MockerFixture) -> None:
+    (script := tmp_path / "demo.py").write_text('# /// script\n# dependencies = ["helper"]\n# ///\nprint("hi")\n')
+    uv_run = mocker.patch.object(run_command, "run_script_via_uv_run", autospec=True)
+    mocker.patch.object(run_command, "_get_temporary_venv_path", autospec=True, return_value=tmp_path / "venv")
+    mocker.patch.object(run_command, "_locked_venv_cache", side_effect=lambda path: nullcontext())
+    mocker.patch.object(run_command, "_prepare_venv_cache", autospec=True)
+    installed: list[list[str]] = []
+
+    class FakeVenv:
+        def __init__(self, *args: object, **kwargs: object) -> None: ...
+
+        def check_upgrade_shared_libs(self, **kwargs: object) -> None: ...
+
+        def create_venv(self, *args: object) -> None: ...
+
+        def install_unmanaged_packages(
+            self, requirements: list[str], pip_args: list[str], *, cooldown_days: int | None = None
+        ) -> None:
+            installed.append(requirements)
+            raise RuntimeError("installed")
+
+    mocker.patch.object(run_command, "Venv", FakeVenv)
+
+    with pytest.raises(RuntimeError, match="installed"):
+        run_command._run_script(
+            script,
+            replace(_RUN_OPTIONS, dependencies=["helper==1.0"]),
+            resolved_backend=UV,
+            script_source=script,
+        )
+
+    uv_run.assert_not_called()
+    assert installed == [["helper", "helper==1.0"]]
 
 
 @pytest.mark.parametrize(

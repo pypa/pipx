@@ -240,7 +240,9 @@ def _run_script(
     cooldown_days: Final[int | None] = options.cooldown.days
 
     if resolved_backend == UV and requirements is not None and not options.interpreter.python_args:
-        if script_source is not None:
+        # uv stacks --with packages as a separate layer over the script's own dependencies, so a --with pin would
+        # not constrain the script's resolution; with --with given, resolve both lists together below instead
+        if script_source is not None and not options.dependencies:
             # uv keys its own script environment on the path alone and reuses it while it satisfies the script, so a
             # changed index or cooldown, or --refresh, would keep running what an earlier request installed
             script_venv_dir: Final[Path] = _get_temporary_venv_path(
@@ -260,17 +262,18 @@ def _run_script(
                     replace(options, interpreter=replace(options.interpreter, python=python)),
                 )
         # URL and named-pipe content has no path on disk to hand to ``uv run --script``
-        _LOGGER.warning(
-            pipx_wrap(
-                f"""
-                {HAZARD}  Script content is not a local file; building a
-                pipx-managed venv via the uv backend instead of `uv run
-                --script`. The uv cache and uv-managed Python features
-                will not apply to this run.
-                """,
-                subsequent_indent=" " * 4,
+        if script_source is None:
+            _LOGGER.warning(
+                pipx_wrap(
+                    f"""
+                    {HAZARD}  Script content is not a local file; building a
+                    pipx-managed venv via the uv backend instead of `uv run
+                    --script`. The uv cache and uv-managed Python features
+                    will not apply to this run.
+                    """,
+                    subsequent_indent=" " * 4,
+                )
             )
-        )
 
     if not requirements:
         _exec_script(Path(python), content, options.app_args, options.interpreter.python_args)
