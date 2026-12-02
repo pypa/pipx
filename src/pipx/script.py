@@ -182,9 +182,7 @@ def download_script(url: str) -> str:
     # urllib's HTTP handler keeps the userinfo in the host it connects to (python/cpython#78809), so credentials never
     # authenticate the download and a failed host:port split puts the password into the error message; its FTP handler
     # does log in with them
-    if (parts := urllib.parse.urlsplit(url)).scheme in {"http", "https"} and parts.username is not None:
-        msg = f"Script URL {redact_url_credentials(url)} must not contain credentials."
-        raise PipxError(msg)
+    _reject_http_credentials(url)
     try:
         with _open_url(url, timeout=30) as response:
             _reject_redirect_downgrade(url, response.url)
@@ -199,13 +197,19 @@ def download_script(url: str) -> str:
         raise PipxError(msg) from error
 
 
+def _reject_http_credentials(url: str) -> None:
+    if (parts := urllib.parse.urlsplit(url)).scheme in {"http", "https"} and parts.username is not None:
+        msg = f"Script URL {redact_url_credentials(url)} must not contain credentials."
+        raise PipxError(msg)
+
+
 def _open_url(url: str, *, timeout: int) -> HTTPResponse | addinfourl:
     from urllib.request import build_opener  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
 
-    return build_opener(_downgrade_guard(url)).open(url, timeout=timeout)
+    return build_opener(_script_redirect_handler()).open(url, timeout=timeout)
 
 
-def _downgrade_guard(url: str) -> type[HTTPRedirectHandler]:
+def _script_redirect_handler() -> type[HTTPRedirectHandler]:
     from urllib.request import HTTPRedirectHandler  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
 
     # urllib follows a redirect to any http, https or ftp target, so a host reached over TLS can hand the download to a
@@ -215,7 +219,8 @@ def _downgrade_guard(url: str) -> type[HTTPRedirectHandler]:
             self, req: Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
         ) -> Request | None:
             try:
-                _reject_redirect_downgrade(url, newurl)
+                _reject_redirect_downgrade(req.full_url, newurl)
+                _reject_http_credentials(newurl)
             except PipxError:
                 # urllib closes only a hop it follows, so the refused one would keep its socket until garbage collection
                 fp.close()

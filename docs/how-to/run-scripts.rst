@@ -74,8 +74,8 @@ Use ``--spec`` when the executable name differs from the package name or when in
 ***************
 
 pipx downloads a script with Python's ``urllib``, which cannot send credentials embedded in an HTTP URL. ``pipx run``
-and ``pipx install`` therefore refuse an ``http`` or ``https`` script URL with a ``user@`` or ``user:password@`` part.
-Otherwise you can run ``.py`` files hosted anywhere:
+and ``pipx install`` therefore refuse an ``http`` or ``https`` script URL with a ``user@`` or ``user:password@`` part,
+including redirect destinations. Once a script download reaches HTTPS, subsequent redirects must stay on HTTPS.
 
 .. code-block:: console
 

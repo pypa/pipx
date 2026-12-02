@@ -3,10 +3,8 @@ from __future__ import annotations
 import traceback
 from email.message import Message
 from http.client import HTTPMessage, HTTPResponse
-from io import BytesIO
 from typing import TYPE_CHECKING, Final
 from urllib.error import URLError
-from urllib.request import HTTPRedirectHandler, OpenerDirector, Request, build_opener
 from zipfile import ZipFile
 
 import pytest
@@ -15,8 +13,6 @@ from harness import SKIP_IF_WINDOWS, run_pipx_cli
 from pipx.redact import redact_url_credentials
 from pipx.script import (
     ScriptMetadata,
-    _downgrade_guard,  # ruff:ignore[import-private-name]  # the guard has no public surface
-    _open_url,  # ruff:ignore[import-private-name]  # the opener has no public surface
     download_script,
     installable_script,
     is_script_spec,
@@ -298,12 +294,12 @@ def test_download_script_bounds_the_wait(urlopen: MockType) -> None:
         pytest.param("ftp://example.invalid/tool.py", id="ftp"),
     ],
 )
-def test_download_script_rejects_https_redirect_downgrade(urlopen: MockType, target: str) -> None:
+def test_download_script_rejects_a_downgraded_response(urlopen: MockType, target: str) -> None:
     urlopen.return_value.configure_mock(
         length=None,
         **{
             "url": target,
-            "read.return_value": b"print('the attacker ran')\n",
+            "read.return_value": b"unused response",
             "headers.get_content_charset.return_value": "utf-8",
         },
     )
@@ -339,82 +335,70 @@ def test_download_script_allows_redirect_without_downgrade(urlopen: MockType, ur
     assert download_script(url) == "print('ok')\n"
 
 
-def test_download_script_builds_the_opener_with_the_downgrade_guard(mocker: MockerFixture) -> None:
-    opener: Final[MockType] = mocker.create_autospec(OpenerDirector, instance=True)
-    build_opener: Final[MockType] = mocker.patch("urllib.request.build_opener", autospec=True, return_value=opener)
-
-    _open_url("https://example.invalid/tool.py", timeout=30)
-
-    (handler,) = build_opener.call_args.args
-    assert issubclass(handler, HTTPRedirectHandler)
-    opener.open.assert_called_once_with("https://example.invalid/tool.py", timeout=30)
-
-
 @pytest.mark.parametrize(
-    "target",
+    ("location", "reason"),
     [
-        pytest.param("http://example.invalid/tool.py", id="http"),
-        pytest.param("ftp://example.invalid/tool.py", id="ftp"),
-        pytest.param("gopher://example.invalid/tool.py", id="gopher"),
-        pytest.param("file:///srv/tool.py", id="file"),
+        pytest.param("http://example.invalid/end.py", "over an insecure scheme", id="downgrade"),
+        pytest.param("ftp://example.invalid/end.py", "over an insecure scheme", id="ftp"),
+        pytest.param("https://placeholder@example.invalid/end.py", "must not contain credentials", id="userinfo"),
     ],
 )
-def test_downgrade_guard_rejects_a_redirect_to_another_scheme(target: str) -> None:
-    with pytest.raises(PipxError) as error:
-        _downgrade_guard("https://example.invalid/tool.py")().redirect_request(
-            Request("https://example.invalid/tool.py"), BytesIO(), 302, "Found", HTTPMessage(), target
-        )
+def test_download_script_checks_each_redirect_hop(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, location: str, reason: str
+) -> None:
+    monkeypatch.setenv("no_proxy", "*")
+    initial: Final[str] = "http://example.invalid/start.py"
+    secure: Final[str] = "https://example.invalid/next.py"
+    first: Final[MockType] = _http_reply(mocker, initial, location=secure)
+    second: Final[MockType] = _http_reply(mocker, secure, location=location)
+    open_http = mocker.patch("urllib.request.AbstractHTTPHandler.do_open", autospec=True, side_effect=[first, second])
+    mocker.patch("urllib.request.FTPHandler.ftp_open", autospec=True, side_effect=AssertionError("unexpected FTP open"))
 
-    assert error.value.raw_message == (
-        f"Script https://example.invalid/tool.py redirects to {target} over an insecure scheme;"
-        " refusing to download it."
+    with pytest.raises(PipxError, match=reason) as error:
+        download_script(initial)
+
+    assert ([call.args[2].full_url for call in open_http.call_args_list], second.close.call_count) == (
+        [initial, secure],
+        1,
     )
+    assert "placeholder" not in str(error.value)
 
 
-@pytest.mark.parametrize(
-    "target",
-    [
-        pytest.param("http://example.invalid/tool.py", id="http"),
-        pytest.param("ftp://example.invalid/tool.py", id="ftp"),
-    ],
-)
-def test_downgrade_guard_refuses_the_hop_before_connecting(mocker: MockerFixture, target: str) -> None:
-    connect: Final[MockType] = mocker.patch(
-        "socket.create_connection", autospec=True, side_effect=AssertionError("connected")
-    )
-    response: Final[BytesIO] = BytesIO()
+def _http_reply(mocker: MockerFixture, url: str, *, location: str | None) -> MockType:
     headers: Final[HTTPMessage] = HTTPMessage()
-    headers["location"] = target
-    opener: Final[OpenerDirector] = build_opener(_downgrade_guard("https://example.invalid/tool.py"))
+    if location is not None:
+        headers["location"] = location
+    response = mocker.create_autospec(
+        HTTPResponse,
+        instance=True,
+        url=url,
+        headers=headers,
+        code=200 if location is None else 302,
+        msg="OK" if location is None else "Found",
+        length=0,
+        **{"info.return_value": headers, "read.return_value": b"# example script\n"},
+    )
+    response.__enter__.return_value = response
+    return response
 
-    with pytest.raises(PipxError):
-        opener.error("http", Request("https://example.invalid/tool.py"), response, 302, "Found", headers)
 
-    assert connect.call_count == 0
-    assert response.closed
-
-
-@pytest.mark.parametrize(
-    ("url", "target"),
-    [
-        pytest.param("https://example.invalid/tool.py", "https://example.invalid/tool.py", id="direct-https"),
-        pytest.param("https://example.invalid/tool.py", "https://example.invalid/tool-v2.py", id="https-to-https"),
-        pytest.param("http://example.invalid/tool.py", "http://example.invalid/tool.py", id="direct-http"),
-        pytest.param("http://example.invalid/tool.py", "https://example.invalid/tool.py", id="http-to-https"),
-    ],
-)
-def test_downgrade_guard_allows_a_redirect_without_downgrade(url: str, target: str) -> None:
-    redirect: Final[Request | None] = _downgrade_guard(url)().redirect_request(
-        Request(url),  # ruff:ignore[suspicious-url-open-usage]  # the guard is called directly, no download happens
-        BytesIO(),
-        302,
-        "Found",
-        HTTPMessage(),
-        target,
+@pytest.mark.parametrize("scheme", [pytest.param("http", id="upgrade"), pytest.param("https", id="stay-secure")])
+def test_download_script_follows_redirects_to_https(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, scheme: str
+) -> None:
+    monkeypatch.setenv("no_proxy", "*")
+    initial: Final[str] = f"{scheme}://example.invalid/start.py"
+    target: Final[str] = "https://example.invalid/end.py"
+    opener = mocker.patch(
+        "urllib.request.AbstractHTTPHandler.do_open",
+        autospec=True,
+        side_effect=[_http_reply(mocker, initial, location=target), _http_reply(mocker, target, location=None)],
     )
 
-    assert redirect is not None
-    assert redirect.full_url == target
+    assert (download_script(initial), [call.args[2].full_url for call in opener.call_args_list]) == (
+        "# example script\n",
+        [initial, target],
+    )
 
 
 def test_read_script_metadata_invalid_requirement_hides_url_credentials() -> None:

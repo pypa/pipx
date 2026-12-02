@@ -1711,13 +1711,14 @@ def test_install_inline_script_app_override(inline_script: Path) -> None:
 def test_install_inline_script_url(inline_script: Path, mocker: MockerFixture) -> None:
     response: Final[MockType] = mocker.MagicMock(
         length=0,
+        url="https://example.invalid/hello.py",
         **{
             "read.return_value": inline_script.read_bytes(),
             "headers.get_content_charset.return_value": "utf-8",
         },
     )
     response.__enter__.return_value = response
-    mocker.patch("urllib.request.urlopen", autospec=True, return_value=response)
+    mocker.patch("pipx.script._open_url", autospec=True, return_value=response)
 
     assert not run_pipx_cli(["install", "https://example.invalid/hello.py"])
 
@@ -1726,7 +1727,7 @@ def test_install_inline_script_url(inline_script: Path, mocker: MockerFixture) -
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_inline_script_url_error(mocker: MockerFixture, capsys: pytest.CaptureFixture[str]) -> None:
-    mocker.patch("urllib.request.urlopen", autospec=True, side_effect=OSError("unavailable"))
+    mocker.patch("pipx.script._open_url", autospec=True, side_effect=OSError("unavailable"))
 
     assert run_pipx_cli(["install", "--output", "json", "https://example.invalid/hello.py"])
 
