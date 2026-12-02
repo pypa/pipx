@@ -2234,10 +2234,9 @@ def test_install_keyboard_interrupt_removes_environment(mocker: MockerFixture) -
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
 @pytest.mark.usefixtures("pipx_temp_env", "signal_handlers")
 def test_install_rolls_back_on_sigquit(dotted_app_wheel: Path, mocker: MockerFixture) -> None:
-    if shutil.which("uv") is None:
-        pytest.skip("needs the uv binary")
     # Keep the test runner alive if pipx does not install a handler for SIGQUIT.
     signal.signal(signal.SIGQUIT, signal.SIG_IGN)
     communicate = subprocess.Popen.communicate
@@ -2249,7 +2248,7 @@ def test_install_rolls_back_on_sigquit(dotted_app_wheel: Path, mocker: MockerFix
         input: str | None = None,  # ruff:ignore[builtin-argument-shadowing]  # match Popen.communicate
         timeout: float | None = None,
     ) -> tuple[str, str]:
-        if process.args[1:3] == ["pip", "install"]:
+        if isinstance(args := process.args, list) and args[1:3] == ["pip", "install"]:
             # Deliver the signal once pipx has registered the installer process.
             installers.append(process)
             signal.raise_signal(signal.SIGQUIT)

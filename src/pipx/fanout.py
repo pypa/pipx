@@ -43,16 +43,6 @@ _PENDING_INTERRUPTS: Final[list[int]] = []
 _INTERRUPT_DEFERRED: Final[list[bool]] = []
 
 
-def _interrupt_signals() -> set[signal.Signals]:
-    # Windows has neither SIGHUP nor SIGQUIT.
-    return {
-        signal.SIGINT,
-        signal.SIGTERM,
-        getattr(signal, "SIGHUP", signal.SIGTERM),
-        getattr(signal, "SIGQUIT", signal.SIGTERM),
-    }
-
-
 @contextmanager
 def stopping_children_on_signals() -> Generator[list[int], None, None]:
     """Stop the child processes and raise ``KeyboardInterrupt`` when an interrupt arrives during the enclosed block.
@@ -103,6 +93,16 @@ def stop_process_group(process: _Child) -> None:
     # ProcessLookupError, and macOS raises PermissionError for one holding only zombies
     with suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGTERM)
+
+
+def _interrupt_signals() -> set[signal.Signals]:
+    # Windows has neither SIGHUP nor SIGQUIT.
+    return {
+        signal.SIGINT,
+        signal.SIGTERM,
+        getattr(signal, "SIGHUP", signal.SIGTERM),
+        getattr(signal, "SIGQUIT", signal.SIGTERM),
+    }
 
 
 @contextmanager
