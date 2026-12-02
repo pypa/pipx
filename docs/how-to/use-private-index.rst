@@ -69,44 +69,41 @@ packages can place files in the venv root, so keep your settings in the user or 
  Authenticate with keyring
 ***************************
 
-With the pip backend, pipx runs pip with ``--no-input``. pip's ``auto`` keyring provider does not query keyring in this
-mode. pipx defaults ``PIP_KEYRING_PROVIDER`` to ``subprocess``, which calls a ``keyring`` executable on ``PATH`` instead
-of importing keyring from the application's isolated environment. An explicitly set ``PIP_KEYRING_PROVIDER`` takes
-precedence over this default.
+For installs with the pip backend, pipx passes ``--no-input``. This makes pip skip keyring when the provider is
+``auto``. pipx defaults ``PIP_KEYRING_PROVIDER`` to ``subprocess``, which runs the ``keyring`` executable on ``PATH``.
+You can override the default with ``PIP_KEYRING_PROVIDER`` or pass ``--keyring-provider`` through ``--pip-args``.
 
-To use this provider:
-
-#. Install the ``keyring`` CLI and the backend your index requires into the **same** environment, using your
-   organization's trusted bootstrap source. Complete any backend-specific login or credential setup first. See
+#. Install ``keyring`` and the backend your index requires in the same environment. Use a trusted source you can
+   access before configuring keyring. Complete any login or credential setup your backend requires. See
    `pip's keyring authentication guide <https://pip.pypa.io/en/stable/topics/authentication/#keyring-support>`_.
-#. Put that environment's ``bin`` directory (``Scripts`` on Windows) on ``PATH`` so pip can find ``keyring``. Installing
-   keyring only into the Python environment that launches pipx does not make its executable available on ``PATH``.
-#. Include the username required by your index in the index URL. pip's subprocess provider requires a username; it
-   cannot discover one from the keyring. Use your backend's documented username, which may be a fixed placeholder.
+#. Put that environment's ``bin`` directory (``Scripts`` on Windows) first on ``PATH``. With pip 26.2 or later, use
+   `keyring 25.2.1 or later <https://github.com/pypa/pip/blob/26.2.2/src/pip/_internal/network/auth.py#L118-L146>`__.
+#. Include your backend's documented username in the index URL if the backend requires one or you use pip older than
+   26.2. `pip 26.2 can look up the username through keyring <https://pip.pypa.io/en/stable/news/#v26-2>`__ if the backend
+   supplies it.
 
-For example, after configuring the CLI and backend, with ``my-user`` replaced by your index's username:
+After configuring keyring and its backend, replace ``my-user`` with your index's username.
 
 .. code-block:: console
 
     $ pipx install my-private-package --backend pip --index-url https://my-user@my-index.example.com/simple/
     $ pipx upgrade my-private-package
 
-The recorded index URL is reused for the upgrade, but the ``keyring`` executable and its credentials must still be
-available then. If a shell profile sets ``PIP_KEYRING_PROVIDER=auto`` or ``disabled``, change that setting to
-``subprocess`` or remove it to use pipx's default. Installing a backend with ``--preinstall`` alone does not configure
-the subprocess provider's external CLI.
+The upgrade reuses the recorded index URL. Keep the ``keyring`` executable on ``PATH`` and its credentials available.
+If your shell sets ``PIP_KEYRING_PROVIDER=auto`` or ``disabled``, set it to ``subprocess`` or unset it to use the default.
+
+If the private index does not carry pip itself, add ``--skip-maintenance`` to both commands. This keeps a fresh pipx
+store on the bundled pip and skips later shared pip upgrades from that index.
 
 .. note::
 
-    If you are rebuilding ``PIPX_HOME`` or replacing its Python interpreter, keep the authentication environment
-    outside ``PIPX_HOME`` and retain its base interpreter until the rebuild finishes. Otherwise, removing a
-    pipx-managed keyring environment can also remove the credentials helper needed to reinstall it. Bootstrap the
-    helper from an accessible trusted source before starting the rebuild; the private index cannot supply the helper
-    if authentication to that same index is already broken.
+    Before rebuilding ``PIPX_HOME``, set up keyring outside it. Use a Python interpreter that will remain available
+    after the rebuild. If you plan to remove the interpreter that runs keyring, recreate the keyring environment with
+    the replacement interpreter first. Keep its executable on ``PATH`` so pip can authenticate during the rebuild and
+    later upgrades.
 
-These instructions cover pip's subprocess provider. The uv backend ignores ``PIP_*`` variables; configure uv's own
-authentication settings or select ``--backend pip``. Certificate verification errors are a separate issue from
-keyring authentication; see :doc:`troubleshoot`.
+For uv, see its `keyring provider settings <https://docs.astral.sh/uv/concepts/authentication/http/#keyring-providers>`__.
+For certificate verification errors, see :doc:`troubleshoot`.
 
 ****************
  Install offline
