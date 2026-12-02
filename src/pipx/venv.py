@@ -650,22 +650,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         )
         if self.pipx_metadata.python_version is None:
             self.pipx_metadata.python_version = venv_package_metadata.python_version
-        previous_name: str = package_name
-        normalized_name: Final[str] = canonicalize_name(package_name)
-        if is_main_package:
-            main_package: Final[PackageInfo] = self.pipx_metadata.main_package
-            previous = (
-                main_package
-                if main_package.package and canonicalize_name(main_package.package) == normalized_name
-                else None
-            )
-        else:
-            injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages
-            if package_name not in injected:
-                previous_name = next(
-                    (name for name in injected if canonicalize_name(name) == normalized_name), package_name
-                )
-            previous = injected.get(previous_name)
+        previous_name, previous = self._previous_package(package_name, is_main_package=is_main_package)
         if previous is not None:
             expected_apps = previous.expected_apps if expected_apps is None else expected_apps
             lock_file = previous.lock_file if lock_file is None else lock_file
@@ -723,6 +708,25 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         )
         _LOGGER.info("get_venv_metadata_for_package: %.0fms", 1e3 * (time.time() - data_start))
         return venv_metadata
+
+    def _previous_package(self, package_name: str, *, is_main_package: bool) -> tuple[str, PackageInfo | None]:
+        previous_name: str = package_name
+        normalized_name: Final[str] = canonicalize_name(package_name)
+        if is_main_package:
+            main_package: Final[PackageInfo] = self.pipx_metadata.main_package
+            previous = (
+                main_package
+                if main_package.package and canonicalize_name(main_package.package) == normalized_name
+                else None
+            )
+        else:
+            injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages
+            if package_name not in injected:
+                previous_name = next(
+                    (name for name in injected if canonicalize_name(name) == normalized_name), package_name
+                )
+            previous = injected.get(previous_name)
+        return previous_name, previous
 
     @property
     def package_metadata(self) -> dict[str, PackageInfo]:
