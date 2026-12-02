@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -168,41 +169,42 @@ def test_uninstall_ignores_disappearing_resources(
     ) == (0, False, True)
 
 
-@SKIP_IF_WINDOWS
-def _make_file(path: Path) -> None:
-    path.write_text("", encoding="utf-8")
-
-
-def _make_unsearchable_dir(path: Path) -> None:
-    path.mkdir(mode=0o000)
-
-
 @pytest.fixture(
     params=[
-        pytest.param(_make_file, id="target-below-a-file"),
-        pytest.param(_make_unsearchable_dir, id="target-below-unsearchable-dir"),
+        pytest.param(False, id="target-below-a-file"),
+        pytest.param(True, id="target-below-unsearchable-dir"),
     ]
 )
 def unreachable_parent(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Path]:
     parent: Final[Path] = tmp_path / "parent"
-    request.param(parent)
-    yield parent
-    parent.chmod(0o755)  # lets tmp_path cleanup remove an unsearchable directory
+    if request.param:
+        parent.mkdir(mode=0o000)
+    else:
+        parent.touch()
+    try:
+        if request.param and os.access(parent, os.X_OK):
+            pytest.skip("the test user can search the directory despite its mode")
+        yield parent
+    finally:
+        if request.param:
+            parent.chmod(0o700)
 
 
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_skips_a_link_it_cannot_resolve(unreachable_parent: Path) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
+    app: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    assert app.is_symlink()
     foreign_link: Final[Path] = CTX.bin_dir / "foreign-helper"
-    # resolving the link stats the directory holding its target, which lies below the unreachable parent
     foreign_link.symlink_to(unreachable_parent / "sub" / "helper")
 
     assert (
         run_pipx_cli(["uninstall", "pycowsay"]),
         (CTX.venvs / "pycowsay").exists(),
+        file_or_symlink(app),
         foreign_link.is_symlink(),
-    ) == (0, False, True)
+    ) == (0, False, False, True)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

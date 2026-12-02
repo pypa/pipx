@@ -17,6 +17,7 @@ Use ``unexpose`` when another command with the same name should win, but you wan
 
 pipx removes the apps, manual pages, and shell completions recorded for that environment from its global directories.
 Upgrade and reinstall keep it hidden, and injected apps stay hidden too.
+When scanning those directories, pipx leaves symlinks it cannot resolve in place.
 
 ***************
  Restore an app
