@@ -3,13 +3,12 @@ from __future__ import annotations
 import json
 import signal
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
 import pytest
 
-from harness import app_name, current_log_file, run_pipx_cli
+from harness import app_name, current_log_file, run_pipx_cli, write_wheel
 from pipx.commands import manifest as manifest_module
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
@@ -102,54 +101,41 @@ def test_sync_manifest_again_keeps_a_file_it_did_not_expose(write_manifest: Call
     assert (user_file.is_symlink(), user_file.read_text(encoding="utf-8")) == (False, "mine")
 
 
-@pytest.fixture
-def pinned_metadata_file() -> Path:
-    (venv_dir := CTX.venvs / "pinned").mkdir(parents=True)
-    metadata = PipxMetadata(venv_dir)
-    metadata.main_package = replace(
-        metadata.main_package, package="pinned", package_or_url="pinned", package_version="1.0", pinned=True
-    )
-    metadata.write()
-    return venv_dir / PIPX_INFO_FILENAME
-
-
-def test_sync_manifest_skips_pinned_tool_json(
+@pytest.mark.parametrize(
+    ("extra_group", "synced"),
+    [pytest.param("", [], id="pinned-only"), pytest.param('isort = ["isort"]\n', ["isort"], id="unpinned-tool")],
+)
+def test_sync_manifest_skips_pinned_tool(
     write_manifest: Callable[[str], Path],
-    pinned_metadata_file: Path,
-    mocker: MockerFixture,
+    installed_pycowsay: Path,
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    *,
+    extra_group: str,
+    synced: list[str],
 ) -> None:
-    original = pinned_metadata_file.read_bytes()
-    manifest = write_manifest(_manifest("pinned", "pinned", "expose = false\n"))
-    install = mocker.patch.object(manifest_module, "_install_tool", autospec=True, return_value=None)
+    assert not run_pipx_cli(["pin", "pycowsay"])
+    metadata_file: Final[Path] = installed_pycowsay / PIPX_INFO_FILENAME
+    before: Final[bytes] = metadata_file.read_bytes()
+    package: Final[str] = f"pycowsay @ {write_wheel(tmp_path, 'pycowsay', '9.0').as_uri()}"
+    manifest: Final[Path] = write_manifest(
+        _manifest(package, "pycowsay", "expose = false\n").replace("[tool.pipx]", f"{extra_group}\n[tool.pipx]")
+    )
+    capsys.readouterr()
 
     assert not run_pipx_cli(["manifest", "sync", str(manifest), "--output", "json"])
 
-    install.assert_not_called()
-    assert pinned_metadata_file.read_bytes() == original
+    assert (metadata_file.read_bytes(), (CTX.bin_dir / app_name("pycowsay")).is_file()) == (before, True)
     captured = capsys.readouterr()
-    assert "pipx unpin pinned" in captured.err
-    result = json.loads(captured.out)
-    assert (result["status"], result["data"]["environments"], result["errors"]) == ("success", [], [])
-
-
-def test_sync_manifest_skips_pinned_tool_and_continues(
-    write_manifest: Callable[[str], Path],
-    pinned_metadata_file: Path,
-    mocker: MockerFixture,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    original = pinned_metadata_file.read_bytes()
-    content = _manifest("pinned", "pinned", "expose = false\n")
-    manifest = write_manifest(content.replace("[tool.pipx]", 'other = ["other"]\n\n[tool.pipx]'))
-    install = mocker.patch.object(manifest_module, "_install_tool", autospec=True, return_value=None)
-
-    assert not run_pipx_cli(["manifest", "sync", str(manifest)])
-
-    install.assert_called_once()
-    assert install.call_args.args[0].environment == "other"
-    assert pinned_metadata_file.read_bytes() == original
-    assert "pipx unpin pinned" in capsys.readouterr().err
+    assert "Skipping pinned environment pycowsay. Unpin it in this store to sync it." in captured.err
+    assert json.loads(captured.out) == {
+        "pipx_result_version": "1",
+        "command": ["manifest", "sync"],
+        "status": "success",
+        "exit_code": 0,
+        "data": {"environments": synced, "locks": []},
+        "errors": [],
+    }
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

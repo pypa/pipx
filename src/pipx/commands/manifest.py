@@ -88,7 +88,7 @@ def sync_manifest(
             if state.existed and state.recorded.main_package.pinned:
                 messages.append(
                     OutputMessage(
-                        text=f"Skipping pinned environment {tool.environment}; run `pipx unpin {tool.environment}`.",
+                        text=f"Skipping pinned environment {tool.environment}. Unpin it in this store to sync it.",
                         stream=OutputStream.STDERR,
                         notice=True,
                     )

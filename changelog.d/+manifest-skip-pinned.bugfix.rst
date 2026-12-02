@@ -1,1 +1,1 @@
-``pipx manifest sync`` now reports and skips pinned environments instead of reinstalling them.
+``pipx manifest sync`` reports and skips environments whose main package is pinned.
