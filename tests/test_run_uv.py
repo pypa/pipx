@@ -359,7 +359,7 @@ def test_run_cli_format_control_reset(exec_mock: MockType, tmp_path: Path, route
 def test_run_cli_preserves_valid_with_arguments(exec_mock: MockType, tmp_path: Path, route: str) -> None:
     script = tmp_path / "demo.py"
     script.write_text("# /// script\n# dependencies = []\n# ///\nprint('hi')\n", encoding="utf-8")
-    app = str(script) if route == "script" else "demo"
+    app = {"script": str(script), "tool": "demo"}[route]
     with_args = ["--with", "plugin[one,two]>=1, <2", "--with", "other"]
 
     with pytest.raises(RuntimeError, match="exec"):
@@ -377,7 +377,7 @@ def test_run_cli_rejects_multiple_packages_in_one_with(
 ) -> None:
     script = tmp_path / "demo.py"
     script.write_text("# /// script\n# dependencies = []\n# ///\nprint('hi')\n", encoding="utf-8")
-    app = str(script) if route == "script" else "demo"
+    app = {"script": str(script), "tool": "demo"}[route]
     dependency = "plugin==1.0,other"
 
     def unexpected_exec(command: list[str], **_kwargs: object) -> NoReturn:

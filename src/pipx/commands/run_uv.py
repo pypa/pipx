@@ -38,7 +38,16 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 # uv splits commas outside brackets unless the next non-whitespace character starts a version constraint.
-_UV_WITH_COMMA: Final[re.Pattern[str]] = re.compile(r"\[[^][]*\]|(,(?![ \t\n\r\f\v]*[!=<>~]))")
+_UV_WITH_COMMA: Final[re.Pattern[str]] = re.compile(
+    r"""
+    \[ [^][]* \]                   # an extras list stays intact
+    |                             # otherwise, detect a separator
+    ( ,                           # capture a comma outside brackets
+      (?! [ \t\n\r\f\v]* [!=<>~] )  # unless it starts another version constraint
+    )
+    """,
+    re.VERBOSE,
+)
 
 _UV_FORMAT_CONTROL_FLAG_MAP: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     "--no-binary": ("--no-binary", "--no-binary-package"),
@@ -61,7 +70,11 @@ _UV_VALUE_FLAG_MAP: Final[MappingProxyType[str, str]] = MappingProxyType({
 
 
 def uv_with_preserves_requirements(dependencies: list[str]) -> bool:
-    """Return whether uv's list parser can take each dependency as one requirement."""
+    """Check if every dependency can be passed through uv's list parser.
+
+    :param dependencies: the original requirement strings.
+    :returns: whether uv will keep each requirement intact.
+    """
     return not any(match[1] for dependency in dependencies for match in _UV_WITH_COMMA.finditer(dependency))
 
 

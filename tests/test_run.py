@@ -1536,7 +1536,7 @@ def test_run_uv_with_comma_in_direct_reference(empty_project_wheel: Path, tmp_pa
     wheel_url = wheel.as_uri().replace("%2C", ",")
     script = tmp_path / "demo.py"
     script.write_text("# /// script\n# dependencies = []\n# ///\nprint('hi')\n", encoding="utf-8")
-    app = [str(script)] if route == "script" else ["pycowsay", "hello"]
+    app = {"script": [str(script)], "tool": ["pycowsay", "hello"]}[route]
 
     run_pipx_cli_exit(
         [
