@@ -4,6 +4,7 @@ from pipx.constants import ExitCode
 
 __lazy_modules__ = [
     "concurrent.futures",
+    "contextvars",
     "functools",
     "packaging.utils",
     "pipx.options",
