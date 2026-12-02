@@ -41,7 +41,7 @@ from pipx.commands.common import (
 )
 from pipx.commands.transaction import marked_unfinished, preserve_venv, runs_from_venv
 from pipx.options import ExposureOptions
-from pipx.package_specifier import add_extras, get_extras, source_without_extras, trusted_recorded_pip_args
+from pipx.package_specifier import add_extras, get_extras, source_without_extras, with_recorded_index
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.result import (
@@ -196,7 +196,7 @@ def inject_dep(
     _LOGGER.debug("Injecting package %s", redact_url_credentials(package_spec))
 
     venv: Final[Venv] = _open_injection_target(venv_dir, package_spec, options)
-    cooldown_days: Final[int | None] = (
+    cooldown_days: int | None = (
         venv.pipx_metadata.main_package.cooldown_days if options.cooldown_days is None else options.cooldown_days
     )
     venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
@@ -211,6 +211,9 @@ def inject_dep(
             backend=replace(options.backend, cli=venv.backend_name),
             cooldown_days=cooldown_days,
         )
+
+    if options.cooldown_days is None and (recorded_package := venv.package_metadata.get(package_name)) is not None:
+        cooldown_days = recorded_package.cooldown_days
 
     # as at install: pip in a uv venv works for `pipx run` but breaks anyone reaching for the venv's missing pip
     assert_not_pip_under_uv(canonicalize_name(package_name), venv.backend_name)
@@ -311,7 +314,7 @@ def _install_into(
     is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     pip_args: Final[list[str]] = (
-        options.pip_args or trusted_recorded_pip_args(main_package.pip_args, venv_dir)
+        with_recorded_index(options.pip_args, main_package.pip_args, venv_dir, venv.backend_name)
         if is_main_package
         else options.pip_args
     )
