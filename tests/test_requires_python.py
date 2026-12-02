@@ -329,13 +329,6 @@ def test_install_refuses_a_named_python_the_package_rules_out(
     assert "The Python you named does not satisfy" in capsys.readouterr().err
 
 
-class _InstalledWheel(NamedTuple):
-    wheel: Path
-    project: Path
-    python: Path
-    venv: Path
-
-
 @pytest.fixture(params=[pytest.param("pip", id="pip"), pytest.param("uv", id="uv", marks=_REQUIRES_UV)])
 def installed_wheel(
     request: pytest.FixtureRequest,
@@ -346,19 +339,18 @@ def installed_wheel(
     del older_python  # the fallback must be available on PATH for the regression
     project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
     wheel: Final[Path] = make_wheel_in(project / "pyproject.toml", tmp_path).file
-    python: Final[Path] = Path(sys._base_executable).resolve()  # ruff:ignore[private-member-access]  # bypass the test venv
+    python: Final[Path] = Path(getattr(sys, "_base_executable", sys.executable)).resolve()  # bypass the test venv
     assert not run_pipx_cli(["install", "--backend", request.param, "--python", str(python), str(wheel)])
     venv: Final[Path] = CTX.venvs / "needs-older"
     assert PipxMetadata(venv).source_interpreter == python
     return _InstalledWheel(wheel, project, python, venv)
 
 
-def _exclude_installed_python(installed: _InstalledWheel) -> None:
-    pyproject: Final[Path] = installed.project / "pyproject.toml"
-    lower_bound: Final[str] = f">={MINIMUM_PYTHON_VERSION}"
-    constraint: Final[str] = f"{lower_bound},<{sys.version_info.major}.{sys.version_info.minor}"
-    pyproject.write_text(pyproject.read_text().replace(lower_bound, constraint))
-    assert make_wheel_in(pyproject, installed.wheel.parent).file == installed.wheel
+class _InstalledWheel(NamedTuple):
+    wheel: Path
+    project: Path
+    python: Path
+    venv: Path
 
 
 def test_install_all_refuses_incompatible_snapshot_python(
@@ -383,6 +375,14 @@ def test_install_all_refuses_incompatible_snapshot_python(
     assert (exit_code, PipxMetadata(installed_wheel.venv).source_interpreter) == (1, None)
     assert "The selected Python does not satisfy" in capsys.readouterr().err
     assert not installed_wheel.venv.exists()
+
+
+def _exclude_installed_python(installed: _InstalledWheel) -> None:
+    pyproject: Final[Path] = installed.project / "pyproject.toml"
+    lower_bound: Final[str] = f">={MINIMUM_PYTHON_VERSION}"
+    constraint: Final[str] = f"{lower_bound},<{sys.version_info.major}.{sys.version_info.minor}"
+    pyproject.write_text(pyproject.read_text().replace(lower_bound, constraint))
+    assert make_wheel_in(pyproject, installed.wheel.parent).file == installed.wheel
 
 
 @pytest.mark.parametrize(
