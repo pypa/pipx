@@ -7,6 +7,9 @@ package, caches the environment, and runs the app. Under the `uv <https://github
 hands packages to ``uv tool run`` and local scripts with inline metadata to ``uv run --script``. uv's cache applies to
 packages, while a script's environment stays in pipx's cache.
 
+Save local scripts as UTF-8. pipx accepts a leading UTF-8 byte order mark. If opening or decoding a script file or
+named pipe fails, pipx reports its path.
+
 ***********************
  Run a specific version
 ***********************

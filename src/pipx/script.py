@@ -138,10 +138,25 @@ def local_script(package_spec: str) -> Path | None:
 
 def _has_inline_script_metadata(path: Path) -> bool:
     try:
-        content: Final[str] = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
+        content: Final[str] = read_script_file(path)
+    except PipxError:
         return False
     return any(match.group("type") == "script" for match in _INLINE_METADATA.finditer(content))
+
+
+def read_script_file(path: Path) -> str:
+    """Read a local script or named pipe as UTF-8.
+
+    :param path: the script path.
+    :returns: the content with any leading byte order mark removed.
+    :raises PipxError: when the script cannot be read or decoded as UTF-8.
+    """
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as error:
+        msg = f"Unable to read script {path}: {error}"
+        # Wrapping would split a long path.
+        raise PipxError(msg, wrap_message=False) from error
 
 
 def _script_app(package_spec: str, expected_apps: tuple[str, ...]) -> str:
@@ -166,21 +181,6 @@ def _read_script(package_or_url: str, expected_apps: tuple[str, ...]) -> _Script
         msg = f"Script {redact_url_credentials(package_or_url)} has no PEP 723 inline metadata block."
         raise PipxError(msg)
     return _Script(app=_script_app(package_or_url, expected_apps), content=content, metadata=metadata)
-
-
-def read_script_file(path: Path) -> str:
-    """Read a script from a local file or named pipe as UTF-8, dropping any leading byte order mark.
-
-    :param path: the path of the script.
-    :returns: the content of the script.
-    :raises PipxError: when the script cannot be read or decoded as UTF-8.
-    """
-    try:
-        return path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError) as error:
-        msg = f"Unable to read script {path}: {error}"
-        # a wrapped line would split a long path
-        raise PipxError(msg, wrap_message=False) from error
 
 
 def download_script(url: str) -> str:

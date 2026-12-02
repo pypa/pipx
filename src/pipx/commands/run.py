@@ -146,7 +146,7 @@ def maybe_script_content(app: str, *, is_path: bool) -> str | Path | None:
     :param app: the app name, a path or a URL.
     :param is_path: whether the app was given as a path.
     :returns: the script path, the script content for a named pipe, or None.
-    :raises PipxError: when a path does not exist, or a URL does not end with ``.py``.
+    :raises PipxError: when a path is missing, a pipe cannot be read, or a URL does not end with ``.py``.
     """
     app_path: Final[Path] = Path(app)
     if not is_path:
