@@ -269,11 +269,7 @@ def test_sync_manifest_preserves_cooldown_across_lock(
     assert ("--uploaded-prior-to P7D" in caplog.text) == bool(cooldown_days)
 
     caplog.clear()
-    if lock_with_manifest:
-        write_manifest(_manifest("pycowsay", "pycowsay", f'lock = "{lock_file.name}"'))
-        assert not run_pipx_cli(sync)
-    else:
-        assert not run_pipx_cli(["install", "--force", "--lock", str(lock_file), pip_args, "pycowsay"])
+    _lock_cooldown_manifest(write_manifest, lock_file, sync, pip_args, lock_with_manifest=lock_with_manifest)
     locked: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
     assert (locked.lock_file, locked.package_version, "--uploaded-prior-to" in caplog.text) == (
         lock_file.resolve(),
@@ -291,6 +287,16 @@ def test_sync_manifest_preserves_cooldown_across_lock(
         restored.cooldown_days,
         "--uploaded-prior-to P7D" in caplog.text,
     ) == (cooldown_days, None, cooldown_days, bool(cooldown_days))
+
+
+def _lock_cooldown_manifest(
+    write_manifest: Callable[[str], Path], lock_file: Path, sync: list[str], pip_args: str, *, lock_with_manifest: bool
+) -> None:
+    if lock_with_manifest:
+        write_manifest(_manifest("pycowsay", "pycowsay", f'lock = "{lock_file.name}"'))
+        assert not run_pipx_cli(sync)
+    else:
+        assert not run_pipx_cli(["install", "--force", "--lock", str(lock_file), pip_args, "pycowsay"])
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

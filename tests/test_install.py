@@ -605,20 +605,21 @@ def test_install_rejects_invalid_pylock(tmp_path: Path, capsys: pytest.CaptureFi
         pytest.param(["reinstall", "pycowsay"], id="reinstall"),
     ],
 )
-@pytest.mark.parametrize("cooldown_days", [None, 7])
+@pytest.mark.parametrize(
+    ("initial_args", "cooldown_days"),
+    [pytest.param([], None, id="unspecified"), pytest.param(["--cooldown", "7"], 7, id="recorded")],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_reapplies_recorded_pylock(
     make_pylock: Callable[[str, str], Path],
     package_cache_dir: Path,
     command: list[str],
+    initial_args: list[str],
     cooldown_days: int | None,
 ) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
     pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
-    force: Final[list[str]] = ["--force"] if cooldown_days is not None else []
-    if cooldown_days is not None:
-        assert not run_pipx_cli(["install", "--cooldown", str(cooldown_days), pip_args, "pycowsay"])
-    assert not run_pipx_cli(["install", *force, "--lock", str(lock_file), "pycowsay"])
+    _install_with_optional_cooldown(lock_file, pip_args, initial_args)
     (marker := CTX.venvs / "pycowsay" / "marker").touch()
 
     assert not run_pipx_cli(command)
@@ -630,6 +631,12 @@ def test_install_reapplies_recorded_pylock(
         lock_file.resolve(),
         cooldown_days,
     )
+
+
+def _install_with_optional_cooldown(lock_file: Path, pip_args: str, initial_args: list[str]) -> None:
+    if initial_args:
+        assert not run_pipx_cli(["install", *initial_args, pip_args, "pycowsay"])
+    assert not run_pipx_cli(["install", *(["--force"] if initial_args else []), "--lock", str(lock_file), "pycowsay"])
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

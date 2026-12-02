@@ -308,22 +308,6 @@ def _translate_recorded_pip_args(
     return [translated for translated, _ in translations]
 
 
-def _resolve_cooldown(
-    lock_file: Path | None,
-    requested: CooldownOptions,
-    stored: int | None,
-    *,
-    modifies_existing: bool,
-) -> int | None:
-    if modifies_existing and lock_file is not None and requested.cli_days is not None:
-        msg = "--cooldown cannot modify a locked environment"
-        raise PipxError(msg)
-    if lock_file is not None:
-        return _first_cooldown(requested.recorded_days, stored)
-    # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
-    return _first_cooldown(requested.days, stored)
-
-
 def install(
     venv_dir: Path | None,
     package_names: list[str] | None,
@@ -714,6 +698,22 @@ class _VenvCreation:
     override_shared: bool
     exposure_enabled: bool
     preinstall_packages: list[str] | None
+
+
+def _resolve_cooldown(
+    lock_file: Path | None,
+    requested: CooldownOptions,
+    stored: int | None,
+    *,
+    modifies_existing: bool,
+) -> int | None:
+    if modifies_existing and lock_file is not None and requested.cli_days is not None:
+        msg = "--cooldown cannot modify a locked environment"
+        raise PipxError(msg)
+    if lock_file is not None:
+        return _first_cooldown(requested.recorded_days, stored)
+    # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
+    return _first_cooldown(requested.days, stored)
 
 
 def _handle_existing_install(
