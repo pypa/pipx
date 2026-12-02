@@ -234,7 +234,8 @@ def test_run_script_with_dependencies_resolves_jointly_under_uv(tmp_path: Path, 
             self, requirements: list[str], pip_args: list[str], *, cooldown_days: int | None = None
         ) -> None:
             installed.append(requirements)
-            raise RuntimeError("installed")
+            msg = "installed"
+            raise RuntimeError(msg)
 
     mocker.patch.object(run_command, "Venv", FakeVenv)
 
