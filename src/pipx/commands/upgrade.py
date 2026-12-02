@@ -79,7 +79,7 @@ if TYPE_CHECKING:
 
     from pipx.commands.install import InstallData
     from pipx.commands.outdated import OutdatedData
-    from pipx.options import BackendOptions, UpgradeOptions
+    from pipx.options import UpgradeOptions
     from pipx.pipx_metadata_file import PackageInfo
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
@@ -166,8 +166,7 @@ def _upgrade_venv(
 
     venv: Final[Venv] = _repaired_venv(
         venv_dir,
-        verbose=options.verbose,
-        backend=options.backend,
+        options,
         venv_lock=venv_lock,
         messages=messages,
     )
@@ -177,9 +176,8 @@ def _upgrade_venv(
 
 def _repaired_venv(
     venv_dir: Path,
+    options: UpgradeOptions,
     *,
-    verbose: bool,
-    backend: BackendOptions,
     venv_lock: BaseFileLock | None,
     messages: list[OutputMessage],
 ) -> Venv:
@@ -202,13 +200,17 @@ def _repaired_venv(
                     local_bin_dir=CTX.bin_dir,
                     local_man_dir=CTX.man_dir,
                     python=base_python,
-                    verbose=verbose,
-                    backend=backend,
+                    verbose=options.verbose,
+                    backend=options.backend,
+                    # the rebuild installs what the upgrade then keeps, so it obeys the upgrade's index and cooldown
+                    pip_args=options.pip_args,
+                    cooldown=options.cooldown,
+                    include_injected=options.include_injected,
                 ),
                 venv_lock=venv_lock,
             ).messages
         )
-    return Venv(venv_dir, verbose=verbose, backend=backend)
+    return Venv(venv_dir, verbose=options.verbose, backend=options.backend)
 
 
 def _validate_venv_for_upgrade(venv_dir: Path, venv: Venv) -> None:
@@ -603,8 +605,7 @@ def _upgrade_listed_venv(
         try:
             venv: Final[Venv] = _repaired_venv(
                 venv_dir,
-                verbose=options.verbose,
-                backend=options.backend,
+                options,
                 venv_lock=venv_lock,
                 messages=messages,
             )

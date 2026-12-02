@@ -249,6 +249,9 @@ class ReinstallOptions:
     :param python_flag_passed: whether ``--python`` was given on the command line.
     :param backend: the backend that installs the package.
     :param skip: the packages to leave out of the reinstall.
+    :param pip_args: extra arguments passed to pip in place of the recorded ones, or empty to keep the recorded ones.
+    :param cooldown: the cooldown applied in place of the recorded one, when set.
+    :param include_injected: whether ``pip_args`` and ``cooldown`` apply to the injected packages too.
     """
 
     local_bin_dir: Path
@@ -258,6 +261,9 @@ class ReinstallOptions:
     python_flag_passed: bool = False
     backend: BackendOptions = DEFAULT_BACKEND_OPTIONS
     skip: Sequence[str] = ()
+    pip_args: Sequence[str] = ()
+    cooldown: CooldownOptions = DEFAULT_COOLDOWN_OPTIONS
+    include_injected: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

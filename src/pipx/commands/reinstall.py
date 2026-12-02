@@ -185,9 +185,16 @@ def reinstall(
 
     venv: Final[Venv] = Venv(venv_dir, verbose=options.verbose, backend=options.backend)
     # checked before the backup, so a refused source leaves the environment as it was
-    main_pip_args: Final[list[str]] = trusted_recorded_pip_args(venv.pipx_metadata.main_package.pip_args, venv_dir)
+    # pip args given by the caller replace the recorded ones, as an upgrade's do
+    main_pip_args: Final[list[str]] = (
+        list(options.pip_args)
+        if options.pip_args
+        else trusted_recorded_pip_args(venv.pipx_metadata.main_package.pip_args, venv_dir)
+    )
     injected_pip_args: Final[dict[str, list[str]]] = {
-        name: trusted_recorded_pip_args(package.pip_args, venv_dir)
+        name: list(options.pip_args)
+        if options.pip_args and options.include_injected
+        else trusted_recorded_pip_args(package.pip_args, venv_dir)
         for name, package in venv.pipx_metadata.injected_packages.items()
     }
     venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
@@ -244,7 +251,11 @@ def reinstall(
                         lock_file=venv.pipx_metadata.main_package.lock_file,
                         exposure_enabled=venv.pipx_metadata.exposure_enabled,
                     ),
-                    cooldown=CooldownOptions(cli_days=venv.pipx_metadata.main_package.cooldown_days),
+                    cooldown=CooldownOptions(
+                        cli_days=options.cooldown.days
+                        if options.cooldown.days is not None
+                        else venv.pipx_metadata.main_package.cooldown_days
+                    ),
                     backend=(
                         recorded_backend := replace(
                             options.backend, cli=options.backend.cli or venv.pipx_metadata.backend
@@ -390,7 +401,9 @@ def _reinject_packages(
                 force_reinstall=False,
                 with_suffix=injected_package.exposure.suffix == venv.pipx_metadata.main_package.exposure.suffix,
                 backend=backend,
-                cooldown_days=injected_package.cooldown_days,
+                cooldown_days=options.cooldown.days
+                if options.include_injected and options.cooldown.days is not None
+                else injected_package.cooldown_days,
                 pinned=injected_package.pinned,
                 emit_output=False,
             ),
