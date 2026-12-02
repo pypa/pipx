@@ -373,6 +373,7 @@ def test_local_script_ignores_unreadable_file_without_suffix(tmp_path: Path) -> 
         # opening a directory raises IsADirectoryError on POSIX and PermissionError on Windows
         pytest.param(Path.mkdir, OSError, id="directory"),
         pytest.param(lambda path: path.write_bytes(b"print('caf\xe9')\n"), UnicodeDecodeError, id="not-utf-8"),
+        pytest.param(lambda path: path.write_bytes(b"\xef\xbb"), UnicodeDecodeError, id="truncated-byte-order-mark"),
     ],
 )
 def test_read_script_metadata_reports_unreadable_path(

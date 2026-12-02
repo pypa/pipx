@@ -152,7 +152,8 @@ def read_script_file(path: Path) -> str:
     :raises PipxError: when the script cannot be read or decoded as UTF-8.
     """
     try:
-        return path.read_text(encoding="utf-8-sig")
+        # The utf-8-sig decoder can discard a truncated byte order mark without reporting invalid UTF-8.
+        return path.read_text(encoding="utf-8").removeprefix("\ufeff")
     except (OSError, UnicodeDecodeError) as error:
         msg = f"Unable to read script {path}: {error}"
         # Wrapping would split a long path.

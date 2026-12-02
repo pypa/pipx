@@ -523,7 +523,7 @@ def test_run_script_reports_an_unreadable_named_pipe(tmp_path: Path, mocker: Moc
         maybe_script_content(str(pipe), is_path=True)
 
     assert raised.value.__cause__ is read_error
-    reader.assert_called_once_with(pipe, encoding="utf-8-sig")
+    reader.assert_called_once_with(pipe, encoding="utf-8")
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "planted_json_cwd", "exec_via_subprocess")
