@@ -505,23 +505,26 @@ def test_add_suffix(mocker: MockerFixture, name: str, windows: bool, expected: s
     mocker.patch.object(common, "WINDOWS", windows)
     assert add_suffix(name, "@1") == expected
 
-
 @pytest.mark.parametrize(
-    ("name", "windows", "expected"),
+    ("name", "windows", "exposed"),
     [
-        pytest.param("json.py", True, "json", id="windows-plain"),
-        pytest.param("json.py.", True, "json", id="windows-trailing-dot"),
-        pytest.param("json.py ", True, "json", id="windows-trailing-space"),
-        pytest.param("json.py.", False, None, id="posix-trailing-dot-is-a-distinct-name"),
-        pytest.param("demo.py.", True, None, id="windows-non-stdlib"),
+        pytest.param("json.py", True, False, id="windows-plain"),
+        pytest.param("json.py.", True, False, id="windows-trailing-dot"),
+        pytest.param("json.py ", True, False, id="windows-trailing-space"),
+        pytest.param("json.py.", False, True, id="posix-trailing-dot-is-a-distinct-name"),
+        pytest.param("demo.py.", True, True, id="windows-non-stdlib"),
     ],
 )
-def test_shadowed_module_ignores_win32_trailing_dots_and_spaces(
-    mocker: MockerFixture, tmp_path: Path, name: str, windows: bool, expected: str | None
+def test_expose_app_refuses_win32_trailing_dot_shadow(
+    mocker: MockerFixture, tmp_path: Path, name: str, windows: bool, exposed: bool
 ) -> None:
     mocker.patch.object(common, "WINDOWS", windows)
-    (script := tmp_path / "script").write_text("", encoding="utf-8")
-    assert common._shadowed_module(name, script) == expected
+    (app_path := tmp_path / "venv_bin" / name).parent.mkdir()
+    app_path.write_text("", encoding="utf-8")
+
+    expose_resources_globally("app", tmp_path / "bin", [app_path], force=False)
+
+    assert (tmp_path / "bin" / name).exists() is exposed
 
 
 _NAME_BY_BACKEND: Final[list[pytest.ParameterSet]] = [
