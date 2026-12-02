@@ -656,6 +656,25 @@ def test_inject_inherits_cooldown(
     ) == (True, 7)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_reuses_injected_package_cooldown(
+    package_cache_dir: Path,
+    empty_project_wheel: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
+    assert not run_pipx_cli(["install", pip_args, PKG["pycowsay"]["spec"]])
+    assert not run_pipx_cli(["inject", "--cooldown", "7", "pycowsay", pip_args, str(empty_project_wheel)])
+    caplog.clear()
+
+    assert not run_pipx_cli(["inject", "--force", "pycowsay", pip_args, str(empty_project_wheel)])
+
+    assert (
+        "--uploaded-prior-to P7D" in caplog.text,
+        PipxMetadata(CTX.venvs / "pycowsay").injected_packages["empty-project"].cooldown_days,
+    ) == (True, 7)
+
+
 _CREDENTIALED_SPEC: Final[str] = "plugin @ http://u:s3cr3ttok@127.0.0.1:9/plugin-1.0-py3-none-any.whl"
 
 
