@@ -646,14 +646,20 @@ def run_package(
             )
         _prepare_venv_cache(venv, venv.bin_path / app_filename, use_cache=options.use_cache, refresh=options.refresh)
 
-        if venv.has_app(app, app_filename):
+        if venv.has_app(app, app_filename, app_inferred=infer_app_name):
             _LOGGER.info("Reusing cached venv %s", venv_dir)
         else:
             _LOGGER.info("venv location is %s", venv_dir)
             venv, app, app_filename = _prepare_venv(
                 venv_dir, package_or_url, (app, app_filename), options, infer_app_name=infer_app_name
             )
-        venv.run_app(app, app_filename, options.app_args, python_args=options.interpreter.python_args)
+        venv.run_app(
+            app,
+            app_filename,
+            options.app_args,
+            python_args=options.interpreter.python_args,
+            app_inferred=infer_app_name,
+        )
 
 
 def _app_names(app: str) -> tuple[str, str]:
@@ -715,7 +721,7 @@ def _prepare_venv(
             (venv_dir / _VENV_EXPIRED_FILENAME).touch()
         raise
 
-    if not venv.has_app(app, app_filename):
+    if not venv.has_app(app, app_filename, app_inferred=infer_app_name):
         apps: Final[list[str]] = venv.pipx_metadata.main_package.resources.apps
         if app == package_name and len(apps) == 1:
             app, app_filename = _app_names(apps[0])

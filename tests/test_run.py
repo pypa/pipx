@@ -1403,6 +1403,68 @@ def test_run_local_dir_without_special_chars_infers_app(
     assert "NOTE: running app 'renamed' from 'empty-project'" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_spec_app_ignores_file_named_like_app(
+    empty_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    *,
+    backend: str,
+) -> None:
+    # the package-named pipx.run entry point stands in only for an app pipx inferred, never for one the user named
+    (empty_project / "empty_project" / "main.py").write_text(
+        "import sys\n\n\ndef deploy():\n    print('deployed', *sys.argv[1:])\n\n\n"
+        "def check():\n    print('checked', *sys.argv[1:])\n"
+    )
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    declared: Final[str] = (
+        'scripts.empty-project = "empty_project.main:cli"\n'
+        'entry-points."pipx.run".empty-project = "empty_project.main:cli"'
+    )
+    pyproject.write_text(
+        pyproject.read_text().replace(
+            declared,
+            'scripts.check-app = "empty_project.main:check"\n'
+            'entry-points."pipx.run".empty-project = "empty_project.main:deploy"',
+        )
+    )
+    monkeypatch.chdir(empty_project.parent)
+    (empty_project.parent / "check-app").touch()
+
+    run_pipx_cli_exit(
+        ["run", "--backend", backend, "--spec", str(empty_project), "check-app", "production"], assert_exit=0
+    )
+
+    assert capfd.readouterr().out.splitlines()[-1] == "checked production"
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_local_path_uses_package_named_entry_point(
+    empty_project: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # under uv pipx records the normalized empty-project while the metadata spells Empty_Project, so only the
+    # package-named fallback finds the pipx.run entry point
+    (empty_project / "empty_project" / "main.py").write_text("def deploy():\n    print('deployed')\n")
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject
+        .read_text()
+        .replace('name = "empty-project"', 'name = "Empty_Project"')
+        .replace('scripts.empty-project = "empty_project.main:cli"\n', "")
+        .replace(
+            '"pipx.run".empty-project = "empty_project.main:cli"',
+            '"pipx.run".Empty_Project = "empty_project.main:deploy"',
+        )
+        + '\n[tool.flit.module]\nname = "empty_project"\n'
+    )
+    monkeypatch.chdir(empty_project.parent)
+
+    run_pipx_cli_exit(["run", "--backend", "uv", f".{os.sep}{empty_project.name}"], assert_exit=0)
+
+    assert capfd.readouterr().out.splitlines()[-1] == "deployed"
+
+
 @pytest.fixture
 def vcs_project(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], str]:
     def create(old: str, new: str) -> str:
