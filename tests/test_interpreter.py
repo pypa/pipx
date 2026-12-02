@@ -242,14 +242,17 @@ def test_install_ignores_version_named_command(
 
     monkeypatch.setattr(shutil, "which", lambda name: commands[name] if name in commands else which(name))
     monkeypatch.setattr(Venv, "create_venv", check_interpreter)
-    args = ["install", "--backend", "pip", str(empty_project_wheel)]
-    if source == "environment":
-        monkeypatch.setenv("PIPX_DEFAULT_PYTHON", version)
-    else:
-        args.extend(["--python", version])
+    args = ["install", "--backend", "pip", str(empty_project_wheel), *_named_python_args(monkeypatch, source, version)]
 
     assert not run_pipx_cli(args)
     assert PipxMetadata(CTX.venvs / "empty-project").source_interpreter == python
+
+
+def _named_python_args(monkeypatch: pytest.MonkeyPatch, source: str, version: str) -> list[str]:
+    if source == "environment":
+        monkeypatch.setenv("PIPX_DEFAULT_PYTHON", version)
+        return []
+    return ["--python", version]
 
 
 def test_requires_python_ignores_version_named_command(monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture) -> None:
@@ -277,14 +280,17 @@ def test_version_named_command_does_not_hide_launcher(
         subprocess, "run", autospec=True, return_value=subprocess.CompletedProcess([], 0, stdout="/opt/python3.11\n")
     )
 
-    if use_default:
-        monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "3.11")
-        result = pipx.interpreter.get_default_python()
-    else:
-        result = find_python_interpreter("3.11", FetchPythonOptions.NEVER)
+    result = _resolve_launcher_python(monkeypatch, use_default)
 
     assert result == "/opt/python3.11"
     assert launcher.call_args.args[0][:2] == ["/bin/py", "-3.11"]
+
+
+def _resolve_launcher_python(monkeypatch: pytest.MonkeyPatch, use_default: bool) -> str:
+    if use_default:
+        monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "3.11")
+        return pipx.interpreter.get_default_python()
+    return find_python_interpreter("3.11", FetchPythonOptions.NEVER)
 
 
 def test_version_named_command_is_not_a_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
