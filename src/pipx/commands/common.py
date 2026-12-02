@@ -489,14 +489,7 @@ def expose_resources_globally(
                         safe_unlink(dest)
                 continue
             _add_ignore_environment_to_python_shebang(path)
-        src = path.resolve()
-        if resource_type == "man":
-            dest_dir = local_resource_dir / src.parent.name
-        elif resource_type == "completion":
-            # a completion section is two levels deep, such as bash-completion/completions
-            dest_dir = local_resource_dir / src.parent.parent.name / src.parent.name
-        else:
-            dest_dir = local_resource_dir
+        dest_dir = _exposure_directory(resource_type, local_resource_dir, path.resolve())
         if not dest_dir.is_dir():
             mkdir(dest_dir)
         with _in_turn_if_shared(dest_dir / name):
@@ -556,6 +549,15 @@ def _add_ignore_environment_to_python_shebang(path: Path) -> None:
         (rewritten := Path(directory) / path.name).write_bytes(first_line + flag + separator + rest)
         shutil.copymode(path, rewritten)
         rewritten.replace(path)
+
+
+def _exposure_directory(resource_type: str, local_resource_dir: Path, resolved_path: Path) -> Path:
+    if resource_type == "man":
+        return local_resource_dir / resolved_path.parent.name
+    if resource_type == "completion":
+        # a completion section is two levels deep, such as bash-completion/completions
+        return local_resource_dir / resolved_path.parent.parent.name / resolved_path.parent.name
+    return local_resource_dir
 
 
 def _symlink_package_resource(

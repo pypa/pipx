@@ -52,6 +52,16 @@ def test_expose_removes_only_owned_links_for_refused_apps(
     metadata.write(raise_on_error=True)
 
     exposed_app: Final[Path] = CTX.bin_dir / refused_app.name
+    _place_exposure_destination(destination, refused_app, exposed_app, tmp_path)
+
+    assert run_pipx_cli(["expose", installed_pycowsay.name]) == 0
+    assert "Not exposing json" in caplog.text
+    assert refused_app.is_dir()
+    assert (CTX.bin_dir / app_name("pycowsay")).is_file()
+    _assert_exposure_destination(destination, exposed_app, tmp_path)
+
+
+def _place_exposure_destination(destination: str, refused_app: Path, exposed_app: Path, tmp_path: Path) -> None:
     if destination == "owned-link":
         exposed_app.symlink_to(os.path.relpath(refused_app, exposed_app.parent))
     elif destination == "foreign-link":
@@ -59,10 +69,9 @@ def test_expose_removes_only_owned_links_for_refused_apps(
         exposed_app.symlink_to(foreign_target)
     else:
         exposed_app.write_text("user file", encoding="utf-8")
-    assert run_pipx_cli(["expose", installed_pycowsay.name]) == 0
-    assert "Not exposing json" in caplog.text
-    assert refused_app.is_dir()
-    assert (CTX.bin_dir / app_name("pycowsay")).is_file()
+
+
+def _assert_exposure_destination(destination: str, exposed_app: Path, tmp_path: Path) -> None:
     if destination == "owned-link":
         assert not os.path.lexists(exposed_app)
     elif destination == "foreign-link":
