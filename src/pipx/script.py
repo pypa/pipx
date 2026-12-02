@@ -31,7 +31,9 @@ from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from http.client import HTTPResponse
+    from http.client import HTTPMessage, HTTPResponse
+    from typing import IO
+    from urllib.request import HTTPRedirectHandler, Request
     from urllib.response import addinfourl
     from zipfile import ZipFile
 
@@ -173,28 +175,94 @@ def download_script(url: str) -> str:
 
     :param url: the URL of the script.
     :returns: the content of the script.
-    :raises PipxError: when the URL carries credentials or the download fails.
+    :raises PipxError: when the URL carries credentials, redirects to a disallowed scheme, or the download fails.
     """
     from http.client import HTTPException  # ruff:ignore[import-outside-top-level]  # slows startup
-    from urllib.request import urlopen  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
+    from urllib.error import HTTPError  # ruff:ignore[import-outside-top-level]  # slows startup
 
+    try:
+        _reject_http_credentials(url)
+        with _urlopen(url, timeout=30) as response:
+            data: Final[bytes] = response.read(_MAX_SCRIPT_BYTES + 1)
+            _reject_incomplete_script(url, response, data)
+            # Python reads a byte order mark at the start of a source file as an encoding marker; the script's text
+            # must not carry it, as ``python -c`` rejects it as a character
+            return data.decode(response.headers.get_content_charset() or "utf-8").removeprefix("\ufeff")
+    # a body in another encoding than declared, an unknown charset name, or a malformed URL fails outside OSError
+    except (OSError, HTTPException, ValueError, LookupError) as error:
+        if isinstance(error, HTTPError):
+            error.close()
+        msg = f"Unable to read script {redact_url_credentials(url)}: {redact_url_credentials(str(error))}"
+        raise PipxError(msg) from error
+
+
+def _reject_http_credentials(url: str) -> None:
     # urllib's HTTP handler keeps the userinfo in the host it connects to (python/cpython#78809), so credentials never
     # authenticate the download and a failed host:port split puts the password into the error message; its FTP handler
     # does log in with them
     if (parts := urllib.parse.urlsplit(url)).scheme in {"http", "https"} and parts.username is not None:
         msg = f"Script URL {redact_url_credentials(url)} must not contain credentials."
         raise PipxError(msg)
-    try:
-        with urlopen(url, timeout=30) as response:  # ruff:ignore[suspicious-url-open-usage]  # callers choose the allowed schemes
-            data: Final[bytes] = response.read(_MAX_SCRIPT_BYTES + 1)
-            _reject_incomplete_script(url, response, data)
-            # Python reads a byte order mark at the start of a source file as an encoding marker; the script's text
-            # must not carry it, as ``python -c`` rejects it as a character
-            return data.decode(response.headers.get_content_charset() or "utf-8").removeprefix("\ufeff")
-    # a body in another encoding than declared or an unknown charset name fails the decode, not the download
-    except (OSError, HTTPException, UnicodeDecodeError, LookupError) as error:
-        msg = f"Unable to read script {redact_url_credentials(url)}: {error}"
-        raise PipxError(msg) from error
+
+
+def _urlopen(url: str, *, timeout: float) -> HTTPResponse | addinfourl:
+    from urllib.request import build_opener  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
+
+    return cast("HTTPResponse | addinfourl", build_opener(_redirect_handler()).open(url, timeout=timeout))
+
+
+def _redirect_handler() -> HTTPRedirectHandler:
+    from urllib.request import HTTPRedirectHandler  # ruff:ignore[import-outside-top-level]  # slows startup
+
+    class _ScriptRedirectHandler(HTTPRedirectHandler):
+        def http_error_302(
+            self,
+            req: Request,
+            fp: IO[bytes],
+            code: int,
+            msg: str,
+            headers: HTTPMessage,
+        ) -> addinfourl | None:
+            try:
+                return super().http_error_302(req, fp, code, msg, headers)
+            except ValueError:
+                fp.close()
+                raise
+
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+        def redirect_request(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # overrides stdlib signature
+            self,
+            req: Request,
+            fp: IO[bytes],
+            code: int,
+            msg: str,
+            headers: HTTPMessage,
+            newurl: str,
+        ) -> Request | None:
+            try:
+                target_url: Final[str] = _validate_redirect(req.full_url, newurl)
+            except PipxError:
+                fp.close()
+                raise
+            return super().redirect_request(req, fp, code, msg, headers, target_url)
+
+    return _ScriptRedirectHandler()
+
+
+def _validate_redirect(source_url: str, newurl: str) -> str:
+    source_scheme: Final[str] = urllib.parse.urlsplit(source_url).scheme
+    target_url: Final[str] = urllib.parse.urljoin(source_url, newurl)
+    target_scheme: Final[str] = urllib.parse.urlsplit(target_url).scheme
+    allowed: Final[set[str]] = {"https"} if source_scheme == "https" else {"http", "https"}
+    if source_scheme not in {"http", "https"} or target_scheme not in allowed:
+        msg = (
+            f"Refusing to follow redirect from {redact_url_credentials(source_url)} to "
+            f"{redact_url_credentials(target_url)}."
+        )
+        raise PipxError(msg)
+    _reject_http_credentials(target_url)
+    return target_url
 
 
 def _reject_incomplete_script(url: str, response: HTTPResponse | addinfourl, data: bytes) -> None:
