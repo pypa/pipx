@@ -23,6 +23,8 @@ from pipx.paths import CTX
 from pipx.util import get_venv_paths
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pytest_mock import MockerFixture, MockType, SpyType
 
 _METADATA_VERSIONS: Final[list[pytest.ParameterSet]] = [
@@ -167,6 +169,42 @@ def test_uninstall_ignores_disappearing_resources(
 
 
 @SKIP_IF_WINDOWS
+def _make_file(path: Path) -> None:
+    path.write_text("", encoding="utf-8")
+
+
+def _make_unsearchable_dir(path: Path) -> None:
+    path.mkdir(mode=0o000)
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(_make_file, id="target-below-a-file"),
+        pytest.param(_make_unsearchable_dir, id="target-below-unsearchable-dir"),
+    ]
+)
+def unreachable_parent(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Path]:
+    parent: Final[Path] = tmp_path / "parent"
+    request.param(parent)
+    yield parent
+    parent.chmod(0o755)  # lets tmp_path cleanup remove an unsearchable directory
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninstall_skips_a_link_it_cannot_resolve(unreachable_parent: Path) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    foreign_link: Final[Path] = CTX.bin_dir / "foreign-helper"
+    # resolving the link stats the directory holding its target, which lies below the unreachable parent
+    foreign_link.symlink_to(unreachable_parent / "sub" / "helper")
+
+    assert (
+        run_pipx_cli(["uninstall", "pycowsay"]),
+        (CTX.venvs / "pycowsay").exists(),
+        foreign_link.is_symlink(),
+    ) == (0, False, True)
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_global() -> None:
     assert not run_pipx_cli(["install", "--global", "pycowsay"])

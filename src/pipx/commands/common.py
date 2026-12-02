@@ -917,7 +917,7 @@ def _symlink_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
     # Some apps expose symlinks whose names differ from their targets, so resolved paths cannot identify them.
     try:
         return [_directory_id(_link_target(resource_path).parent)] if resource_path.is_symlink() else []
-    except (FileNotFoundError, RuntimeError):
+    except (OSError, RuntimeError):  # a target below a file or an unsearchable directory raises more than not-found
         return []
 
 
