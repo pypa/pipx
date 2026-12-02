@@ -35,6 +35,9 @@ pipx exposes any apps, manual pages, and shell completions the new version adds,
 ships, so ``pipx list`` and ``PIPX_BIN_DIR`` match the upgraded package. ``upgrade-all`` and ``pipx install --upgrade``
 do the same.
 
+When you name the main package in a ``pipx runpip VENV install --upgrade PACKAGE`` command, pipx removes exposed
+launchers for commands the new release dropped.
+
 Verify:
 
 .. code-block:: console

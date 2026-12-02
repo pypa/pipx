@@ -45,25 +45,33 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
         msg = f"pipx has no venv for {package!r}; run 'pipx list' to see the installed packages"
         raise PipxError(msg)
     venv.verbose = True
+    installs: Final[bool] = pip_args[:1] == ["install"]
     previous_resource_paths: Final[set[Path]] = (
-        get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir) if pip_args[:1] == ["install"] else set()
+        get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir, include_legacy_app_links=True)
+        if installs
+        else set()
     )
     # pip may change the pipx running this, which keeps importing its own version from the copy
     with preserve_venv(venv_dir, enabled=runs_from_venv(venv_dir)):
         exit_code: Final[ExitCode] = venv.run_pip_get_exit_code(pip_args)
-    if exit_code == 0:
-        _sync_main_package_metadata_after_runpip_install(venv, pip_args)
-        if venv.pipx_metadata.exposure_enabled:
-            remove_stale_venv_resources(previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir)
+    if (
+        exit_code == 0
+        and installs
+        and _sync_main_package_metadata_after_runpip_install(venv, pip_args)
+        and previous_resource_paths
+    ):
+        remove_stale_venv_resources(
+            previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir, include_legacy_app_links=True
+        )
     return exit_code
 
 
-def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str]) -> None:
+def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str]) -> bool:
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     if main_package.package is None:
-        return
+        return False
 
-    for package_spec, editable in install_specs(pip_args[1:]) if pip_args[:1] == ["install"] else []:
+    for package_spec, editable in install_specs(pip_args[1:]):
         package_name = package_name_from_spec(
             package_spec,
             str(venv.python_path),
@@ -82,7 +90,8 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
             is_main_package=True,
             pinned=main_package.pinned,
         )
-        return
+        return True
+    return False
 
 
 def _updated_main_package_pip_args(
