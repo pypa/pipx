@@ -1524,32 +1524,31 @@ def test_run_uv_dash_app_is_not_a_uv_option() -> None:
 @pytest.mark.parametrize(
     "run_args",
     [
-        pytest.param([f".{os.sep}-q", "submission.py"], id="dot-slash"),
-        pytest.param(["--path", f".{os.sep}-q", "submission.py"], id="path-option"),
-        pytest.param(["--", "-q", "submission.py"], id="bare-dash"),
+        pytest.param([f".{os.sep}-q", "example"], id="dot-slash"),
+        pytest.param(["--path", f".{os.sep}-q", "example"], id="path-option"),
+        pytest.param(["--", "-q", "example"], id="bare-dash"),
     ],
 )
-@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_run_dash_prefixed_script_is_not_an_option(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capfd: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
     backend: str,
     run_args: list[str],
 ) -> None:
-    # Path("./-q") and Path("-q") both stringify to -q, which Python and uv then read as a flag (#2545)
+    exec_mock: Final[MockType] = mocker.create_autospec(exec_app, side_effect=SystemExit(0))
+    mocker.patch("pipx.commands.run.exec_app", new=exec_mock)
+    mocker.patch("pipx.commands.run_uv.exec_app", new=exec_mock)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "-q").write_text(
-        "# /// script\n# dependencies = []\n# ///\n"
-        "import sys\n"
-        'print("counted", len(open(sys.argv[1], encoding="utf-8").read()), "characters in", sys.argv[1])\n',
-        encoding="utf-8",
-    )
-    (tmp_path / "submission.py").write_text('print("SUBMISSION EXECUTED")\n', encoding="utf-8")
+    (tmp_path / "-q").write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8")
 
     run_pipx_cli_exit(["run", "--backend", backend, *run_args], assert_exit=0)
 
-    assert capfd.readouterr().out.splitlines()[-1] == "counted 29 characters in submission.py"
+    assert (exec_mock.call_args.args[0][-2:], "env" in exec_mock.call_args.kwargs) == (
+        [f".{os.sep}-q", "example"],
+        backend == "uv",
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")

@@ -170,12 +170,10 @@ def cli_operand_path(path: Path) -> str:
     """Return ``path`` in a form a command-line parser will not treat as an option.
 
     :param path: the filesystem path to pass as a command operand.
-    :returns: ``path`` as a string, prefixed with the current directory when it would otherwise start with ``-``.
-
-    ``Path("./-q")`` and ``Path("-q")`` both stringify to ``-q``, which Python and uv then consume as a flag.
+    :returns: the path with a relative prefix added when its first character is a dash.
     """
-    rendered = os.fspath(path)
-    # Path(".") / "-q" stringifies back to "-q", so join the prefix as text
+    rendered: Final[str] = str(path)
+    # pathlib drops the current-directory prefix, which keeps a dash from being parsed as an option.
     return f".{os.sep}{rendered}" if rendered.startswith("-") else rendered
 
 
