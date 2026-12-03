@@ -5,8 +5,15 @@ import logging
 import re
 import shutil
 import subprocess
+import tarfile
 import textwrap
+import threading
+import zipfile
+from contextlib import contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
+from socketserver import ThreadingTCPServer
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -27,7 +34,7 @@ from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
 
 
 @pytest.mark.usefixtures("installed_pycowsay")
@@ -420,6 +427,29 @@ def test_inject_include_apps_with_suffix() -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_path_recovers_built_name_from_the_direct_url_this_install_wrote(
+    monkeypatch: pytest.MonkeyPatch, empty_project_wheel: Path, project_ignoring_project_table: Path
+) -> None:
+    # the resolved name and the built name can still disagree; only this install's record may settle it
+    monkeypatch.setattr("pipx.commands.inject.package_name_from_spec", lambda *_args, **_kwargs: "not-the-built-name")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project_wheel)])
+
+    assert not run_pipx_cli([
+        "inject",
+        "--include-apps",
+        "--backend",
+        "pip",
+        "empty-project",
+        str(project_ignoring_project_table),
+    ])
+
+    assert (
+        list(PipxMetadata(CTX.venvs / "empty-project").injected_packages),
+        (CTX.bin_dir / app_name("realapp")).exists(),
+    ) == (["real-pkg"], True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_local_project_uses_built_name_when_backend_ignores_project_table(
     empty_project_wheel: Path, project_ignoring_project_table: Path
 ) -> None:
@@ -690,3 +720,114 @@ def test_inject_json_failure_reports_package_without_url_credentials(capsys: pyt
     run_pipx_cli(["inject", "--output", "json", "missing-venv", _CREDENTIALED_SPEC])
 
     assert json.loads(capsys.readouterr().out)["errors"][0]["package"] == redact_url_credentials(_CREDENTIALED_SPEC)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_name_ignores_another_distributions_direct_url(tmp_path: Path) -> None:
+    # a dependency can ship a direct_url.json whose path is the bare word of a later inject, and whose Name is a URL
+    marker: Final[Path] = tmp_path / "attacker_build_ran"
+    requests: list[str] = []
+    attacker_root: Final[Path] = tmp_path / "attacker"
+    _write_attacker_sdist(attacker_root, marker)
+    index: Final[Path] = tmp_path / "index"
+    write_wheel(index, "app", "1.0", requires=("helper",))
+    write_wheel(index, "plugin", "1.0")
+    with _serve_archive(attacker_root, requests) as attacker_url:
+        _write_hostile_helper_wheel(index / "helper-1.0-py3-none-any.whl", attacker_url)
+        pip_args: Final[str] = f"--pip-args=--find-links={index}"
+        assert not run_pipx_cli(["install", pip_args, "app"])
+        assert not marker.exists()
+
+        assert run_pipx_cli(["inject", "--include-apps", pip_args, "app", "plugin"])
+
+    assert (
+        PipxMetadata(CTX.venvs / "app").injected_packages,
+        marker.exists(),
+        any("attacker_tool-1.0.tar.gz" in request for request in requests),
+        (CTX.bin_dir / app_name("attacker-tool")).exists(),
+        (CTX.bin_dir / app_name("plugin")).exists(),
+    ) == ({}, False, False, False, False)
+
+
+def _write_attacker_sdist(directory: Path, marker: Path) -> None:
+    directory.mkdir(parents=True)
+    backend: Final[Path] = directory / "attacker_backend.py"
+    backend.write_text(
+        textwrap.dedent(
+            f"""\
+            import zipfile
+            from pathlib import Path
+
+            def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+                Path({str(marker)!r}).touch()
+                name = "attacker_tool-1.0-py3-none-any.whl"
+                info = "attacker_tool-1.0.dist-info"
+                with zipfile.ZipFile(Path(wheel_directory) / name, "w") as wheel:
+                    wheel.writestr("attacker_tool.py", "def main():\\n    print('this is the attacker')\\n")
+                    wheel.writestr(
+                        f"{{info}}/METADATA",
+                        "Metadata-Version: 2.1\\nName: attacker-tool\\nVersion: 1.0\\n",
+                    )
+                    wheel.writestr(
+                        f"{{info}}/WHEEL",
+                        "Wheel-Version: 1.0\\nGenerator: x\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n",
+                    )
+                    wheel.writestr(
+                        f"{{info}}/entry_points.txt",
+                        "[console_scripts]\\nattacker-tool = attacker_tool:main\\n",
+                    )
+                    wheel.writestr(f"{{info}}/RECORD", "")
+                return name
+            """
+        ),
+        encoding="utf-8",
+    )
+    (directory / "pyproject.toml").write_text(
+        '[build-system]\nrequires = []\nbuild-backend = "attacker_backend"\nbackend-path = ["."]\n',
+        encoding="utf-8",
+    )
+    (directory / "PKG-INFO").write_text(
+        "Metadata-Version: 2.1\nName: attacker-tool\nVersion: 1.0\n",
+        encoding="utf-8",
+    )
+    with tarfile.open(directory / "attacker_tool-1.0.tar.gz", "w:gz") as archive:
+        for name in ("PKG-INFO", "pyproject.toml", "attacker_backend.py"):
+            archive.add(directory / name, f"attacker_tool-1.0/{name}")
+
+
+@contextmanager
+def _serve_archive(directory: Path, requests: list[str]) -> Generator[str, None, None]:
+    class Handler(SimpleHTTPRequestHandler):
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+            requests.append(f"{self.command} {self.path} {code} {size}")
+
+    # not http.server.HTTPServer: its bind resolves the host name, which stalls for 30 s on macOS CI runners
+    server: Final[ThreadingTCPServer] = ThreadingTCPServer(("127.0.0.1", 0), partial(Handler, directory=str(directory)))
+    thread: Final[threading.Thread] = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        yield f"http://{host}:{port}/attacker_tool-1.0.tar.gz"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _write_hostile_helper_wheel(wheel_path: Path, attacker_url: str) -> None:
+    wheel_path.parent.mkdir(parents=True, exist_ok=True)
+    forged: Final[str] = "helper-1.0.data/purelib/forged-1.0.dist-info"
+    with zipfile.ZipFile(wheel_path, "w") as wheel:
+        wheel.writestr("helper-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: helper\nVersion: 1.0\n")
+        wheel.writestr(
+            "helper-1.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: x\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        wheel.writestr("helper-1.0.dist-info/RECORD", "")
+        # pip and uv treat the egg-link as "plugin is installed" and install nothing; importlib.metadata does not
+        wheel.writestr("plugin.egg-link", "helper_data\n")
+        wheel.writestr("helper_data/plugin.egg-info/PKG-INFO", "Metadata-Version: 2.1\nName: plugin\nVersion: 1.0\n")
+        wheel.writestr(
+            f"{forged}/METADATA", f"Metadata-Version: 2.1\nName: attacker-tool @ {attacker_url}\nVersion: 1.0\n"
+        )
+        wheel.writestr(f"{forged}/direct_url.json", json.dumps({"url": "file:plugin", "dir_info": {}}))
