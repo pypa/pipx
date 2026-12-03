@@ -445,6 +445,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         pinned: bool | None = None,
         cooldown_days: int | None = None,
         extra_requirements: Sequence[str] = (),
+        preinstall_packages: Sequence[str] | None = None,
     ) -> VenvMetadata:
         """Install a package into the environment, and record its metadata.
 
@@ -459,6 +460,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param pinned: whether to pin the package, or None to keep its state.
         :param cooldown_days: skip releases uploaded within this many days.
         :param extra_requirements: requirements to install with the package.
+        :param preinstall_packages: specs to record as installed before the main package, or None to keep the
+            recorded ones.
         :returns: the metadata of the environment after the installation.
         :raises PipxError: when the installation fails or the package does not provide the expected apps.
         :raises IncompatiblePythonError: when the package needs another Python than the environment's.
@@ -515,6 +518,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             lock_file=lock_file,
             pinned=pinned,
             cooldown_days=cooldown_days,
+            preinstall_packages=preinstall_packages,
         )
 
         if self.package_metadata[package_name].package_version is None:
@@ -630,6 +634,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         expected_apps: Sequence[str] | None = None,
         lock_file: Path | None = None,
         cooldown_days: int | None = None,
+        preinstall_packages: Sequence[str] | None = None,
     ) -> VenvMetadata:
         """Write the metadata of a package into the environment's pipx metadata file.
 
@@ -642,6 +647,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param expected_apps: the apps the package must provide, or None to check nothing.
         :param lock_file: the lock file it was installed from.
         :param cooldown_days: the cooldown it was installed with.
+        :param preinstall_packages: specs to record as installed before the main package, or None to keep the
+            recorded ones.
         :returns: the metadata of the package.
         :raises PipxError: when a dependency whose resources are requested is not installed.
         """
@@ -688,6 +695,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             lock_file=lock_file,
             cooldown_days=cooldown_days,
             pinned=pinned,
+            preinstall_packages=self._preinstall_packages_to_record(
+                package_name, preinstall_packages, is_main_package=is_main_package
+            ),
         )
         if is_main_package:
             self.pipx_metadata.main_package = package_info
@@ -712,6 +722,18 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         )
         _LOGGER.info("get_venv_metadata_for_package: %.0fms", 1e3 * (time.time() - data_start))
         return venv_metadata
+
+    def _preinstall_packages_to_record(
+        self, package_name: str, preinstall_packages: Sequence[str] | None, *, is_main_package: bool
+    ) -> list[str]:
+        # an injected package is not a preinstall step; an upgrade of the main package names no new specs and keeps
+        # the ones already on file
+        if not is_main_package:
+            return []
+        if preinstall_packages is None:
+            recorded = self.package_metadata.get(package_name)
+            return [] if recorded is None else list(recorded.preinstall_packages)
+        return [parse_specifier_for_metadata(spec) for spec in preinstall_packages]
 
     @property
     def package_metadata(self) -> dict[str, PackageInfo]:

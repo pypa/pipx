@@ -1846,6 +1846,20 @@ def test_preinstall_multiple(caplog: pytest.LogCaptureFixture) -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_preinstall_records_specs_in_order() -> None:
+    assert not run_pipx_cli([
+        "install",
+        "--preinstall",
+        "chardet",
+        "--preinstall",
+        "colorama",
+        PKG["pycowsay"]["spec"],
+    ])
+
+    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.preinstall_packages == ["chardet", "colorama"]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_preinstall_specific_version(caplog: pytest.LogCaptureFixture) -> None:
     assert not run_pipx_cli(["install", "--preinstall", "black==22.8.0", "nox"])
     assert "black==22.8.0" in caplog.text

@@ -373,7 +373,11 @@ def _install_tool(
                 InstallOptions(
                     local_bin_dir=options.local_bin_dir,
                     local_man_dir=options.local_man_dir,
-                    environment=EnvironmentOptions(python=options.python, venv_args=state.recorded.venv_args),
+                    environment=EnvironmentOptions(
+                        python=options.python,
+                        venv_args=state.recorded.venv_args,
+                        preinstall_packages=list(state.recorded.main_package.preinstall_packages),
+                    ),
                     existing=ExistingOptions(force=state.existed, preserve=True),
                     pip_args=trusted_recorded_pip_args(state.recorded.main_package.pip_args, venv_dir),
                     verbose=options.verbose,
