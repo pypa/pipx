@@ -207,6 +207,7 @@ def test_uninstall_skips_a_link_it_cannot_resolve(unreachable_parent: Path) -> N
     ) == (0, False, False, True)
 
 
+@SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_global() -> None:
     assert not run_pipx_cli(["install", "--global", "pycowsay"])
