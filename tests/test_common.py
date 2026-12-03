@@ -159,9 +159,15 @@ def test_expose_refuses_name_leading_out_of_resource_dir(
         pytest.param("bin/pipx.py", "", "pipx", id="pipx-module"),
         pytest.param("bin/pipx/__init__.py", "", "pipx", id="pipx-package"),
         pytest.param("bin/_sysconfigdata_test.py", "", "_sysconfigdata_test", id="platform-sysconfig-module"),
+        pytest.param("bin/_sysconfigdata_test/__init__.py", "", "_sysconfigdata_test", id="platform-sysconfig-package"),
+        pytest.param("bin/_ssl.abi3t-x86_64-linux-gnu.so", "", "_ssl", id="stable-posix-extension"),
+        pytest.param("bin/_ssl_d.cp314t-win_arm64.pyd", "", "_ssl", id="tagged-windows-debug-extension"),
+        pytest.param("bin/_ssl.cp311-mingw_x86_64_ucrt.pyd", "", "_ssl", id="legacy-mingw-extension"),
+        pytest.param("bin/_ssl.cp314-mingw_x86_64_ucrt_gnu.pyd", "", "_ssl", id="mingw-extension"),
+        pytest.param("bin/_ssl_d.pyd", "", "_ssl", id="untagged-windows-debug-extension"),
         pytest.param("bin/asyncore.py", "", "asyncore", id="python-3.11-module"),
         pytest.param("bin/annotationlib.py", "", "annotationlib", id="python-3.14-module"),
-        pytest.param("bin/_sha2.cpython-313-x86_64-linux-gnu.so", "", "_sha2", id="other-python-extension"),
+        pytest.param("bin/_sha2.cpython-313-x86_64-linux-gnu.so", "", "_sha2", id="tagged-posix-extension"),
     ],
 )
 def test_expose_refuses_app_named_like_shadowed_module(
@@ -175,6 +181,19 @@ def test_expose_refuses_app_named_like_shadowed_module(
     expose_resources_globally("app", tmp_path / "local", [app_path], force=False, suffix=suffix)
 
     assert (list((tmp_path / "local").iterdir()), f"in place of the {module} module." in caplog.text) == ([], True)
+
+
+def test_expose_refuses_windows_app_with_case_insensitive_suffix(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    (resource_path := tmp_path / "venv" / "_ssl.CP314-WIN_ARM64.PYD").parent.mkdir()
+    resource_path.touch()
+    (local_resource_dir := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_resource_dir, [resource_path], force=False)
+
+    assert (list(local_resource_dir.iterdir()), "in place of the _ssl module." in caplog.text) == ([], True)
 
 
 @pytest.mark.parametrize(

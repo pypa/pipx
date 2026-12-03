@@ -31,8 +31,9 @@ rebuilding the environment. Run it on an exposed environment to restore a link y
 own already sits at a target path, pipx leaves it in place, links the rest, and exits with ``1``. Move that file away
 and run ``pipx expose`` again to link the skipped resource.
 
-pipx skips app names that Python would import in place of a standard-library module, including platform-specific
-``_sysconfigdata_*`` modules and modules from other supported Python versions.
+pipx skips app names that could shadow the ``pipx`` package or a module in Python's standard library. This includes
+platform-specific ``_sysconfigdata_*`` modules and standard-library modules from other supported Python versions.
+To refresh links created by an older pipx version, run ``pipx unexpose`` followed by ``pipx expose`` for the package.
 
 ***************************
  Expose a dependency's apps

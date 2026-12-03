@@ -72,6 +72,7 @@ if TYPE_CHECKING:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _SAFE_SUFFIX: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._@+-]*")
+# Cache cross-version module names for repeated exposure checks.
 _SHADOWED_MODULE_NAMES: Final[frozenset[str]] = sys.stdlib_module_names.union(
     {"pipx"},
     # Names not present in every CPython 3.11 through 3.15 Python/stdlib_module_names.h.
@@ -137,12 +138,13 @@ _SHADOWED_MODULE_NAMES: Final[frozenset[str]] = sys.stdlib_module_names.union(
         "xdrlib",
     ],
 )
+# Reuse the compiled suffix matcher across exposure checks.
 _CPYTHON_EXTENSION_SUFFIX: Final[re.Pattern[str]] = re.compile(
     r"""
     (?:
         \.(?:cpython-31[1-5]t?d?|abi3t?)(?:-[\w-]+)?\.so  # POSIX versioned or stable ABI
-        | (?:_d)?\.cp31[1-5]t?(?:-win\w*)?\.pyd           # Windows versioned ABI
-        | _d\.pyd                                         # Windows untagged debug build
+        | (?:_d)?\.cp31[1-5]t?(?:-(?:win\w*|mingw_\w+))?\.pyd  # Windows versioned ABI
+        | _d\.pyd                                                      # Windows untagged debug build
     )\Z
     """,
     re.VERBOSE,
@@ -594,6 +596,10 @@ def _shadowed_module(name: str, path: Path) -> str | None:
     if path.is_dir():
         modules = [name]
     else:
+        if WINDOWS:
+            # Windows import lookups fold suffix case and preserve module stem case.
+            stem, dot, suffix = name.partition(".")
+            name = f"{stem}{dot}{suffix.lower()}"
         modules = [name.removesuffix(suffix) for suffix in all_suffixes() if name.endswith(suffix)]
         if extension := _CPYTHON_EXTENSION_SUFFIX.search(name):
             modules.append(name[: extension.start()])
