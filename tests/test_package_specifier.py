@@ -512,14 +512,15 @@ def test_parse_specifier_for_install_warns(
 @pytest.mark.parametrize(
     ("pip_args", "expected"),
     [
-        pytest.param(["--editable", "--target=~"], [], id="long-separated"),
-        pytest.param(["--editable=--target=~"], [], id="long-equals"),
-        pytest.param(["--edit", "--target=~"], [], id="abbreviated"),
-        pytest.param(["--e", "--target=~"], [], id="ambiguous-prefix"),
-        pytest.param(["-e", "--target=~"], [], id="short-separated"),
-        pytest.param(["-e--target=~"], [], id="short-attached"),
-        pytest.param(["-qe", "--target=~"], ["-q"], id="short-clustered"),
-        pytest.param(["--no-cache-dir", "--editable", "--target=~", "--pre"], ["--no-cache-dir", "--pre"], id="middle"),
+        pytest.param(["--editable", "--pre"], [], id="long-separated"),
+        pytest.param(["--editable=--pre"], [], id="long-equals"),
+        pytest.param(["--edit", "--pre"], [], id="abbreviated"),
+        pytest.param(["--e", "--pre"], [], id="ambiguous-prefix"),
+        pytest.param(["-e", "--pre"], [], id="short-separated"),
+        pytest.param(["-e./project"], [], id="short-attached"),
+        pytest.param(["-e=./project"], [], id="short-equals"),
+        pytest.param(["-qe", "--pre"], ["-q"], id="short-clustered"),
+        pytest.param(["--no-cache-dir", "--editable", "--pre", "--pre"], ["--no-cache-dir", "--pre"], id="middle"),
     ],
 )
 def test_parse_specifier_for_install_drops_editable_with_value(

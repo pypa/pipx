@@ -628,8 +628,8 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
     # keeping the recorded index stops a snapshot moved to the other backend from installing from PyPI instead
     to_pip: Final[bool] = backend == PIP
     translated: Final[list[str]] = []
-    dropped: Final[list[str]] = []
-    arguments: Final[Iterator[str]] = iter(pip_args)
+    remaining, dropped = _split_editable_options(pip_args)
+    arguments: Final[Iterator[str]] = iter(remaining)
     for argument in arguments:
         flag, value = _split_option(argument if to_pip else _expand_pip_abbreviation(argument), arguments)
         spelling = _VALUE_OPTION_SPELLINGS.get(flag, (flag, flag))
@@ -667,6 +667,18 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
             case _:
                 dropped.append(argument)
     return translated, dropped
+
+
+def _split_editable_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
+    remaining: Final[list[str]] = []
+    dropped: Final[list[str]] = []
+    for argument in _parse_pip_args(pip_args):
+        # An editable value can look like an option supported by the other backend.
+        if _may_name(argument, _PIP_EDITABLE_OPTIONS):
+            dropped.extend(argument.tokens)
+        else:
+            remaining.extend(argument.tokens)
+    return remaining, dropped
 
 
 def _split_option(argument: str, arguments: Iterator[str]) -> tuple[str, str]:

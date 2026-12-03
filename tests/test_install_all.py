@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture, MockType
 
+_SKIP_IF_NO_UV: Final[pytest.MarkDecorator] = pytest.mark.skipif(
+    shutil.which("uv") is None, reason="uv binary not on PATH"
+)
+
 
 @pytest.mark.parametrize(
     ("install_all_args", "expected_cooldown"),
@@ -629,20 +633,24 @@ def test_install_all_gives_shared_man_page_to_the_first_venv(
     assert (CTX.man_dir / "man6" / "pycowsay.6").resolve().is_relative_to(first)
 
 
-@pytest.mark.parametrize("backend", [pytest.param("uv", id="uv"), pytest.param("pip", id="pip")])
-def test_install_all_drops_target_after_editable(
-    make_snapshot: Callable[[list[list[str]]], Path], tmp_path: Path, backend: str
+@pytest.mark.parametrize(
+    ("recorded_backend", "backend"),
+    [
+        pytest.param("uv", "uv", id="keep-uv", marks=_SKIP_IF_NO_UV),
+        pytest.param("pip", "pip", id="keep-pip"),
+        pytest.param("uv", "pip", id="switch-to-pip", marks=_SKIP_IF_NO_UV),
+        pytest.param("pip", "uv", id="switch-to-uv", marks=_SKIP_IF_NO_UV),
+    ],
+)
+def test_install_all_drops_editable_value(
+    make_snapshot: Callable[[list[list[str]]], Path], recorded_backend: str, backend: str
 ) -> None:
-    spec_file: Final[Path] = make_snapshot([["install", "--backend", backend, "pycowsay"]])
-    target_dir: Final[Path] = tmp_path / "target"
+    spec_file: Final[Path] = make_snapshot([["install", "--backend", recorded_backend, "pycowsay"]])
     spec = json.loads(spec_file.read_text(encoding="utf-8"))
-    spec["venvs"]["pycowsay"]["metadata"]["main_package"]["pip_args"] = ["--editable", f"--target={target_dir}"]
+    spec["venvs"]["pycowsay"]["metadata"]["main_package"]["pip_args"] = ["--editable", "--pre"]
     spec_file.write_text(json.dumps(spec), encoding="utf-8")
 
-    exit_code: Final[int] = run_pipx_cli(["install-all", str(spec_file)])
+    exit_code: Final[int] = run_pipx_cli(["install-all", "--backend", backend, str(spec_file)])
 
-    assert (exit_code, target_dir.exists(), PipxMetadata(CTX.venvs / "pycowsay").main_package.pip_args) == (
-        0,
-        False,
-        [],
-    )
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    assert (exit_code, metadata.backend, metadata.main_package.pip_args) == (0, backend, [])

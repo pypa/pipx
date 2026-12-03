@@ -276,7 +276,7 @@ class _SharedLibs:
         _LOGGER.info("Upgrading shared libraries in %s", self.root)
 
         # pip runs inside the shared venv, so relative path values such as --cert must not follow that directory
-        filtered_pip_args: Final[list[str]] = absolute_path_pip_args(without_editable_pip_args(pip_args), Path.cwd())
+        filtered_pip_args: Final[list[str]] = absolute_path_pip_args(pip_args, Path.cwd())
         if not verbose:
             filtered_pip_args.append("-q")
 

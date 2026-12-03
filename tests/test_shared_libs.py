@@ -524,10 +524,10 @@ def test_shared_libs_upgrade_under_cooldown_filters_by_upload_time(upgrade_subpr
 @pytest.mark.parametrize(
     ("pip_args", "expected"),
     [
-        pytest.param(["--editable", "--target=~"], ["install", "--upgrade", "pip >= 26.2.2"], id="long-separated"),
-        pytest.param(["-qe", "--target=~"], ["install", "--upgrade", "-q", "pip >= 26.2.2"], id="short-clustered"),
+        pytest.param(["--editable", "--pre"], ["install", "--upgrade", "pip >= 26.2.2"], id="long-separated"),
+        pytest.param(["-qe", "--pre"], ["install", "--upgrade", "-q", "pip >= 26.2.2"], id="short-clustered"),
         pytest.param(
-            ["--edit", "--target=~", "--pre"],
+            ["--edit", "--pre", "--pre"],
             ["install", "--upgrade", "--pre", "pip >= 26.2.2"],
             id="abbreviated",
         ),

@@ -322,7 +322,7 @@ def test_install_locked_package_drops_editable_with_value(mocker: MockerFixture,
         venv.install_package(
             package_name="project",
             package_or_url=str(project),
-            pip_args=["--editable", "--target=~"],
+            pip_args=["--editable", "--pre"],
             exposure=ExposureOptions(),
             is_main_package=True,
             lock_file=lock_file,
