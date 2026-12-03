@@ -173,6 +173,24 @@ def add_suffix(name: str, suffix: str) -> str:
     return f"{name}{suffix}"
 
 
+def is_venv_resource_path(path: Path, directory: Path, venv_root: Path) -> bool:
+    """Check whether a recorded entry's parent lies in the current environment's resource directory.
+
+    :param path: the recorded resource path.
+    :param directory: the expected resource directory.
+    :param venv_root: the current environment root.
+    :returns: whether the resolved parent lies in the resource directory within the environment.
+    """
+    if not path.is_absolute() or not is_file_name(path.name):
+        return False
+    try:
+        directory = directory.resolve()
+        # Keep cache-linked files from uv usable by resolving only the entry's parent.
+        return directory.is_relative_to(venv_root.resolve()) and path.parent.resolve().is_relative_to(directory)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 @contextmanager
 def reuse_resource_dir_scans() -> Generator[None]:
     """Reuse directory scans and venv claims within the enclosed block.
@@ -1399,6 +1417,7 @@ __all__ = [
     "give_back_shared_links",
     "group_app_paths",
     "group_resource_paths",
+    "is_venv_resource_path",
     "locked_package_message",
     "package_name_from_spec",
     "remove_stale_venv_resources",

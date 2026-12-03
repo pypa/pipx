@@ -2,17 +2,21 @@ from __future__ import annotations
 
 from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS, ExitCode
 
-__lazy_modules__ = ["pipx.commands.common", "pipx.paths", "pipx.trash", "pipx.util", "pipx.venv"]
+__lazy_modules__ = ["pipx.commands.common", "pipx.paths", "pipx.trash", "pipx.venv"]
 
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
-from pipx.commands.common import drop_copies_claimed_elsewhere, expose_package_resources, get_venv_resource_paths
+from pipx.commands.common import (
+    drop_copies_claimed_elsewhere,
+    expose_package_resources,
+    get_venv_resource_paths,
+    is_venv_resource_path,
+)
 from pipx.paths import CTX
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import safe_unlink
-from pipx.util import is_venv_resource_path
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
@@ -51,7 +55,7 @@ def _set_exposure(
     elif enabled and (outside := _outside_resource(venv)) is not None:
         error = (
             f"{venv.name}: recorded resource path is outside its environment directory: {str(outside)!r}. "
-            f"Reinstall it with `pipx reinstall {venv.name}`."
+            "Reinstall the package in this store to refresh its recorded paths."
         )
     else:
         error = None

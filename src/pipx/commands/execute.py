@@ -17,9 +17,9 @@ from itertools import chain
 from pathlib import Path
 from typing import Final, NoReturn
 
-from pipx.commands.common import exposed_app_names
+from pipx.commands.common import exposed_app_names, is_venv_resource_path
 from pipx.subprocess_runner import exec_app
-from pipx.util import PipxError, is_venv_resource_path
+from pipx.util import PipxError
 from pipx.venv import Venv
 
 
@@ -53,7 +53,7 @@ def execute(package: str, venv_dir: Path, app: str, app_args: list[str]) -> NoRe
     if not is_venv_resource_path(app_path, venv.bin_path, venv.root):
         msg = (
             f"Application {app!r} has a recorded path outside {venv.bin_path}: {str(app_path)!r}.\n"
-            f"Reinstall it with `pipx reinstall {package}`."
+            "Reinstall the package in this store to refresh its recorded paths."
         )
         raise PipxError(msg, wrap_message=False)
     if not app_path.is_file():

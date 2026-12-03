@@ -26,14 +26,14 @@ Upgrade and reinstall keep it hidden, and injected apps stay hidden too.
 
     $ pipx expose ansible
 
+If a recorded resource path is outside the current environment, for example after moving the pipx home directory,
+``pipx expose`` refuses to link the package and ``pipx exec`` refuses to run an app recorded at that path. Reinstall the
+package to refresh its metadata.
+
 pipx links each recorded app, manual page, and shell completion that is missing from its target directory, without
 rebuilding the environment. Run it on an exposed environment to restore a link you deleted. When a file pipx does not
 own already sits at a target path, pipx leaves it in place, links the rest, and exits with ``1``. Move that file away
 and run ``pipx expose`` again to link the skipped resource.
-
-If a recorded resource path is outside the current environment, for example after moving the pipx home directory,
-``pipx expose`` refuses to link the package and ``pipx exec`` refuses to run an app recorded at that path. Reinstall the
-package to refresh its metadata.
 
 ***************************
  Expose a dependency's apps
