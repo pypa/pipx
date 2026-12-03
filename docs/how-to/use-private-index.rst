@@ -39,6 +39,11 @@ With pip, ``pipx list --outdated`` and the update check in ``pipx upgrade-all`` 
 timeout, and retry options as the upgrade. If you pass a relative certificate path to ``upgrade-all``, pipx resolves
 it from the directory you ran the command in.
 
+pipx rejects empty or whitespace-only paths in ``--pip-args`` before it runs the installer. It also rejects an empty
+``--find-links`` path before ``pipx runpip ENVIRONMENT install``. If an older environment has an empty path, commands
+such as ``pipx list`` can still read its metadata. Commands that reuse the path for installation or update checks
+report the error. Supply valid options with ``pipx upgrade --pip-args`` to replace the recorded options.
+
 Under the `uv <https://github.com/astral-sh/uv>`__ backend, pipx passes ``--index-url`` (``-i``) to uv as
 ``--default-index``, so it replaces a default index
 set through ``UV_DEFAULT_INDEX`` or a ``default = true`` ``[[index]]`` entry. uv still searches indexes added through

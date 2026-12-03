@@ -27,6 +27,7 @@ from pipx.package_specifier import (
     changeable_recorded_source,
     extract_index_connection_options,
     kept_recorded_pip_args,
+    reject_empty_path_options,
     valid_pypi_name,
 )
 from pipx.result import (
@@ -162,12 +163,15 @@ def _list_environment_outdated(
     with venv_container.venv_lock(venv_dir):
         if not venv_dir.is_dir():
             return _EnvironmentOutdated()
-        return _list_venv_outdated(
-            Venv(venv_dir, backend=options.backend),
-            include_injected=options.include_injected,
-            upgradable_only=options.upgradable_only,
-            pip_args=options.pip_args,
-        )
+        try:
+            return _list_venv_outdated(
+                Venv(venv_dir, backend=options.backend),
+                include_injected=options.include_injected,
+                upgradable_only=options.upgradable_only,
+                pip_args=options.pip_args,
+            )
+        except PipxError as error:
+            return _EnvironmentOutdated(failures=(_FailedEnvironment(environment=venv_dir.name, error=str(error)),))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -246,12 +250,6 @@ def _list_venv_outdated(
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedEnvironment:
-    environment: str
-    error: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class _SkippedPackage:
     environment: str
     package: str
@@ -264,7 +262,9 @@ def _collect_outdated(
     package_infos: dict[str, PackageInfo],
 ) -> tuple[list[_OutdatedPackage], list[_FailedEnvironment]]:
     try:
-        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(list(index_args), package_infos))
+        arguments = list(index_args)
+        reject_empty_path_options(arguments)
+        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(arguments, package_infos))
     except PipxError as error:
         return [], [_FailedEnvironment(environment=venv.name, error=str(error))]
     return [
@@ -289,6 +289,12 @@ class _OutdatedPackage:
     latest_version: str
     injected: bool
     pinned: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedEnvironment:
+    environment: str
+    error: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -608,6 +608,28 @@ def test_upgrade_all_checks_with_given_connection_options(
     ]
 
 
+@pytest.mark.parametrize(
+    ("pip_arg", "message"),
+    [
+        pytest.param("--find-links=", "--find-links is empty. Pass a path or leave the option out.", id="empty-path"),
+        pytest.param("--proxy", "Missing value for '--proxy' in --pip-args.", id="missing-proxy"),
+    ],
+)
+def test_list_outdated_refuses_invalid_recorded_options(
+    outdated_environment: MockType, capsys: pytest.CaptureFixture[str], pip_arg: str, message: str
+) -> None:
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(metadata.main_package, pip_args=[pip_arg])
+    metadata.write()
+
+    assert run_pipx_cli(["list", "--outdated"]) == 1
+
+    assert (capsys.readouterr().err, outdated_environment.call_count) == (
+        f"pycowsay: {message}\n",
+        0,
+    )
+
+
 @pytest.mark.usefixtures("outdated_environment")
 def test_upgrade_all_missing_index_value(capsys: pytest.CaptureFixture[str]) -> None:
     assert run_pipx_cli(["upgrade-all", "--pip-args=--index-url"]) == 1
