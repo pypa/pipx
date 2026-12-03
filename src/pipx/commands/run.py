@@ -64,7 +64,7 @@ from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
 from pipx.script import ScriptMetadata, download_script, local_script, read_script_metadata
 from pipx.subprocess_runner import exec_app, run_pypackage_bin
 from pipx.trash import rmdir
-from pipx.util import PipxError, get_pypackage_bin_path
+from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
 
@@ -527,7 +527,7 @@ def _exec_script(
     python_args: list[str],
 ) -> NoReturn:
     if isinstance(content, Path):
-        exec_app([python_path, *python_args, content, *app_args])
+        exec_app([python_path, *python_args, cli_operand_path(content), *app_args])
     else:
         exec_app([python_path, "-P", *python_args, "-c", content, *app_args])
 

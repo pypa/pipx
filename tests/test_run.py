@@ -1682,6 +1682,37 @@ def test_run_uv_dash_app_is_not_a_uv_option() -> None:
     run_pipx_cli_exit(["run", "--backend", "uv", "--", "-n", "pycowsay", "hi"], assert_exit=2)
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.parametrize(
+    "run_args",
+    [
+        pytest.param([f".{os.sep}-q", "example"], id="dot-slash"),
+        pytest.param(["--path", f".{os.sep}-q", "example"], id="path-option"),
+        pytest.param(["--", "-q", "example"], id="bare-dash"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_dash_prefixed_script_is_not_an_option(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    backend: str,
+    run_args: list[str],
+) -> None:
+    exec_mock: Final[MockType] = mocker.create_autospec(exec_app, side_effect=SystemExit(0))
+    mocker.patch("pipx.commands.run.exec_app", new=exec_mock)
+    mocker.patch("pipx.commands.run_uv.exec_app", new=exec_mock)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-q").write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8")
+
+    run_pipx_cli_exit(["run", "--backend", backend, *run_args], assert_exit=0)
+
+    assert (exec_mock.call_args.args[0][-2:], "env" in exec_mock.call_args.kwargs) == (
+        [f".{os.sep}-q", "example"],
+        backend == "uv",
+    )
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_with() -> None:
     run_pipx_cli_exit(["run", "--refresh", "--with", "black", "pycowsay", "--help"])
