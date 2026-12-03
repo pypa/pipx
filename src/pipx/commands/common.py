@@ -471,7 +471,9 @@ def expose_resources_globally(
     for path in resource_paths:
         # names come from package metadata and pipx_metadata.json; ".." or a path would escape the exposure directory
         if not is_file_name(name := add_suffix(path.name, suffix)):
-            msg = f"Refusing to expose {path} as {name!r}, which is not a file name."
+            msg = (
+                f"Refusing to expose {escape_control_chars(str(path))} as {name!r}, which is not a printable file name."
+            )
             raise PipxError(msg)
         if resource_type == "app":
             if module := _shadowed_module(name, path):

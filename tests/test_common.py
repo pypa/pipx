@@ -149,12 +149,11 @@ def test_expose_refuses_name_leading_out_of_resource_dir(
     )
 
 
-@SKIP_IF_WINDOWS
 @pytest.mark.parametrize(
     ("resource", "suffix"),
     [
-        pytest.param("bin/h\x1b[2K", "", id="app-with-terminal-escape"),
-        pytest.param("bin/demo", "\x1b[2K", id="suffix-with-terminal-escape"),
+        pytest.param("bin/demo\u200b", "", id="app-with-zero-width-space"),
+        pytest.param("bin/demo", "\u200b", id="suffix-with-zero-width-space"),
     ],
 )
 def test_expose_refuses_name_with_control_characters(tmp_path: Path, resource: str, suffix: str) -> None:
@@ -162,10 +161,10 @@ def test_expose_refuses_name_with_control_characters(tmp_path: Path, resource: s
     resource_path.touch()
     (local_resource_dir := tmp_path / "local" / "bin").mkdir(parents=True)
 
-    with pytest.raises(PipxError, match=r"^Refusing to expose"):
+    with pytest.raises(PipxError, match=r"^Refusing to expose") as error:
         expose_resources_globally("app", local_resource_dir, [resource_path], force=True, suffix=suffix)
 
-    assert list(local_resource_dir.iterdir()) == []
+    assert ("\u200b" in str(error.value), list(local_resource_dir.iterdir())) == (False, [])
 
 
 @pytest.mark.parametrize(

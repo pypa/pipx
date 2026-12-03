@@ -971,6 +971,31 @@ def test_install_upgrade_reconciles_package_spec(capsys: pytest.CaptureFixture[s
     ) == (True, "22.8.0")
 
 
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        pytest.param(["black==22.8.0"], r"'black' (22.8.0\t) is already installed", id="repeat"),
+        pytest.param(["--upgrade", "black==22.8.0"], r"black 22.8.0\t already satisfies black==22.8.0", id="satisfied"),
+        pytest.param(["--upgrade", "black==22.10.0"], r"upgraded package black from 22.8.0\t to 22.10.0", id="upgrade"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_escapes_recorded_version(
+    capsys: pytest.CaptureFixture[str], arguments: list[str], expected: str
+) -> None:
+    assert not run_pipx_cli(["install", PKG["black"]["spec"]])
+    metadata_path: Final[Path] = CTX.venvs / "black" / PIPX_INFO_FILENAME
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["main_package"]["package_version"] = "22.8.0\t"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["install", *arguments])
+
+    output: Final[str] = capsys.readouterr().out
+    assert ("\t" in output, expected in " ".join(output.split())) == (False, True)
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_upgrade_pip_args_keep_recorded_index(package_cache_dir: Path) -> None:
     index_args: Final[list[str]] = ["--no-index", f"--find-links={package_cache_dir}"]

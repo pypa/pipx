@@ -143,7 +143,10 @@ List installed packages and their apps:
        package pipx 1.4.3, installed using Python 3.12.0
         - pipx
 
-Narrow the output or change the format; the package filter works with every format:
+Text output displays non-printable characters in names and versions as escape sequences. The JSON snapshot stores the
+original values.
+
+Use the package filter with any output format:
 
 .. code-block:: bash
 

@@ -87,7 +87,7 @@ from pipx.result import (
 )
 from pipx.script import script_name_from_spec
 from pipx.trash import rmdir
-from pipx.util import PipxError
+from pipx.util import PipxError, escape_control_chars
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
 
@@ -765,15 +765,15 @@ def _handle_existing_install(
             messages=tuple(messages),
         )
 
-    installed_version: Final[str] = venv.pipx_metadata.main_package.package_version
+    installed_version: Final[str] = escape_control_chars(venv.pipx_metadata.main_package.package_version)
     messages.append(
         OutputMessage(
             text=pipx_wrap(
                 f"""
                 {venv.name!r}{f" ({installed_version})" if installed_version else ""} is already installed. Not
-                modifying existing installation in '{venv.root}'.
+                modifying existing installation in '{escape_control_chars(str(venv.root))}'.
                 Pass '--force' to force installation, or use
-                'pipx upgrade {venv.name}' to upgrade.
+                'pipx upgrade {escape_control_chars(venv.name)}' to upgrade.
                 """,
                 keep_newlines=True,
             )
@@ -810,7 +810,10 @@ def _upgrade_existing_venv(
     ):
         skip = (
             "already-satisfied",
-            f"{build.package_name} {installed_version} already satisfies {redact_url_credentials(build.package_spec)}",
+            (
+                f"{build.package_name} {escape_control_chars(installed_version)} already satisfies "
+                f"{escape_control_chars(redact_url_credentials(build.package_spec))}"
+            ),
         )
     elif package_metadata.pinned:
         skip = ("pinned", f"Not upgrading pinned package {venv.name}. Run `pipx unpin {venv.name}` to unpin it.")
@@ -852,8 +855,9 @@ def _upgrade_existing_venv(
         OutputMessage(
             text=pipx_wrap(
                 f"""
-                upgraded package {venv.name} from {installed_version} to
-                {package_metadata.package_version} (location: {venv.root!s})
+                upgraded package {escape_control_chars(venv.name)} from {escape_control_chars(installed_version)} to
+                {escape_control_chars(package_metadata.package_version)}
+                (location: {escape_control_chars(str(venv.root))})
                 """
             )
         ),

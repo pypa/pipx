@@ -194,13 +194,13 @@ def _list_pinned(venv_dirs: Iterable[Path], *, include_injected: bool) -> VenvPr
 
 
 def _list_text(venv_dirs: Iterable[Path], venv_root_dir: str, *, include_injected: bool) -> VenvProblems:
-    print(f"venvs are in {BOLD(venv_root_dir)}")  # ruff:ignore[print]  # user-facing CLI output
+    print(f"venvs are in {BOLD(escape_control_chars(venv_root_dir))}")  # ruff:ignore[print]  # user-facing CLI output
     print(  # ruff:ignore[print]  # user-facing CLI output
-        f"apps are exposed on your $PATH at {BOLD(str(CTX.bin_dir))}"
+        f"apps are exposed on your $PATH at {BOLD(escape_control_chars(str(CTX.bin_dir)))}"
     )
-    print(f"manual pages are exposed at {BOLD(str(CTX.man_dir))}")  # ruff:ignore[print]  # user-facing CLI output
+    print(f"manual pages are exposed at {BOLD(escape_control_chars(str(CTX.man_dir)))}")  # ruff:ignore[print]  # user-facing CLI output
     print(  # ruff:ignore[print]  # user-facing CLI output
-        f"shell completions are exposed at {BOLD(str(CTX.completion_dir))}"
+        f"shell completions are exposed at {BOLD(escape_control_chars(str(CTX.completion_dir)))}"
     )
 
     all_venv_problems = VenvProblems()

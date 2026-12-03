@@ -35,7 +35,7 @@ from pipx.result import (
     OutputMessage,
     OutputStream,
 )
-from pipx.util import PipxError
+from pipx.util import PipxError, escape_control_chars
 from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ def list_outdated(
     )
     messages: Final[list[OutputMessage]] = [
         OutputMessage(
-            text=f"{failure.environment}: {failure.error}",
+            text=failure.display_message(),
             stream=OutputStream.STDERR,
             level=OutputLevel.ERROR,
         )
@@ -247,6 +247,15 @@ def _list_venv_outdated(
 class _FailedEnvironment:
     environment: str
     error: str
+    backend_error: bool = False
+
+    def display_message(self) -> str:
+        error = (
+            "\n".join(map(escape_control_chars, self.error.split("\n")))
+            if self.backend_error
+            else escape_control_chars(self.error)
+        )
+        return f"{escape_control_chars(self.environment)}: {error}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -264,7 +273,7 @@ def _collect_outdated(
     try:
         outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(list(index_args), package_infos))
     except PipxError as error:
-        return [], [_FailedEnvironment(environment=venv.name, error=str(error))]
+        return [], [_FailedEnvironment(environment=venv.name, error=str(error), backend_error=True)]
     return [
         _OutdatedPackage(
             environment=venv.name,
@@ -321,7 +330,10 @@ def _package_message(package: _OutdatedPackage) -> OutputMessage:
         f"{package.package} (injected in {package.environment})" if package.injected else package.package
     )
     return OutputMessage(
-        text=f"{subject}{' [pinned]' if package.pinned else ''}: {package.version} -> {package.latest_version}"
+        text=(
+            f"{escape_control_chars(subject)}{' [pinned]' if package.pinned else ''}: "
+            f"{escape_control_chars(package.version)} -> {escape_control_chars(package.latest_version)}"
+        )
     )
 
 
