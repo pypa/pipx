@@ -31,10 +31,6 @@ rebuilding the environment. Run it on an exposed environment to restore a link y
 own already sits at a target path, pipx leaves it in place, links the rest, and exits with ``1``. Move that file away
 and run ``pipx expose`` again to link the skipped resource.
 
-When inspecting a wheel installed on Windows, pipx uses the wheel's installed-file record to find companion files for
-its app launchers. For legacy installs without a wheel record, pipx looks beside the launcher by name. Reinstall an
-existing environment to refresh the companion paths recorded in its metadata.
-
 ***************************
  Expose a dependency's apps
 ***************************
@@ -52,6 +48,10 @@ pipx does not expose a dependency's apps by default; select them at install time
 .. code-block:: console
 
     $ pipx install "nox[tox_to_nox]" --include-resources-from tox
+
+When inspecting a wheel installed on Windows, pipx uses the wheel's installed-file record to find companion files for
+its app launchers. For legacy installs without a wheel record, pipx looks beside the launcher by name. Reinstall an
+existing environment to refresh the companion paths recorded in its metadata.
 
 pipx records the selection so upgrade and reinstall preserve it. The install fails and rolls back when a selected
 package is not a dependency that ships apps, manual pages, or shell completions. Both options also work on
