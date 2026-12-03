@@ -63,6 +63,7 @@ from pipx.package_specifier import (
     parse_specifier_for_metadata,
     recordable_pip_args,
     valid_pypi_name,
+    without_requirements,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -270,6 +271,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :raises PipxError: when the shared libraries are invalid and cannot be upgraded automatically.
         """
         if self._existing and self.uses_shared_libs:
+            pip_args = without_requirements(pip_args)
             if SHARED_LIBS.is_valid:
                 if shared_libs_auto_upgrade_disabled():
                     _LOGGER.info(
