@@ -168,6 +168,8 @@ def test_absolute_path_pip_args_resolves_spelling(tmp_path: Path, pip_args: list
         pytest.param(
             ["--b", "--index-url", "https://i.example"], ["--index-url", "https://i.example"], id="after-flag"
         ),
+        pytest.param(["--no-index", "--", "--find-links=", "--index-url"], ["--no-index"], id="option-shaped-operands"),
+        pytest.param(["--log", "--", "--no-index"], ["--no-index"], id="terminator-as-option-value"),
     ],
 )
 def test_extract_index_options_reads_spelling(pip_args: list[str], expected: list[str]) -> None:
@@ -189,6 +191,26 @@ def test_replayable_pip_args_drops_one_shot_option(tmp_path: Path, pip_args: lis
 @pytest.mark.parametrize("option", ["--cert", "--config-file", "--overrides", "--excludes", "--project", "--directory"])
 def test_replayable_pip_args_resolves_relative_path_against_venv(tmp_path: Path, option: str) -> None:
     assert replayable_pip_args([option, "file"], tmp_path) == [option, str((tmp_path / "file").resolve())]
+
+
+@pytest.mark.parametrize(
+    "pip_args",
+    [
+        pytest.param(["--find-links="], id="find-links-equals"),
+        pytest.param(["--find-links", ""], id="find-links-separate"),
+        pytest.param(["-f", ""], id="find-links-short"),
+        pytest.param(["--project="], id="uv-project"),
+        pytest.param(["--requirement", "  "], id="requirement-blank"),
+    ],
+)
+def test_absolute_path_pip_args_rejects_empty_path(tmp_path: Path, pip_args: list[str]) -> None:
+    with pytest.raises(PipxError, match=r"is empty\. Pass a path or leave the option out\."):
+        absolute_path_pip_args(pip_args, tmp_path)
+
+
+def test_trusted_recorded_pip_args_rejects_empty_path(tmp_path: Path) -> None:
+    with pytest.raises(PipxError, match=r"--find-links is empty\."):
+        trusted_recorded_pip_args(["--find-links="], tmp_path)
 
 
 def test_absolute_path_pip_args_keeps_group_name(tmp_path: Path) -> None:

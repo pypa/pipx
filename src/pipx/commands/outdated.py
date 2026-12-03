@@ -6,6 +6,7 @@ __lazy_modules__ = [
     "concurrent.futures",
     "functools",
     "packaging.utils",
+    "pathlib",
     "pipx.options",
     "pipx.package_specifier",
     "pipx.util",
@@ -15,15 +16,18 @@ __lazy_modules__ = [
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
 from pipx.options import OutdatedOptions
 from pipx.package_specifier import (
+    absolute_path_pip_args,
     changeable_recorded_source,
-    extract_index_options,
+    extract_index_connection_options,
     kept_recorded_pip_args,
+    reject_empty_path_options,
     valid_pypi_name,
 )
 from pipx.result import (
@@ -40,7 +44,6 @@ from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
-    from pathlib import Path
 
     from pipx.backends import OutdatedPackage
     from pipx.pipx_metadata_file import PackageInfo
@@ -193,6 +196,9 @@ def _list_venv_outdated(
     if upgradable_only and venv.pipx_metadata.main_package.lock_file is not None:
         return _EnvironmentOutdated()
 
+    given: Final[list[str]] = list(pip_args)
+    connection: Final[list[str]] = extract_index_connection_options(given)
+    given_index_args: Final[list[str]] = absolute_path_pip_args(connection, Path.cwd()) if connection else []
     failures: Final[list[_FailedEnvironment]] = []
     packages: Final[list[_OutdatedPackage]] = []
     packages_by_index: Final[dict[tuple[str, ...], dict[str, PackageInfo]]] = {}
@@ -211,25 +217,14 @@ def _list_venv_outdated(
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="editable"))
         elif valid_pypi_name(package_info.package_or_url) is None:
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="non-index"))
-        elif (
-            source := changeable_recorded_source(
-                kept := kept_recorded_pip_args(
-                    list(pip_args), package_info.pip_args, venv.backend_name, venv.backend_name
-                ),
-                venv.root,
-            )
-        ) is not None:
-            failures.append(
-                _FailedEnvironment(
-                    environment=venv.name,
-                    error=f"refusing to check {display_name} for updates through {source}, and with it the versions "
-                    "reported. Move the file or directory to a place only you and root can change.",
-                )
-            )
         else:
-            packages_by_index.setdefault(tuple(extract_index_options([*kept, *pip_args])), {})[
-                canonicalize_name(package_name)
-            ] = package_info
+            try:
+                index_key: Final[tuple[str, ...]] = _outdated_index_key(
+                    venv, package_info, given, given_index_args, display_name
+                )
+                packages_by_index.setdefault(index_key, {})[canonicalize_name(package_name)] = package_info
+            except PipxError as error:
+                failures.append(_FailedEnvironment(environment=venv.name, error=str(error)))
 
     for index_args, package_infos in packages_by_index.items():
         index_packages, index_failures = _collect_outdated(venv, index_args, package_infos)
@@ -256,13 +251,28 @@ class _SkippedPackage:
     reason: str
 
 
+def _outdated_index_key(
+    venv: Venv, package: PackageInfo, given: list[str], given_index_args: list[str], display_name: str
+) -> tuple[str, ...]:
+    kept: Final[list[str]] = kept_recorded_pip_args(given, package.pip_args, venv.backend_name, venv.backend_name)
+    if (source := changeable_recorded_source(kept, venv.root)) is not None:
+        msg = (
+            f"refusing to check {display_name} for updates through {source}, and with it the versions "
+            "reported. Move the file or directory to a place only you and root can change."
+        )
+        raise PipxError(msg, wrap_message=False)
+    return (*extract_index_connection_options(kept), *given_index_args)
+
+
 def _collect_outdated(
     venv: Venv,
     index_args: tuple[str, ...],
     package_infos: dict[str, PackageInfo],
 ) -> tuple[list[_OutdatedPackage], list[_FailedEnvironment]]:
     try:
-        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(list(index_args), package_infos))
+        arguments = list(index_args)
+        reject_empty_path_options(arguments)
+        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(arguments, package_infos))
     except PipxError as error:
         return [], [_FailedEnvironment(environment=venv.name, error=str(error))]
     return [

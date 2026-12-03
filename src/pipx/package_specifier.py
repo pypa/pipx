@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "itertools",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
@@ -22,6 +23,7 @@ import sys
 import tomllib
 import urllib.parse
 from dataclasses import dataclass, replace
+from itertools import takewhile
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
@@ -216,6 +218,8 @@ _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
     "--overrides",
     "--project",
 })
+# --group accepts a group name, optionally preceded by a pyproject.toml path
+_PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group"}
 # value-taking options a recorded snapshot may carry, as their (uv, pip) spellings
 _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     **dict.fromkeys(("--default-index", "--index-url", "-i"), ("--default-index", "--index-url")),
@@ -252,7 +256,7 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
         )
         arguments = filtered
 
-    return package_or_url, _render(_absolute_paths(arguments, Path.cwd()))
+    return package_or_url, _render(_absolute_paths(arguments, Path.cwd(), reject_empty=True))
 
 
 def _parse_specifier(package_spec: str) -> _ParsedPackage:
@@ -361,18 +365,39 @@ def _package_or_url_from_pep508(requirement: Requirement, *, remove_version_spec
     return str(requirement)
 
 
-def _parse_pip_args(pip_args: list[str]) -> list[_PipArgument]:
+def _parse_pip_args(pip_args: list[str], *, split_short_equals: bool = True) -> list[_PipArgument]:
     # read as pip's optparse does, so recording, replay and index handling all see the same options
     parsed: Final[list[_PipArgument]] = []
     arguments: Final[Iterator[str]] = iter(pip_args)
     for argument in arguments:
+        if argument == "--":
+            parsed.append(_PipArgument(name=argument))
+            parsed.extend(_PipArgument(name=operand, positional=True) for operand in arguments)
+            break
         if argument.startswith("--"):
             parsed.append(_long_option(argument, arguments))
         elif argument.startswith("-") and argument != "-":
-            parsed.extend(_short_options(argument, arguments))
+            parsed.extend(_short_options(argument, arguments, split_short_equals=split_short_equals))
         else:
             parsed.append(_PipArgument(name=argument))
     return parsed
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _PipArgument:
+    name: str
+    value: str | None = None
+    # "=" or "" when the value shares the option's token, None when the value is a token of its own
+    separator: str | None = None
+    positional: bool = False
+
+    @property
+    def tokens(self) -> list[str]:
+        if self.value is None:
+            return [self.name]
+        if self.separator is None:
+            return [self.name, self.value]
+        return [f"{self.name}{self.separator}{self.value}"]
 
 
 def _long_option(argument: str, arguments: Iterator[str]) -> _PipArgument:
@@ -462,7 +487,7 @@ def _unresolved_long_option(argument: str, arguments: Iterator[str]) -> _PipArgu
     return _PipArgument(name=argument)
 
 
-def _short_options(argument: str, arguments: Iterator[str]) -> list[_PipArgument]:
+def _short_options(argument: str, arguments: Iterator[str], *, split_short_equals: bool) -> list[_PipArgument]:
     # optparse reads -qr FILE as -q -r FILE: flags up to the first option taking a value, which takes the rest; pip's
     # and uv's short options together, as neither assigns a letter differently
     for index, letter in enumerate(argument[1:], start=1):
@@ -475,26 +500,10 @@ def _short_options(argument: str, arguments: Iterator[str]) -> list[_PipArgument
         if not (attached := argument[index + 1 :]):
             return [*flags, _PipArgument(name=name, value=next(arguments, None))]
         if attached.startswith("="):
-            # uv reads -f=DIR as -f DIR while pip reads the value =DIR, so give both the same separate value
-            return [*flags, _PipArgument(name=name, value=attached[1:])]
+            # Raw pip reads -f=DIR as the literal path =DIR. The uv and pipx spellings use "=" as a separator.
+            return [*flags, _PipArgument(name=name, value=attached[1:] if split_short_equals else attached)]
         return [*flags, _PipArgument(name=name, value=attached, separator="")]
     return [_PipArgument(name=argument)]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _PipArgument:
-    name: str
-    value: str | None = None
-    # "=" or "" when the value shares the option's token, None when the value is a token of its own
-    separator: str | None = None
-
-    @property
-    def tokens(self) -> list[str]:
-        if self.value is None:
-            return [self.name]
-        if self.separator is None:
-            return [self.name, self.value]
-        return [f"{self.name}{self.separator}{self.value}"]
 
 
 def _without_editable(arguments: list[_PipArgument]) -> list[_PipArgument]:
@@ -503,11 +512,14 @@ def _without_editable(arguments: list[_PipArgument]) -> list[_PipArgument]:
 
 def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
     # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
+    return not argument.positional and (
+        argument.name in options
+        or (
+            argument.value is not None
+            and argument.name.startswith("--")
+            and _long_option_name(argument.name) is None
+            and bool(_prefixed_options(argument.name, options))
+        )
     )
 
 
@@ -515,16 +527,23 @@ def _render(arguments: Iterable[_PipArgument]) -> list[str]:
     return [token for argument in arguments for token in argument.tokens]
 
 
-def _absolute_paths(arguments: list[_PipArgument], base: Path) -> list[_PipArgument]:
-    # --group takes a group name, with an optional pyproject.toml path in front of it
+def _absolute_paths(arguments: list[_PipArgument], base: Path, *, reject_empty: bool) -> list[_PipArgument]:
+    if reject_empty:
+        _reject_empty_paths(arguments)
+    # Keep an empty recorded value readable without turning it into the environment directory.
     return [
         replace(argument, value=_absolute_path_value(argument.value, base))
-        if argument.value is not None
-        and argument.name != "--group"
-        and (argument.name in _PIP_ONE_SHOT_OPTIONS or argument.name in _PIP_SOURCE_PATH_OPTIONS)
+        if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and argument.value.strip()
         else argument
         for argument in arguments
     ]
+
+
+def _reject_empty_paths(arguments: list[_PipArgument]) -> None:
+    for argument in arguments:
+        if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and not argument.value.strip():
+            msg = f"{argument.name} is empty. Pass a path or leave the option out."
+            raise PipxError(msg)
 
 
 def _absolute_path_value(value: str, base: Path) -> str:
@@ -545,8 +564,9 @@ def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
     :param pip_args: the pip arguments.
     :param base: the directory that relative paths are resolved against.
     :returns: the pip arguments with absolute paths.
+    :raises PipxError: when a path option has an empty value.
     """
-    return _render(_absolute_paths(_parse_pip_args(pip_args), base))
+    return _render(_absolute_paths(_parse_pip_args(pip_args), base, reject_empty=True))
 
 
 def without_editable_pip_args(pip_args: list[str]) -> list[str]:
@@ -604,6 +624,28 @@ def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
     return [argument for argument in arguments if not _may_name(argument, _PIP_ONE_SHOT_OPTIONS)]
 
 
+def without_requirements(pip_args: list[str]) -> list[str]:
+    """Keep installer options for shared pip maintenance.
+
+    :param pip_args: the pip arguments.
+    :returns: the options that do not select an app requirement.
+    """
+    requirement_options: Final[frozenset[str]] = frozenset({
+        "-r",
+        "--requirement",
+        "--requirements",
+        "--requirements-from-script",
+        "--group",
+        *_PIP_EDITABLE_OPTIONS,
+    })
+    options = takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
+    return _render(
+        argument
+        for argument in options
+        if argument.name.startswith("-") and not _may_name(argument, requirement_options)
+    )
+
+
 def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     """Return the recorded pip arguments to replay, with relative paths resolved in the environment.
 
@@ -613,7 +655,7 @@ def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     """
     # the record's installer ran in the venv root, so a relative path resolves there, never against the caller's
     # working directory, which another account may control
-    return _render(_absolute_paths(_without_one_shot(_parse_pip_args(pip_args)), venv_dir))
+    return _render(_absolute_paths(_without_one_shot(_parse_pip_args(pip_args)), venv_dir, reject_empty=False))
 
 
 def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> tuple[list[str], list[str]]:
@@ -674,7 +716,7 @@ def _split_editable_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
     dropped: Final[list[str]] = []
     for argument in _parse_pip_args(pip_args):
         # An editable value can look like an option supported by the other backend.
-        if _may_name(argument, _PIP_EDITABLE_OPTIONS):
+        if argument.positional or argument.name == "--" or _may_name(argument, _PIP_EDITABLE_OPTIONS):
             dropped.extend(argument.tokens)
         else:
             remaining.extend(argument.tokens)
@@ -950,8 +992,9 @@ def trusted_recorded_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     :param pip_args: the recorded pip arguments.
     :param venv_dir: the directory of the environment.
     :returns: the pip arguments to replay.
-    :raises PipxError: when a recorded argument names a location another account can change.
+    :raises PipxError: when a recorded path is empty or names a location another account can change.
     """
+    reject_empty_path_options(pip_args)
     if (source := changeable_recorded_source(pip_args, venv_dir)) is not None:
         msg: Final[str] = (
             f"{venv_dir.name}: refusing to replay {source}, and with it what gets installed. Move the file or "
@@ -961,6 +1004,15 @@ def trusted_recorded_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
         # a wrapped line would split a long path
         raise PipxError(msg, wrap_message=False)
     return pip_args
+
+
+def reject_empty_path_options(pip_args: list[str]) -> None:
+    """Reject empty installer paths before invoking a backend.
+
+    :param pip_args: the installer arguments.
+    :raises PipxError: when a path option has an empty value.
+    """
+    _reject_empty_paths(_parse_pip_args(pip_args))
 
 
 def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:
@@ -1068,18 +1120,21 @@ def _recorded_index_arguments(pip_args: list[str], backend: str) -> list[_PipArg
     return _parse_pip_args(extract_index_options(expanded))
 
 
-def extract_index_options(pip_args: list[str]) -> list[str]:
+def extract_index_options(pip_args: list[str], *, split_short_equals: bool = True) -> list[str]:
     """Return the index options of pip arguments.
 
     :param pip_args: the pip arguments.
+    :param split_short_equals: treat the equals sign in ``-f=PATH`` as a separator.
     :returns: the index options.
     """
-    return _split_index_options(pip_args)[0]
+    return _split_index_options(pip_args, split_short_equals=split_short_equals)[0]
 
 
-def _split_index_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
+def _split_index_options(
+    pip_args: list[str], connection_options: frozenset[str] = frozenset(), *, split_short_equals: bool = True
+) -> tuple[list[str], list[str]]:
     # pip's and uv's spellings, since a uv environment records options as uv pip install accepts them
-    value_options: Final[frozenset[str]] = frozenset({
+    options: Final[frozenset[str]] = frozenset({
         "-f",
         "-i",
         "--allow-insecure-host",
@@ -1090,18 +1145,40 @@ def _split_index_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
         "--index-strategy",
         "--index-url",
         "--keyring-provider",
+        "--no-index",
         "--pypi-url",
         "--trusted-host",
+        *connection_options,
     })
     index_args: Final[list[str]] = []
     other_args: Final[list[str]] = []
-    for argument in _parse_pip_args(pip_args):
-        if argument.name in value_options and argument.value is None:
+    for argument in _parse_pip_args(pip_args, split_short_equals=split_short_equals):
+        is_index: Final[bool] = not argument.positional and argument.name in options
+        if is_index and argument.value is None and argument.name not in _LONG_FLAGS:
             msg = f"Missing value for {argument.name!r} in --pip-args."
             raise PipxError(msg)
-        is_index: bool = argument.name in value_options or argument.name == "--no-index"
         (index_args if is_index else other_args).extend(argument.tokens)
     return index_args, other_args
+
+
+def extract_index_connection_options(pip_args: list[str]) -> list[str]:
+    """Select index and connection options for an update check.
+
+    :param pip_args: the install arguments.
+    :returns: the index and connection options in their original order.
+    :raises PipxError: when an option is missing its value.
+    """
+    connection_options: Final[frozenset[str]] = frozenset({
+        "--cert",
+        "--client-cert",
+        "--default-timeout",
+        "--isolated",
+        "--no-proxy-env",
+        "--proxy",
+        "--retries",
+        "--timeout",
+    })
+    return _split_index_options(pip_args, connection_options)[0]
 
 
 def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[str]:
@@ -1148,6 +1225,7 @@ __all__ = [
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",
+    "extract_index_connection_options",
     "extract_index_options",
     "fix_package_name",
     "get_extras",
@@ -1159,6 +1237,7 @@ __all__ = [
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
     "recordable_pip_args",
+    "reject_empty_path_options",
     "replace_index_options",
     "replayable_pip_args",
     "resolve_local_path",
@@ -1170,4 +1249,5 @@ __all__ = [
     "wheel_project_name",
     "with_recorded_index",
     "without_editable_pip_args",
+    "without_requirements",
 ]

@@ -32,7 +32,7 @@ from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.emojis import strtobool
 from pipx.fanout import in_turn
 from pipx.interpreter import get_default_python, read_pyvenv_cfg
-from pipx.package_specifier import absolute_path_pip_args, without_editable_pip_args
+from pipx.package_specifier import absolute_path_pip_args, without_editable_pip_args, without_requirements
 from pipx.paths import CTX
 from pipx.requires_python import unsatisfied_by_interpreter
 from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
@@ -343,7 +343,7 @@ class _SharedLibs:
             if self._rebuilds == rebuilds and not self._pip_imports():
                 _LOGGER.warning("pip in the shared libraries at %s does not import, rebuilding them", self.root)
                 self._is_valid = False
-                self._create(pip_args, verbose=verbose)
+                self._create(without_requirements(pip_args), verbose=verbose)
                 self._rebuilds += 1
         return True
 

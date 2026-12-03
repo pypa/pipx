@@ -344,17 +344,34 @@ def test_expose_replaces_left_over_link(tmp_path: Path, target: str) -> None:
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "resource_type",
+    [pytest.param("app", id="app"), pytest.param("man", id="man"), pytest.param("completion", id="completion")],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_remove_stale_venv_resources_keeps_files_pipx_does_not_own(capsys: pytest.CaptureFixture[str]) -> None:
+def test_remove_stale_venv_resources_keeps_files_pipx_does_not_own(
+    capsys: pytest.CaptureFixture[str], resource_type: str
+) -> None:
     assert run_pipx_cli(["install", "pycowsay"]) == 0
     capsys.readouterr()
     venv: Final[Venv] = Venv(CTX.venvs / "pycowsay")
-    (owned := CTX.bin_dir / "stale-owned").symlink_to(venv.pipx_metadata.main_package.resources.app_paths[0])
-    (replaced := CTX.bin_dir / "stale-replaced").write_text("belongs to the user")
+    source_dir, exposed_dir = {
+        "app": (venv.bin_path, CTX.bin_dir),
+        "man": (venv.man_path / "man1", CTX.man_dir / "man1"),
+        "completion": (
+            venv.man_path.parent / "bash-completion/completions",
+            CTX.completion_dir / "bash-completion/completions",
+        ),
+    }[resource_type]
+    source_dir.mkdir(parents=True, exist_ok=True)
+    exposed_dir.mkdir(parents=True, exist_ok=True)
+    (source := source_dir / "resource").touch()
+    (owned := exposed_dir / "stale-owned").symlink_to(source)
+    (replaced := exposed_dir / "stale-replaced").write_text("belongs to the user", encoding="utf-8")
 
     remove_stale_venv_resources({owned, replaced}, venv, CTX.bin_dir, CTX.man_dir)
 
-    assert (owned.exists(), replaced.read_text()) == (False, "belongs to the user")
+    assert (owned.is_symlink(), replaced.read_text(encoding="utf-8")) == (False, "belongs to the user")
 
 
 # pipx parses a binary it did not create as if it were a launcher, so the bytes trailing a stray "#!" reach

@@ -46,6 +46,105 @@ def test_create_venv_lists_every_shared_site_packages_path(tmp_path: Path, monke
 
 
 @pytest.mark.parametrize(
+    ("pip_args", "shared_pip_args"),
+    [
+        pytest.param(["-r", "requirements.txt"], [], id="requirement-file"),
+        pytest.param(["-rrequirements.txt"], [], id="requirement-file-attached"),
+        pytest.param(["-qr", "requirements.txt"], ["-q"], id="requirement-file-with-short-flag"),
+        pytest.param(["--requirement=requirements.txt"], [], id="requirement-file-equals"),
+        pytest.param(["--group", "pyproject.toml:dev"], [], id="dependency-group"),
+        pytest.param(["-e", "project"], [], id="editable"),
+        pytest.param(["--editable=project"], [], id="editable-equals"),
+        pytest.param(["corelib"], [], id="bare-requirement"),
+        pytest.param(["corelib @ file:///wheels/corelib-1.0-py3-none-any.whl"], [], id="direct-reference"),
+        pytest.param(["--pre", "--"], ["--pre"], id="option-terminator"),
+        pytest.param(["--pre", "--", "corelib"], ["--pre"], id="operand-after-terminator"),
+        pytest.param(["--pre", "--", "--no-index"], ["--pre"], id="option-shaped-operand"),
+        pytest.param(["--log", "--", "--pre"], ["--log", "--", "--pre"], id="terminator-as-option-value"),
+        pytest.param(
+            ["--pre", "-r", "requirements.txt", "--index-url", "https://index.example/simple", "corelib"],
+            ["--pre", "--index-url", "https://index.example/simple"],
+            id="keeps-index-and-other-options",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_create_venv_keeps_requirements_out_of_shared_libs(
+    tmp_path: Path, mocker: MockerFixture, pip_args: list[str], shared_pip_args: list[str]
+) -> None:
+    create: Final[MockType] = mocker.patch.object(type(shared_libs.SHARED_LIBS), "create", autospec=True)
+    mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+    )
+
+    PipBackend().create_venv(
+        tmp_path / "venv", python=sys.executable, venv_args=[], pip_args=pip_args, include_pip=True, verbose=False
+    )
+
+    assert create.call_args.kwargs["pip_args"] == shared_pip_args
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_check_upgrade_shared_libs_keeps_requirements_out_of_shared_libs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    (site_packages := tmp_path / "venv" / "lib" / "python" / "site-packages").mkdir(parents=True)
+    (site_packages / PIPX_SHARED_PTH).write_text("")
+    monkeypatch.setattr(type(shared_libs.SHARED_LIBS), "is_valid", property(lambda _self: True))
+    monkeypatch.setattr(type(shared_libs.SHARED_LIBS), "needs_upgrade", property(lambda _self: True))
+    upgrade: Final[MockType] = mocker.patch.object(shared_libs.SHARED_LIBS, "upgrade", autospec=True)
+
+    Venv(tmp_path / "venv").check_upgrade_shared_libs(
+        verbose=False, pip_args=["--no-index", "-r", "requirements.txt", "corelib"]
+    )
+
+    assert upgrade.call_args.kwargs["pip_args"] == ["--no-index"]
+
+
+@pytest.mark.usefixtures("shared_pip_layout")
+def test_shared_pip_repair_keeps_requirements_in_the_app(tmp_path: Path, mocker: MockerFixture) -> None:
+    failed: Final[subprocess.CompletedProcess[str]] = subprocess.CompletedProcess(
+        args=[], returncode=1, stdout="", stderr=""
+    )
+    succeeded: Final[subprocess.CompletedProcess[str]] = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout="", stderr=""
+    )
+    install: Final[MockType] = mocker.patch(
+        "pipx.backends.pip.run_subprocess", autospec=True, side_effect=[failed, succeeded]
+    )
+    maintenance: Final[MockType] = mocker.patch(
+        "pipx.shared_libs.run_subprocess",
+        autospec=True,
+        side_effect=[
+            failed,
+            failed,
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="bundled-pip.whl", stderr=""),
+            succeeded,
+        ],
+    )
+
+    result: Final[subprocess.CompletedProcess[str]] = PipBackend().install(
+        venv_root=tmp_path / "app",
+        venv_python=tmp_path / "app-python",
+        requirements=["example-app"],
+        pip_args=["--no-index", "-r", "app-requirements.txt"],
+        verbose=True,
+    )
+
+    assert (
+        result.returncode,
+        [call.args[0][-4:] for call in install.call_args_list],
+        maintenance.call_args.args[0][7:],
+    ) == (
+        0,
+        [["--no-index", "-r", "app-requirements.txt", "example-app"]] * 2,
+        ["--no-index", "--force-reinstall", "pip >= 26.2.2"],
+    )
+
+
+@pytest.mark.parametrize(
     ("mtime_minus_now", "needs_upgrade"),
     [
         pytest.param(-SHARED_LIBS_MAX_AGE_SEC - 5 * 60, True, id="older-than-max-age"),
@@ -358,6 +457,35 @@ def test_install_failure_with_working_pip_keeps_shared_libs() -> None:
     assert (return_code, sentinel.exists()) == (1, True)
 
 
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(["--editable", "--pre"], ["install", "--upgrade", "pip >= 26.2.2"], id="long-separated"),
+        pytest.param(["-qe", "--pre"], ["install", "--upgrade", "-q", "pip >= 26.2.2"], id="short-clustered"),
+        pytest.param(
+            ["--edit", "--pre", "--pre"],
+            ["install", "--upgrade", "--pre", "pip >= 26.2.2"],
+            id="abbreviated",
+        ),
+    ],
+)
+def test_shared_libs_upgrade_drops_editable_with_value(
+    upgrade_subprocess: MockType, pip_args: list[str], expected: list[str]
+) -> None:
+    shared_libs.SHARED_LIBS.upgrade(pip_args=pip_args, verbose=True, raises=True)
+
+    assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [expected]
+
+
+def test_shared_libs_upgrade_under_cooldown_drops_bare_editable(upgrade_subprocess: MockType) -> None:
+    with shared_pip_cooldown(7):
+        shared_libs.SHARED_LIBS.upgrade(pip_args=["--editable"], verbose=True, raises=True)
+
+    assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
+        ["install", "--upgrade", "--uploaded-prior-to", "P7D", "pip >= 26.2.2"]
+    ]
+
+
 def test_shared_libs_upgrade_enforces_pip_floor(upgrade_subprocess: MockType) -> None:
     shared_libs.SHARED_LIBS.upgrade(pip_args=["pip==20"], verbose=True, raises=True)
 
@@ -515,35 +643,6 @@ def test_install_cooldown_applies_to_new_shared_pip(package_cache_dir: Path, cap
 def test_shared_libs_upgrade_under_cooldown_filters_by_upload_time(upgrade_subprocess: MockType) -> None:
     with shared_pip_cooldown(7):
         shared_libs.SHARED_LIBS.upgrade(pip_args=[], verbose=True, raises=True)
-
-    assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
-        ["install", "--upgrade", "--uploaded-prior-to", "P7D", "pip >= 26.2.2"]
-    ]
-
-
-@pytest.mark.parametrize(
-    ("pip_args", "expected"),
-    [
-        pytest.param(["--editable", "--pre"], ["install", "--upgrade", "pip >= 26.2.2"], id="long-separated"),
-        pytest.param(["-qe", "--pre"], ["install", "--upgrade", "-q", "pip >= 26.2.2"], id="short-clustered"),
-        pytest.param(
-            ["--edit", "--pre", "--pre"],
-            ["install", "--upgrade", "--pre", "pip >= 26.2.2"],
-            id="abbreviated",
-        ),
-    ],
-)
-def test_shared_libs_upgrade_drops_editable_with_value(
-    upgrade_subprocess: MockType, pip_args: list[str], expected: list[str]
-) -> None:
-    shared_libs.SHARED_LIBS.upgrade(pip_args=pip_args, verbose=True, raises=True)
-
-    assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [expected]
-
-
-def test_shared_libs_upgrade_under_cooldown_drops_bare_editable(upgrade_subprocess: MockType) -> None:
-    with shared_pip_cooldown(7):
-        shared_libs.SHARED_LIBS.upgrade(pip_args=["--editable"], verbose=True, raises=True)
 
     assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
         ["install", "--upgrade", "--uploaded-prior-to", "P7D", "pip >= 26.2.2"]

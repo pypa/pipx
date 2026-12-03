@@ -805,6 +805,8 @@ def remove_stale_venv_resources(
     venv: Venv,
     local_bin_dir: Path,
     local_man_dir: Path,
+    *,
+    include_legacy_app_links: bool = False,
 ) -> None:
     """Remove the resources a package no longer exposes.
 
@@ -814,45 +816,76 @@ def remove_stale_venv_resources(
     :param venv: the environment of the package.
     :param local_bin_dir: the directory the apps are exposed in.
     :param local_man_dir: the directory the man pages are exposed in.
+    :param include_legacy_app_links: keep links using the old suffix spelling for apps still declared by the package.
     """
-    current_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, local_bin_dir, local_man_dir)
+    dropped: Final[set[Path]] = previous_resource_paths - get_expected_venv_resource_paths(
+        venv, local_bin_dir, local_man_dir, include_legacy_app_links=include_legacy_app_links
+    )
+    if not dropped:
+        return
     # only remove a dropped destination pipx still owns, so a replacement the user or another package put there stays
-    owned: Final[set[Path]] = _venv_owned_resource_paths(venv, local_bin_dir, local_man_dir)
-    for path in sorted(
-        drop_copies_claimed_elsewhere((previous_resource_paths - current_resource_paths) & owned, venv.bin_path)
-    ):
+    owned: Final[set[Path]] = _venv_owned_resource_paths(
+        venv, local_bin_dir, local_man_dir, directories={path.parent for path in dropped}
+    )
+    for path in sorted(drop_copies_claimed_elsewhere(dropped & owned, venv.bin_path)):
         safe_unlink(path)
 
 
-def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
+def get_expected_venv_resource_paths(
+    venv: Venv, local_bin_dir: Path, local_man_dir: Path, *, include_legacy_app_links: bool = False
+) -> set[Path]:
     """Return the resource paths an environment should expose.
 
     :param venv: the environment.
     :param local_bin_dir: the directory the apps are exposed in.
     :param local_man_dir: the directory the man pages are exposed in.
+    :param include_legacy_app_links: include links using the suffix spelling used through pipx 1.17.14.
     :returns: the expected resource paths.
     """
-    return _expected_resource_paths(venv.pipx_metadata, venv.package_metadata.values(), local_bin_dir, local_man_dir)
+    packages = venv.package_metadata.values()
+    expected: Final[set[Path]] = _expected_resource_paths(venv.pipx_metadata, packages, local_bin_dir, local_man_dir)
+    return _expected_app_links(packages, local_bin_dir, expected) if include_legacy_app_links and expected else expected
 
 
-def _venv_owned_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
-    owned: set[Path] = get_exposed_paths_for_package(
-        venv.bin_path, local_bin_dir, group_app_paths(venv.package_metadata.values())
+def _expected_app_links(packages: Iterable[PackageInfo], local_bin_dir: Path, expected: set[Path]) -> set[Path]:
+    observed: Final[set[Path]] = set()
+    matching: Final[set[Path]] = set()
+    for package in packages:
+        suffix: Final[str] = package.exposure.suffix
+        for app in package.app_paths_to_expose:
+            for name in exposed_app_names(app.name, suffix):
+                alias: Final[Path] = local_bin_dir / name
+                # A legacy name for one app can coincide with the current name for another.
+                with suppress(OSError, RuntimeError):
+                    target: Final[Path] = _link_target(alias)
+                    observed.add(alias)
+                    if target == app.parent.resolve() / app.name:
+                        matching.add(alias)
+    return (expected - observed) | matching
+
+
+def _venv_owned_resource_paths(
+    venv: Venv, local_bin_dir: Path, local_man_dir: Path, *, directories: set[Path]
+) -> set[Path]:
+    owned: set[Path] = (
+        get_exposed_paths_for_package(venv.bin_path, local_bin_dir, group_app_paths(venv.package_metadata.values()))
+        if local_bin_dir in directories
+        else set()
     )
     man_paths: Final[list[Path]] = [
         path for package in venv.package_metadata.values() for path in package.man_paths_to_expose
     ]
     for man_section in MAN_SECTIONS:
-        owned |= get_exposed_man_paths_for_package(venv.man_path / man_section, local_man_dir / man_section, man_paths)
+        if (section_dir := local_man_dir / man_section) in directories:
+            owned |= get_exposed_man_paths_for_package(venv.man_path / man_section, section_dir, man_paths)
     completion_paths: Final[dict[str, list[Path]]] = group_resource_paths(
         (path.name, path) for package in venv.package_metadata.values() for path in package.completion_paths_to_expose
     )
     for completion_section in COMPLETION_SECTIONS:
-        owned |= get_exposed_paths_for_package(
-            venv.man_path.parent / completion_section,
-            CTX.completion_dir / completion_section,
-            completion_paths,
-        )
+        if (section_dir := CTX.completion_dir / completion_section) in directories:
+            owned |= get_exposed_paths_for_package(
+                venv.man_path.parent / completion_section, section_dir, completion_paths
+            )
     return owned
 
 
@@ -868,7 +901,7 @@ def get_exposed_paths_for_package(
     :param package_resource_paths: the resources of the package, by name, to match copies against.
     :returns: the exposed paths that belong to the environment.
     """
-    if not local_resource_dir.exists():
+    if not local_resource_dir.is_dir():
         return set()
 
     scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)

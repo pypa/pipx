@@ -8,6 +8,7 @@ from ._base import outdated_packages_from_process
 __lazy_modules__ = [
     "json",
     "packaging.version",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.shared_libs",
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Final
 from packaging.version import InvalidVersion, Version
 
 from pipx.backends import PIP, Backend, OutdatedPackage
+from pipx.package_specifier import without_requirements
 from pipx.paths import CTX
 from pipx.redact import redact_command_line
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
@@ -137,7 +139,7 @@ class PipBackend(Backend):
             venv_process: Final[CompletedProcess[str]] = run_subprocess(cmd, run_dir=str(root))
         subprocess_post_check(venv_process)
 
-        SHARED_LIBS.create(verbose=verbose, pip_args=pip_args)
+        SHARED_LIBS.create(verbose=verbose, pip_args=without_requirements(pip_args))
         if not include_pip:
             _, python_path, _ = get_venv_paths(root)
             purelib: Final[Path] = get_site_packages(python_path)[0]
