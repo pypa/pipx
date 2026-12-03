@@ -195,6 +195,31 @@ def test_expose_refuses_app_named_like_interpreter_configuration(
     assert (list((tmp_path / "local").iterdir()), f"Not exposing {name}:" in caplog.text) == ([], True)
 
 
+@SKIP_IF_WINDOWS
+def test_refused_interpreter_config_app_keeps_shebang(tmp_path: Path) -> None:
+    (app := tmp_path / "source" / "lib").parent.mkdir()
+    app.write_text("#!/usr/bin/python3\n", encoding="utf-8")
+    (local_bin := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_bin, [app], force=False)
+
+    assert (app.read_text(encoding="utf-8"), list(local_bin.iterdir())) == ("#!/usr/bin/python3\n", [])
+
+
+@SKIP_IF_WINDOWS
+def test_expose_refuses_interpreter_config_under_the_copy_name(
+    tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "source" / "pyvenv.cfg").parent.mkdir()
+    source.touch()
+    (app := source.parent / "app").symlink_to(source)
+
+    expose_resources_globally("app", tmp_path / "bin", [app], force=False)
+
+    assert (list((tmp_path / "bin").iterdir()), "Not exposing pyvenv.cfg:" in caplog.text) == ([], True)
+
+
 def test_expose_refuses_windows_alias_of_interpreter_configuration(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
 ) -> None:
@@ -540,6 +565,49 @@ def test_reuse_resource_dir_scans_skips_copy_removed_after_scan(tmp_path: Path, 
 def test_add_suffix(mocker: MockerFixture, name: str, windows: bool, expected: str) -> None:
     mocker.patch.object(common, "WINDOWS", windows)
     assert add_suffix(name, "@1") == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "windows", "exposed"),
+    [
+        pytest.param("json.py", True, False, id="windows-plain"),
+        pytest.param("json.py.", True, False, id="windows-trailing-dot"),
+        pytest.param("json.py ", True, False, id="windows-trailing-space"),
+        pytest.param("json.PY", True, False, id="windows-uppercase-suffix"),
+        pytest.param("json.py.", False, True, id="posix-trailing-dot", marks=SKIP_IF_WINDOWS),
+        pytest.param("demo.py.", True, True, id="windows-non-stdlib"),
+    ],
+)
+def test_expose_app_refuses_win32_trailing_dot_shadow(
+    mocker: MockerFixture, tmp_path: Path, name: str, windows: bool, exposed: bool
+) -> None:
+    mocker.patch.object(common, "WINDOWS", windows)
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (app_path := tmp_path / "venv_bin" / name).parent.mkdir()
+    app_path.write_text("", encoding="utf-8")
+
+    expose_resources_globally("app", tmp_path / "bin", [app_path], force=False)
+
+    assert any((tmp_path / "bin").glob("*")) is exposed
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("name", "copies"),
+    [pytest.param("example", ["example"], id="ordinary"), pytest.param("json.py", [], id="shadowed")],
+)
+def test_expose_checks_the_resolved_copy_name(
+    tmp_path: Path, mocker: MockerFixture, name: str, copies: list[str]
+) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "source" / name).parent.mkdir()
+    source.touch()
+    (alias := source.parent / "alias").symlink_to(source)
+    exposed: Final[Path] = tmp_path / "bin"
+
+    expose_resources_globally("app", exposed, [alias], force=False)
+
+    assert sorted(path.name for path in exposed.iterdir()) == copies
 
 
 _NAME_BY_BACKEND: Final[list[pytest.ParameterSet]] = [

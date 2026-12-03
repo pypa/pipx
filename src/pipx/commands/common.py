@@ -474,19 +474,17 @@ def expose_resources_globally(
             msg = f"Refusing to expose {path} as {name!r}, which is not a file name."
             raise PipxError(msg)
         if resource_type == "app":
-            if _blocks_app_exposure(name, path, local_resource_dir):
+            if _warn_if_blocked_app(name, path, local_resource_dir):
                 continue
             _add_ignore_environment_to_python_shebang(path)
         src = path.resolve()
-        if resource_type == "man":
-            dest_dir = local_resource_dir / src.parent.name
-        elif resource_type == "completion":
-            # a completion section is two levels deep, such as bash-completion/completions
-            dest_dir = local_resource_dir / src.parent.parent.name / src.parent.name
-        else:
-            dest_dir = local_resource_dir
+        dest_dir = _resource_destination_dir(resource_type, local_resource_dir, src)
         if not dest_dir.is_dir():
             mkdir(dest_dir)
+        symlinks: Final[bool] = can_symlink(dest_dir)
+        destination: Final[Path] = dest_dir / (name if symlinks else add_suffix(src.name, suffix))
+        if resource_type == "app" and _warn_if_blocked_destination(name, destination, src):
+            continue
         with _in_turn_if_shared(dest_dir / name):
             if (
                 collision := _symlink_package_resource(
@@ -496,8 +494,8 @@ def expose_resources_globally(
                     suffix=suffix,
                     executable=(resource_type == "app"),
                 )
-                if can_symlink(dest_dir)
-                else _copy_package_resource(dest_dir, path, force=force, suffix=suffix)
+                if symlinks
+                else _copy_package_resource(src, destination, force=force)
             ) is None:
                 _remove_resource_named_before_last_dot(dest_dir, path, suffix)
             else:
@@ -505,28 +503,37 @@ def expose_resources_globally(
     return collisions
 
 
-def _blocks_app_exposure(name: str, path: Path, local_resource_dir: Path) -> bool:
-    # CPython checks these names when building sys.path. Win32 discards trailing dots and spaces in ordinary paths.
+def _warn_if_blocked_app(name: str, source: Path, directory: Path) -> bool:
+    return _warn_if_interpreter_config(name, directory) or _warn_if_shadowed_module(name, source, directory)
+
+
+def _warn_if_interpreter_config(name: str, directory: Path) -> bool:
+    # CPython checks these names when building sys.path. Ordinary Win32 paths ignore trailing dots and spaces.
     folded = (name.rstrip(" .") if WINDOWS else name).casefold()
     if folded.endswith("._pth") or folded in {"pyvenv.cfg", "pybuilddir.txt", "lib"}:
         _LOGGER.warning(
             "%s  Not exposing %s: Python can use this name in %s to locate its configuration or standard library.",
             HAZARD,
             name,
-            local_resource_dir,
-        )
-        return True
-    if module := _shadowed_module(name, path):
-        _LOGGER.warning(
-            "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import it in "
-            "place of the %s module.",
-            HAZARD,
-            name,
-            local_resource_dir,
-            module,
+            directory,
         )
         return True
     return False
+
+
+def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool:
+    # Win32 trims the final component. Fold case for case-relaxed Windows import lookups.
+    if (module := _shadowed_module(name.rstrip(". ").lower() if WINDOWS else name, path)) is None:
+        return False
+    _LOGGER.warning(
+        "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import "
+        "it in place of the %s module.",
+        HAZARD,
+        name,
+        local_bin_dir,
+        module,
+    )
+    return True
 
 
 def _shadowed_module(name: str, path: Path) -> str | None:
@@ -568,6 +575,19 @@ def _add_ignore_environment_to_python_shebang(path: Path) -> None:
         (rewritten := Path(directory) / path.name).write_bytes(first_line + flag + separator + rest)
         shutil.copymode(path, rewritten)
         rewritten.replace(path)
+
+
+def _resource_destination_dir(resource_type: str, local_resource_dir: Path, src: Path) -> Path:
+    if resource_type == "man":
+        return local_resource_dir / src.parent.name
+    if resource_type == "completion":
+        # a completion section is two levels deep, such as bash-completion/completions
+        return local_resource_dir / src.parent.parent.name / src.parent.name
+    return local_resource_dir
+
+
+def _warn_if_blocked_destination(name: str, destination: Path, source: Path) -> bool:
+    return destination.name != name and _warn_if_blocked_app(destination.name, source, destination.parent)
 
 
 def _symlink_package_resource(
@@ -666,11 +686,7 @@ def _still_exposed_by(venv_dir: Path, target: Path) -> bool:
     )
 
 
-def _copy_package_resource(dest_dir: Path, path: Path, *, force: bool, suffix: str) -> Path | None:
-    src: Final[Path] = path.resolve()
-    dest: Final[Path] = dest_dir / add_suffix(src.name, suffix)
-    if not dest.parent.is_dir():
-        mkdir(dest.parent)
+def _copy_package_resource(src: Path, dest: Path, *, force: bool) -> Path | None:
     if dest.exists():
         if filecmp.cmp(dest, src, shallow=False):
             return None
