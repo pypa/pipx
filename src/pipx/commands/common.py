@@ -72,6 +72,81 @@ if TYPE_CHECKING:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _SAFE_SUFFIX: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._@+-]*")
+_SHADOWED_MODULE_NAMES: Final[frozenset[str]] = sys.stdlib_module_names.union(
+    {"pipx"},
+    # Names not present in every CPython 3.11 through 3.15 Python/stdlib_module_names.h.
+    [
+        "_android_support",
+        "_apple_support",
+        "_ast_unparse",
+        "_bootsubprocess",
+        "_colorize",
+        "_compression",
+        "_crypt",
+        "_hmac",
+        "_interpchannels",
+        "_interpqueues",
+        "_interpreters",
+        "_ios_support",
+        "_math_integer",
+        "_msi",
+        "_opcode_metadata",
+        "_py_warnings",
+        "_pydatetime",
+        "_pylong",
+        "_pyrepl",
+        "_remote_debugging",
+        "_sha2",
+        "_sha256",
+        "_sha512",
+        "_suggestions",
+        "_sysconfig",
+        "_types",
+        "_wmi",
+        "_zstd",
+        "aifc",
+        "annotationlib",
+        "asynchat",
+        "asyncore",
+        "audioop",
+        "cgi",
+        "cgitb",
+        "chunk",
+        "compression",
+        "crypt",
+        "distutils",
+        "imghdr",
+        "imp",
+        "lib2to3",
+        "mailcap",
+        "msilib",
+        "nis",
+        "nntplib",
+        "ossaudiodev",
+        "pipes",
+        "profiling",
+        "smtpd",
+        "sndhdr",
+        "spwd",
+        "sre_compile",
+        "sre_constants",
+        "sre_parse",
+        "sunau",
+        "telnetlib",
+        "uu",
+        "xdrlib",
+    ],
+)
+_CPYTHON_EXTENSION_SUFFIX: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?:
+        \.(?:cpython-31[1-5]t?d?|abi3t?)(?:-[\w-]+)?\.so  # POSIX versioned or stable ABI
+        | (?:_d)?\.cp31[1-5]t?(?:-win\w*)?\.pyd           # Windows versioned ABI
+        | _d\.pyd                                         # Windows untagged debug build
+    )\Z
+    """,
+    re.VERBOSE,
+)
 _SHARED_RESOURCES: Final[ContextVar[frozenset[Path]]] = ContextVar("shared_resources", default=frozenset())
 # shared links a fan-out task took over because they dangled, with the target they had and the one written
 _DANGLING_TAKEN: Final[ContextVar[dict[Path, tuple[Path, Path]]]] = ContextVar("dangling_taken")
@@ -516,11 +591,18 @@ def expose_resources_globally(
 def _shadowed_module(name: str, path: Path) -> str | None:
     # a script started from the bin dir, such as pip's pipx launcher, searches that dir first, and the launcher imports
     # re (and through it enum, functools and more) and then pipx itself before pipx can drop the entry from sys.path
-    shadowed: Final[frozenset[str]] = frozenset({*sys.stdlib_module_names, "pipx"})
     if path.is_dir():
-        return name if name in shadowed else None
+        modules = [name]
+    else:
+        modules = [name.removesuffix(suffix) for suffix in all_suffixes() if name.endswith(suffix)]
+        if extension := _CPYTHON_EXTENSION_SUFFIX.search(name):
+            modules.append(name[: extension.start()])
     return next(
-        (module for suffix in all_suffixes() if (module := name.removesuffix(suffix)) != name and module in shadowed),
+        (
+            module
+            for module in modules
+            if module in _SHADOWED_MODULE_NAMES or (module.startswith("_sysconfigdata_") and "." not in module)
+        ),
         None,
     )
 

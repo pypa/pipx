@@ -158,6 +158,10 @@ def test_expose_refuses_name_leading_out_of_resource_dir(
         pytest.param("bin/re", ".py", "re", id="suffix-makes-module"),
         pytest.param("bin/pipx.py", "", "pipx", id="pipx-module"),
         pytest.param("bin/pipx/__init__.py", "", "pipx", id="pipx-package"),
+        pytest.param("bin/_sysconfigdata_test.py", "", "_sysconfigdata_test", id="platform-sysconfig-module"),
+        pytest.param("bin/asyncore.py", "", "asyncore", id="python-3.11-module"),
+        pytest.param("bin/annotationlib.py", "", "annotationlib", id="python-3.14-module"),
+        pytest.param("bin/_sha2.cpython-313-x86_64-linux-gnu.so", "", "_sha2", id="other-python-extension"),
     ],
 )
 def test_expose_refuses_app_named_like_shadowed_module(
@@ -178,6 +182,14 @@ def test_expose_refuses_app_named_like_shadowed_module(
     [
         pytest.param("app", "bin/enum", "bin/enum", "enum", id="app-without-module-suffix"),
         pytest.param("app", "bin/enum_tool.py", "bin/enum_tool.py", "enum_tool.py", id="app-not-a-stdlib-module"),
+        pytest.param("app", "bin/enum.tool.py", "bin/enum.tool.py", "enum.tool.py", id="dotted-app-name"),
+        pytest.param(
+            "app",
+            "bin/_sysconfigdata_test.tool.py",
+            "bin/_sysconfigdata_test.tool.py",
+            "_sysconfigdata_test.tool.py",
+            id="dotted-sysconfig-app-name",
+        ),
         pytest.param("app", "bin/tools/__init__.py", "bin/tools", "tools", id="directory-not-a-stdlib-module"),
         pytest.param("man", "share/man/man1/re.py", "share/man/man1/re.py", "man1/re.py", id="man-page"),
     ],
