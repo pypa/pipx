@@ -50,7 +50,7 @@ def _set_exposure(
         error = f"pipx cannot read metadata for package {venv.name}"
     elif enabled and (outside := _outside_resource(venv)) is not None:
         error = (
-            f"{venv.name}: recorded resource path is outside its environment directory: {outside}. "
+            f"{venv.name}: recorded resource path is outside its environment directory: {str(outside)!r}. "
             f"Reinstall it with `pipx reinstall {venv.name}`."
         )
     else:
@@ -131,7 +131,7 @@ def _outside_resource(venv: Venv) -> Path | None:
             (package.completion_paths_to_expose, completion_dirs),
         ):
             for path in paths:
-                if not any(is_venv_resource_path(path, directory) for directory in directories):
+                if not any(is_venv_resource_path(path, directory, venv.root) for directory in directories):
                     return path
     return None
 

@@ -137,6 +137,24 @@ def full_package_description(package_name: str, package_spec: str) -> str:
     return f"{package_name} from spec {redact_url_credentials(package_spec)!r}"
 
 
+def is_venv_resource_path(path: Path, directory: Path, venv_root: Path) -> bool:
+    """Check whether a recorded entry's parent lies in the current environment's resource directory.
+
+    :param path: the recorded resource path.
+    :param directory: the expected resource directory.
+    :param venv_root: the current environment root.
+    :returns: whether the resolved parent lies in the resource directory within the environment.
+    """
+    if not path.is_absolute() or not is_file_name(path.name):
+        return False
+    try:
+        directory = directory.resolve()
+        # Keep cache-linked files from uv usable by resolving only the entry's parent.
+        return directory.is_relative_to(venv_root.resolve()) and path.parent.resolve().is_relative_to(directory)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def is_file_name(name: str) -> bool:
     """Return whether a name is a plain file name, which stays inside the directory it is joined to.
 
@@ -145,23 +163,6 @@ def is_file_name(name: str) -> bool:
     """
     # joined to a directory, ".." names its parent and a separator or a drive leads anywhere
     return name not in {"", ".."} and Path(name).name == name
-
-
-def is_venv_resource_path(path: Path, directory: Path) -> bool:
-    """Check that the recorded resource entry is in the current environment directory.
-
-    The entry itself may be a symlink, such as when uv links installed files to its cache.
-
-    :param path: the recorded resource path.
-    :param directory: the corresponding resource directory in the environment.
-    :returns: whether the recorded entry and its parent directory stay under the resource directory.
-    """
-    if not path.parent.is_relative_to(directory) or ".." in path.relative_to(directory).parts:
-        return False
-    try:
-        return path.parent.resolve().is_relative_to(directory.resolve())
-    except (OSError, RuntimeError, ValueError):
-        return False
 
 
 def reject_empty_index(pip_args: Sequence[str]) -> None:

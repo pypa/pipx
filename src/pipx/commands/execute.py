@@ -50,9 +50,9 @@ def execute(package: str, venv_dir: Path, app: str, app_args: list[str]) -> NoRe
         available: Final[str] = ", ".join(sorted(app_paths)) or "none"
         msg = f"Application {app!r} was not found in environment {package!r}.\nAvailable applications: {available}"
         raise PipxError(msg, wrap_message=False)
-    if not is_venv_resource_path(app_path, venv.bin_path):
+    if not is_venv_resource_path(app_path, venv.bin_path, venv.root):
         msg = (
-            f"Application {app!r} has a recorded path outside {venv.bin_path}: {app_path}.\n"
+            f"Application {app!r} has a recorded path outside {venv.bin_path}: {str(app_path)!r}.\n"
             f"Reinstall it with `pipx reinstall {package}`."
         )
         raise PipxError(msg, wrap_message=False)

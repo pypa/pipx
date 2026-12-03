@@ -32,7 +32,8 @@ own already sits at a target path, pipx leaves it in place, links the rest, and 
 and run ``pipx expose`` again to link the skipped resource.
 
 If a recorded resource path is outside the current environment, for example after moving the pipx home directory,
-``pipx expose`` refuses to link any resources and asks you to reinstall the environment.
+``pipx expose`` refuses to link the package and ``pipx exec`` refuses to run an app recorded at that path. Reinstall the
+package to refresh its metadata.
 
 ***************************
  Expose a dependency's apps
