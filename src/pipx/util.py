@@ -137,14 +137,26 @@ def full_package_description(package_name: str, package_spec: str) -> str:
     return f"{package_name} from spec {redact_url_credentials(package_spec)!r}"
 
 
+def escape_control_chars(text: str) -> str:
+    """Replace non-printable characters with Python escape sequences so terminal output stays literal.
+
+    :param text: the text to prepare for terminal output.
+    :returns: the text with non-printable characters replaced by escape sequences.
+    """
+    if text.isprintable():
+        return text
+    return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
 def is_file_name(name: str) -> bool:
-    """Return whether a name is a plain file name, which stays inside the directory it is joined to.
+    """Return whether a name is a printable plain file name, which stays inside the directory it is joined to.
 
     :param name: the name to check.
-    :returns: whether the name is a plain file name.
+    :returns: whether the name is a printable plain file name.
     """
-    # joined to a directory, ".." names its parent and a separator or a drive leads anywhere
-    return name not in {"", ".."} and Path(name).name == name
+    # joined to a directory, ".." names its parent and a separator or a drive leads anywhere; a control or other
+    # non-printable character, printed by pipx list or an install summary, can rewrite what the terminal shows
+    return name not in {"", ".."} and Path(name).name == name and name.isprintable()
 
 
 def reject_empty_index(pip_args: Sequence[str]) -> None:
@@ -169,6 +181,7 @@ def reject_empty_index(pip_args: Sequence[str]) -> None:
 __all__ = [
     "InstalledNameMismatchError",
     "PipxError",
+    "escape_control_chars",
     "full_package_description",
     "get_pypackage_bin_path",
     "get_venv_paths",

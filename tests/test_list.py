@@ -420,6 +420,119 @@ def test_list_names_suffixed_environment(capsys: pytest.CaptureFixture[str], fla
     assert capsys.readouterr().out == expected
 
 
+# on a terminal this name erases its own line and the line above it, which hides the app listed before it
+_HIDING_APP_NAME: Final[str] = "h\x1b[2K\x1b[1A\x1b[2K\x1b[1A"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("backend", "extra_files"),
+    [
+        pytest.param(
+            "uv",
+            {
+                "foo_bar_x-1.dist-info/entry_points.txt": (
+                    "[console_scripts]\ngit = foo_bar_x:main\nmainapp = foo_bar_x:main\n"
+                    f"{_HIDING_APP_NAME} = foo_bar_x:main\n"
+                )
+            },
+            id="uv-entry-point",
+        ),
+        pytest.param(
+            "pip",
+            {f"foo_bar_x-1.data/scripts/{_HIDING_APP_NAME}": "#!/usr/bin/env python3\n"},
+            id="pip-data-script",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_leaves_out_app_named_with_control_characters(
+    make_wheel: Callable[[dict[str, str]], Path],
+    capsys: pytest.CaptureFixture[str],
+    backend: str,
+    extra_files: dict[str, str],
+) -> None:
+    wheel: Final[Path] = make_wheel({
+        "foo_bar_x.py": "def main() -> None:\n    pass\n",
+        "foo_bar_x-1.dist-info/METADATA": "Metadata-Version: 2.1\nName: foo-bar-x\nVersion: 1\n",
+        "foo_bar_x-1.dist-info/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        "foo_bar_x-1.dist-info/entry_points.txt": "[console_scripts]\ngit = foo_bar_x:main\nmainapp = foo_bar_x:main\n",
+        "foo_bar_x-1.dist-info/RECORD": "",
+        **extra_files,
+    })
+    assert not run_pipx_cli(["install", "--backend", backend, str(wheel)])
+    install_out: Final[str] = capsys.readouterr().out
+
+    assert not run_pipx_cli(["list"])
+    list_out: Final[str] = capsys.readouterr().out
+
+    assert (
+        "\x1b" in install_out,
+        "\x1b" in list_out,
+        sorted(path.name.removesuffix(".exe") for path in CTX.bin_dir.iterdir()),
+    ) == (False, False, ["git", "mainapp"])
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected_snippets"),
+    [
+        pytest.param(
+            ["--include-injected"],
+            (
+                r"1.0\x1b[2K\x1b[1A",
+                r"2.0\x1b[2K",
+                r"h\x1b[2K\x1b[1A",
+                r"man1/demo\x1b[2K.1",
+                r"bash-completion/completions/demo\x1b[2K",
+            ),
+            id="text",
+        ),
+        pytest.param(["--short", "--include-injected"], (r"1.0\x1b[2K\x1b[1A", r"2.0\x1b[2K"), id="short"),
+        pytest.param(["--pinned", "--include-injected"], (r"1.0\x1b[2K\x1b[1A", r"2.0\x1b[2K"), id="pinned"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_escapes_control_characters_in_metadata(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, flags: list[str], expected_snippets: tuple[str, ...]
+) -> None:
+    assert not run_pipx_cli(["install", str(write_wheel(tmp_path, "demo_app", "1.0"))])
+    assert not run_pipx_cli(["inject", "demo-app", str(write_wheel(tmp_path, "helper_lib", "2.0"))])
+    assert not run_pipx_cli(["pin", "demo-app"])
+
+    metadata_path: Final[Path] = CTX.venvs / "demo-app" / PIPX_INFO_FILENAME
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["main_package"]["package_version"] = "1.0\x1b[2K\x1b[1A"
+    metadata["main_package"]["apps"] = ["demo_app", "h\x1b[2K\x1b[1A"]
+    metadata["main_package"]["man_pages"] = ["man1/demo\x1b[2K.1"]
+    metadata["main_package"]["completions"] = ["bash-completion/completions/demo\x1b[2K"]
+    metadata["injected_packages"]["helper_lib"]["package_version"] = "2.0\x1b[2K"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", *flags])
+    list_out: Final[str] = capsys.readouterr().out
+
+    assert ("\x1b" in list_out, all(snippet in list_out for snippet in expected_snippets)) == (False, True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_json_preserves_metadata_values_as_json(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    assert not run_pipx_cli(["install", str(write_wheel(tmp_path, "demo_app", "1.0"))])
+    metadata_path: Final[Path] = CTX.venvs / "demo-app" / PIPX_INFO_FILENAME
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["main_package"]["package_version"] = "1.0\x1b[2K"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["list", "--json"])
+    raw_out: Final[str] = capsys.readouterr().out
+
+    assert (
+        "\x1b" in raw_out,
+        json.loads(raw_out)["venvs"]["demo-app"]["metadata"]["main_package"]["package_version"],
+    ) == (False, "1.0\x1b[2K")
+
+
 @pytest.mark.parametrize("flag", [pytest.param("--short", id="short"), pytest.param("--pinned", id="pinned")])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_keeps_unsuffixed_package_spelling(capsys: pytest.CaptureFixture[str], tmp_path: Path, flag: str) -> None:

@@ -339,6 +339,61 @@ def test_inspect_venv_reads_entry_points_only_when_record_lists_them(
     assert _inspect_root_package(root_package_venv).resources.apps == expected
 
 
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("h\x1b[2K\x1b[1A", id="terminal-escape"),
+        pytest.param("a\x07b", id="bell"),
+        pytest.param("a\x7fb", id="delete"),
+        pytest.param("a\u202eb", id="bidi-override"),
+    ],
+)
+def test_inspect_venv_ignores_resources_named_with_control_characters(root_package_venv: Path, name: str) -> None:
+    sections: Final[tuple[str, str, str]] = ("bin", "share/man/man1", "share/bash-completion/completions")
+    _write_root_metadata(
+        root_package_venv,
+        {
+            "entry_points.txt": f"[console_scripts]\napp = root:main\n{name} = root:main\n",
+            "RECORD": "root-package-1.0.dist-info/entry_points.txt,,\n"
+            + "".join(f"../../{section}/{file},,\n" for section in sections for file in ("app", name)),
+        },
+    )
+    for section in sections:
+        (root_package_venv / section).mkdir(parents=True, exist_ok=True)
+        for file in ("app", name):
+            (root_package_venv / section / file).touch()
+
+    result: Final[venv_inspect.VenvMetadata] = venv_inspect.inspect_venv(
+        "root-package",
+        set(),
+        root_package_venv / "bin",
+        root_package_venv / "python",
+        root_package_venv / "share" / "man",
+    )
+
+    assert (
+        result.resources.apps,
+        [Path(page) for page in result.resources.man_pages],
+        [Path(completion) for completion in result.resources.completions],
+    ) == (
+        ["app"],
+        [Path("man1/app")],
+        [Path("bash-completion/completions/app")],
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "name", [pytest.param("h\x1b[2K\x1b[1A", id="terminal-escape"), pytest.param("a\x7fb", id="delete")]
+)
+def test_inspect_venv_ignores_installed_files_named_with_control_characters(other_app_venv: Path, name: str) -> None:
+    (other_app_venv / "bin" / name).touch()
+    _write_root_metadata(other_app_venv, {"installed-files.txt": f"../../bin/other\n../../bin/{name}\n"})
+
+    assert _inspect_root_package(other_app_venv).resources.apps == ["other"]
+
+
 def test_inspect_venv_ignores_resources_that_name_no_file(root_package_venv: Path) -> None:
     sections: Final[tuple[str, str, str]] = ("bin", "share/man/man1", "share/bash-completion/completions")
     _write_root_metadata(

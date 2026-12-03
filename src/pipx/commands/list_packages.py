@@ -12,6 +12,7 @@ __lazy_modules__ = [
     "pipx.paths",
     "pipx.pipx_metadata_file",
     "pipx.self_install",
+    "pipx.util",
     "pipx.venv",
 ]
 
@@ -27,6 +28,7 @@ from pipx.commands.transaction import is_unfinished
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import JsonEncoderHandlesPath, PipxMetadata
 from pipx.self_install import backs_self_managed_venv
+from pipx.util import escape_control_chars
 from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
@@ -71,7 +73,7 @@ def list_packages(venv_container: VenvContainer, venv_dirs: Collection[Path], op
         _LOGGER.warning(
             "\nOne or more packages were left half changed by an interrupted pipx run: %s.\n"
             "   To fix, execute: pipx upgrade-all, or pipx reinstall PACKAGE",
-            ", ".join(unfinished),
+            ", ".join(escape_control_chars(name) for name in unfinished),
         )
 
     if all_venv_problems.any_() or unfinished:
@@ -145,13 +147,15 @@ def _list_short(venv_dirs: Iterable[Path], *, include_injected: bool) -> VenvPro
             _LOGGER.warning(warning_message)
         else:
             print(  # ruff:ignore[print]  # user-facing CLI output
-                _environment_name(venv_metadata),
-                venv_metadata.main_package.package_version,
+                escape_control_chars(_environment_name(venv_metadata)),
+                escape_control_chars(venv_metadata.main_package.package_version),
             )
             if include_injected:
                 for package_name, package in venv_metadata.injected_packages.items():
                     print(  # ruff:ignore[print]  # user-facing CLI output
-                        package_name, package.package_version, f"(injected in venv {venv_dir.name})"
+                        escape_control_chars(package_name),
+                        escape_control_chars(package.package_version),
+                        f"(injected in venv {escape_control_chars(venv_dir.name)})",
                     )
         all_venv_problems = all_venv_problems.or_(venv_problems)
 
@@ -173,14 +177,16 @@ def _list_pinned(venv_dirs: Iterable[Path], *, include_injected: bool) -> VenvPr
         else:
             if venv_metadata.main_package.pinned:
                 print(  # ruff:ignore[print]  # user-facing CLI output
-                    _environment_name(venv_metadata),
-                    venv_metadata.main_package.package_version,
+                    escape_control_chars(_environment_name(venv_metadata)),
+                    escape_control_chars(venv_metadata.main_package.package_version),
                 )
             if include_injected:
                 for package_name, package in venv_metadata.injected_packages.items():
                     if package.pinned:
                         print(  # ruff:ignore[print]  # user-facing CLI output
-                            package_name, package.package_version, f"(injected in venv {venv_dir.name})"
+                            escape_control_chars(package_name),
+                            escape_control_chars(package.package_version),
+                            f"(injected in venv {escape_control_chars(venv_dir.name)})",
                         )
         all_venv_problems = all_venv_problems.or_(venv_problems)
 
