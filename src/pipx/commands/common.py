@@ -844,22 +844,24 @@ def get_expected_venv_resource_paths(
     """
     packages = venv.package_metadata.values()
     expected: Final[set[Path]] = _expected_resource_paths(venv.pipx_metadata, packages, local_bin_dir, local_man_dir)
-    return expected | _legacy_app_links(packages, local_bin_dir) if include_legacy_app_links and expected else expected
+    return _expected_app_links(packages, local_bin_dir, expected) if include_legacy_app_links and expected else expected
 
 
-def _legacy_app_links(packages: Iterable[PackageInfo], local_bin_dir: Path) -> set[Path]:
-    links: Final[set[Path]] = set()
+def _expected_app_links(packages: Iterable[PackageInfo], local_bin_dir: Path, expected: set[Path]) -> set[Path]:
+    observed: Final[set[Path]] = set()
+    matching: Final[set[Path]] = set()
     for package in packages:
         suffix: Final[str] = package.exposure.suffix
         for app in package.app_paths_to_expose:
-            for name in exposed_app_names(app.name, suffix) - {add_suffix(app.name, suffix)}:
+            for name in exposed_app_names(app.name, suffix):
                 alias: Final[Path] = local_bin_dir / name
-                # Another app can use the same name with the current suffix spelling.
-                with suppress(OSError):
-                    target: Final[Path] = alias.parent / _without_extended_prefix(str(alias.readlink()))
-                    if Path(os.path.normpath(target.absolute())) == Path(os.path.normpath(app.absolute())):
-                        links.add(alias)
-    return links
+                # A legacy name for one app can coincide with the current name for another.
+                with suppress(OSError, RuntimeError):
+                    target: Final[Path] = _link_target(alias)
+                    observed.add(alias)
+                    if target == app.parent.resolve() / app.name:
+                        matching.add(alias)
+    return (expected - observed) | matching
 
 
 def _venv_owned_resource_paths(
@@ -899,7 +901,7 @@ def get_exposed_paths_for_package(
     :param package_resource_paths: the resources of the package, by name, to match copies against.
     :returns: the exposed paths that belong to the environment.
     """
-    if not local_resource_dir.exists():
+    if not local_resource_dir.is_dir():
         return set()
 
     scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)

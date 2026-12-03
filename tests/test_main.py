@@ -458,6 +458,19 @@ def test_get_pip_args_rejects_empty_index_in_pip_args(pip_args: str, option: str
 
 
 @pytest.mark.parametrize(
+    ("pip_args", "option"),
+    [
+        pytest.param("--find-links=", "--find-links", id="find-links"),
+        pytest.param("-qf=", "-f", id="short-attached"),
+        pytest.param("--project ' '", "--project", id="uv-project"),
+    ],
+)
+def test_get_pip_args_rejects_empty_path(pip_args: str, option: str) -> None:
+    with pytest.raises(PipxError, match=f"^{option} is empty"):
+        get_pip_args(argparse.Namespace(pip_args=pip_args))
+
+
+@pytest.mark.parametrize(
     "pip_args",
     [
         pytest.param("--index-url", id="missing-value"),

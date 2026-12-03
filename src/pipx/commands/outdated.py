@@ -20,7 +20,13 @@ from typing import TYPE_CHECKING, Final
 from packaging.utils import canonicalize_name
 
 from pipx.options import OutdatedOptions
-from pipx.package_specifier import changeable_recorded_source, extract_index_options, valid_pypi_name
+from pipx.package_specifier import (
+    changeable_recorded_source,
+    extract_index_options,
+    kept_recorded_pip_args,
+    reject_empty_path_options,
+    valid_pypi_name,
+)
 from pipx.result import (
     JsonValue,
     OperationData,
@@ -206,7 +212,14 @@ def _list_venv_outdated(
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="editable"))
         elif valid_pypi_name(package_info.package_or_url) is None:
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="non-index"))
-        elif not pip_args and (source := changeable_recorded_source(package_info.pip_args, venv.root)) is not None:
+        elif (
+            source := changeable_recorded_source(
+                kept := kept_recorded_pip_args(
+                    list(pip_args), package_info.pip_args, venv.backend_name, venv.backend_name
+                ),
+                venv.root,
+            )
+        ) is not None:
             failures.append(
                 _FailedEnvironment(
                     environment=venv.name,
@@ -215,7 +228,7 @@ def _list_venv_outdated(
                 )
             )
         else:
-            packages_by_index.setdefault(tuple(extract_index_options(list(pip_args) or package_info.pip_args)), {})[
+            packages_by_index.setdefault(tuple(extract_index_options([*kept, *pip_args])), {})[
                 canonicalize_name(package_name)
             ] = package_info
 
@@ -250,7 +263,9 @@ def _collect_outdated(
     package_infos: dict[str, PackageInfo],
 ) -> tuple[list[_OutdatedPackage], list[_FailedEnvironment]]:
     try:
-        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(list(index_args), package_infos))
+        arguments = list(index_args)
+        reject_empty_path_options(arguments)
+        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(arguments, package_infos))
     except PipxError as error:
         return [], [_FailedEnvironment(environment=venv.name, error=str(error))]
     return [

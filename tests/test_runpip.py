@@ -14,6 +14,8 @@ from pipx.venv import Venv
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pytest_mock import MockerFixture
+
     from pipx.pipx_metadata_file import PackageInfo
 
 
@@ -60,6 +62,17 @@ def test_runpip_install_keeps_launchers_without_metadata() -> None:
     assert not run_pipx_cli(["runpip", "pycowsay", "install", "--upgrade", "pycowsay"])
 
     assert (metadata.exists(), (CTX.bin_dir / app_name("pycowsay")).is_file()) == (False, True)
+
+
+def test_runpip_install_keeps_launchers_with_invalid_resource_metadata(installed_pycowsay: Path) -> None:
+    metadata_path: Final[Path] = installed_pycowsay / PIPX_INFO_FILENAME
+    payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+    payload["main_package"]["app_paths"] = None
+    metadata_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert not run_pipx_cli(["runpip", "pycowsay", "install", "--upgrade", "pycowsay"])
+
+    assert (CTX.bin_dir / app_name("pycowsay")).is_file()
 
 
 @pytest.mark.parametrize(
@@ -161,6 +174,7 @@ def test_runpip_install_removes_dropped_app(two_app_project: Path, backend: str)
             id="legacy-names",
         ),
         pytest.param(("tool.py2", "tool2.py"), "2", ("tool.py22", "tool2.py2"), id="legacy-name-collision"),
+        pytest.param(("tool2.py", "tool.py2"), "2", ("tool22.py", "tool2.py2"), id="current-name-collision"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -194,6 +208,31 @@ def test_runpip_install_removes_only_dropped_suffixed_links(
 
 
 _NEW_INDEX: Final[tuple[str, ...]] = ("--no-index", "--find-links", "{new}")
+
+
+def test_runpip_rejects_empty_find_links_before_install(
+    installed_pycowsay: Path, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    installer = mocker.patch.object(Venv, "run_pip_get_exit_code", autospec=True, return_value=0)
+
+    assert run_pipx_cli(["runpip", installed_pycowsay.name, "install", "--find-links=", "pycowsay"]) == 1
+
+    assert "--find-links is empty. Pass a path or leave the option out." in capsys.readouterr().err
+    installer.assert_not_called()
+
+
+def test_runpip_keeps_pip_short_option_literal_equals(
+    installed_pycowsay: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    installer = mocker.patch.object(Venv, "run_pip_get_exit_code", autospec=True, return_value=0)
+    backend_args: Final[list[str]] = ["install", "-qf=", "pycowsay"]
+
+    assert not run_pipx_cli(["runpip", installed_pycowsay.name, *backend_args])
+
+    installer.assert_called_once()
+    assert installer.call_args.args[1] == backend_args
+    assert PipxMetadata(installed_pycowsay).main_package.pip_args == ["-f", str(tmp_path.resolve() / "=")]
 
 
 @pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])

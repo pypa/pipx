@@ -22,13 +22,23 @@ flags the same way:
 
     $ pipx install my-package --pip-args="--index-url https://my-index.example.com/simple/ --trusted-host my-index.example.com"
 
-pipx records these options and passes them again on ``pipx upgrade`` and ``pipx reinstall``. A ``pipx runpip <venv>
-install`` that reinstalls the main package with index options (``--index-url``, ``--extra-index-url``, ``--find-links``,
-``--trusted-host``, ``--no-index``, or uv's ``--default-index``, ``--index``, ``--index-strategy``,
-``--allow-insecure-host``, ``--keyring-provider``) replaces the recorded ones with them; without index options the
-record stays. pipx resolves a relative ``--find-links`` (``-f``) path against the directory you ran ``runpip`` from and
-records the absolute path, so after ``pipx runpip my-package install --no-index -f ./wheels my-package`` a later upgrade
-or reinstall reads the same ``wheels`` directory from wherever you start it.
+pipx records these options and passes them again on ``pipx upgrade`` and ``pipx reinstall``. ``--pip-args`` given to a
+later ``pipx upgrade``, ``pipx upgrade-all``, ``pipx install --upgrade`` or ``pipx install-all`` replace the other
+recorded arguments, but move the package to another index only when they select a new default index (such as
+``--index-url`` or uv's ``--default-index``) or pass ``--no-index``. Otherwise pipx keeps the recorded index options
+ahead of the new arguments, except any option the command gives again. For example,
+``pipx upgrade --pip-args=--no-cache-dir my-package`` still asks your index. A ``pipx runpip <venv> install`` that
+reinstalls the main package with index options (``--index-url``,
+``--extra-index-url``, ``--find-links``, ``--trusted-host``, ``--no-index``, or uv's ``--default-index``, ``--index``,
+``--index-strategy``, ``--allow-insecure-host``, ``--keyring-provider``) replaces the recorded ones with them; without
+index options the record stays. pipx resolves a relative ``--find-links`` (``-f``) path against the directory you ran
+``runpip`` from and records the absolute path, so after ``pipx runpip my-package install --no-index -f ./wheels
+my-package`` a later upgrade or reinstall reads the same ``wheels`` directory from wherever you start it.
+
+pipx rejects empty or whitespace-only paths in ``--pip-args`` before it runs the installer. It also rejects an empty
+``--find-links`` path before ``pipx runpip ENVIRONMENT install``. If an older environment has an empty path, commands
+such as ``pipx list`` can still read its metadata. Commands that reuse the path for installation or update checks
+report the error. Supply valid options with ``pipx upgrade --pip-args`` to replace the recorded options.
 
 Under the `uv <https://github.com/astral-sh/uv>`__ backend, pipx passes ``--index-url`` (``-i``) to uv as
 ``--default-index``, so it replaces a default index

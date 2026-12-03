@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+from dataclasses import replace
 from threading import Barrier, Event
 from typing import TYPE_CHECKING, Final, ParamSpec, TypeVar
 
@@ -365,6 +366,26 @@ def test_upgrade_all_with_index_args(mocker: MockerFixture) -> None:
         check.call_count,
         "--index-url=https://example.com" in check.call_args.args[0],
     ) == (0, 1, True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_checks_recorded_index_with_other_pip_args(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(metadata.main_package, pip_args=["--index-url", "https://example.com", "--pre"])
+    metadata.write()
+    check: Final[MockType] = mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=["pip", "list"], returncode=0, stdout="[]", stderr=""),
+    )
+
+    assert (
+        run_pipx_cli(["upgrade-all", "--pip-args=--no-cache-dir"]),
+        check.call_count,
+        "https://example.com" in check.call_args.args[0],
+        "--pre" in check.call_args.args[0],
+    ) == (0, 1, True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

@@ -285,6 +285,19 @@ def test_install_all_restores_recorded_args(
     ) == (["--system-site-packages"], expected_pip_args, expected_pip_args)
 
 
+def test_install_all_pip_args_keep_recorded_index(
+    make_snapshot: Callable[[list[list[str]]], Path], package_cache_dir: Path
+) -> None:
+    index_args: Final[list[str]] = ["--no-index", f"--find-links={package_cache_dir}"]
+    spec_file: Final[Path] = make_snapshot([
+        ["install", f"--pip-args={' '.join(index_args)} --no-cache-dir", "pycowsay"],
+    ])
+
+    assert not run_pipx_cli(["install-all", "--pip-args=--no-compile", str(spec_file)])
+
+    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.pip_args == [*index_args, "--no-compile"]
+
+
 def test_install_all_leaves_directory_named_in_recorded_venv_args(
     tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path]
 ) -> None:

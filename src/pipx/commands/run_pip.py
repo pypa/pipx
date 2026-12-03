@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 __lazy_modules__ = [
+    "contextlib",
     "packaging.utils",
     "pathlib",
+    "pipx.backends",
     "pipx.commands.common",
     "pipx.commands.transaction",
     "pipx.options",
@@ -12,11 +14,13 @@ __lazy_modules__ = [
     "pipx.venv",
 ]
 
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
+from pipx.backends import PIP
 from pipx.commands.common import get_expected_venv_resource_paths, package_name_from_spec, remove_stale_venv_resources
 from pipx.commands.transaction import preserve_venv, runs_from_venv
 from pipx.options import BackendOptions
@@ -38,26 +42,35 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
     :param pip_args: the arguments to pass to pip.
     :param verbose: show the output of pip.
     :returns: the exit code of pip.
-    :raises PipxError: when the environment has no interpreter.
+    :raises PipxError: when the environment has no interpreter or an index path is empty.
     """
     venv: Final[Venv] = Venv(venv_dir, verbose=verbose)
     if not venv.python_path.exists():
         msg = f"pipx has no venv for {package!r}; run 'pipx list' to see the installed packages"
         raise PipxError(msg)
-    venv.verbose = True
     installs: Final[bool] = pip_args[:1] == ["install"]
-    previous_resource_paths: Final[set[Path]] = (
-        get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir, include_legacy_app_links=True)
+    index_args: Final[list[str]] = (
+        absolute_path_pip_args(
+            extract_index_options(pip_args[1:], split_short_equals=venv.backend_name != PIP), Path.cwd()
+        )
         if installs
-        else set()
+        else []
     )
+    venv.verbose = True
+    previous_resource_paths: set[Path] = set()
+    if installs:
+        # Broken resource metadata must not prevent a direct pip invocation.
+        with suppress(AttributeError, TypeError):
+            previous_resource_paths = get_expected_venv_resource_paths(
+                venv, CTX.bin_dir, CTX.man_dir, include_legacy_app_links=True
+            )
     # pip may change the pipx running this, which keeps importing its own version from the copy
     with preserve_venv(venv_dir, enabled=runs_from_venv(venv_dir)):
         exit_code: Final[ExitCode] = venv.run_pip_get_exit_code(pip_args)
     if (
         exit_code == 0
         and installs
-        and _sync_main_package_metadata_after_runpip_install(venv, pip_args)
+        and _sync_main_package_metadata_after_runpip_install(venv, pip_args, index_args)
         and previous_resource_paths
     ):
         remove_stale_venv_resources(
@@ -66,7 +79,7 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
     return exit_code
 
 
-def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str]) -> bool:
+def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str], index_args: list[str]) -> bool:
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     if main_package.package is None:
         return False
@@ -85,7 +98,7 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
         venv.update_package_metadata(
             package_name=main_package.package,
             package_or_url=package_spec,
-            pip_args=_updated_main_package_pip_args(main_package.pip_args, pip_args, editable=editable),
+            pip_args=_updated_main_package_pip_args(main_package.pip_args, index_args, editable=editable),
             exposure=main_package.exposure,
             is_main_package=True,
             pinned=main_package.pinned,
@@ -94,14 +107,11 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
     return False
 
 
-def _updated_main_package_pip_args(
-    existing_pip_args: list[str], runpip_args: list[str], *, editable: bool
-) -> list[str]:
+def _updated_main_package_pip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
     pip_args = [arg for arg in existing_pip_args if arg not in {"-e", "--editable"}]
-    # pip resolved the new spec on the indexes this command named, so upgrade and reinstall must ask the same ones; it
-    # read relative paths from the caller's directory, while pipx reads a recorded relative path against the venv
-    if index_args := extract_index_options(runpip_args):
-        pip_args = replace_index_options(pip_args, absolute_path_pip_args(index_args, Path.cwd()))
+    # Upgrade and reinstall must use the same indexes as the latest install.
+    if index_args:
+        pip_args = replace_index_options(pip_args, index_args)
     if editable:
         pip_args.append("--editable")
     return pip_args
