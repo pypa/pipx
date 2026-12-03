@@ -6,7 +6,6 @@ import sys
 import traceback
 from email.message import Message
 from http.client import HTTPResponse
-from pathlib import Path
 from typing import TYPE_CHECKING, Final
 from urllib.error import URLError
 from zipfile import ZipFile
@@ -29,6 +28,7 @@ from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
 
@@ -371,7 +371,7 @@ def test_local_script_ignores_unreadable_file_without_suffix(tmp_path: Path) -> 
     [
         pytest.param(lambda _: None, FileNotFoundError, id="missing"),
         # opening a directory raises IsADirectoryError on POSIX and PermissionError on Windows
-        pytest.param(Path.mkdir, OSError, id="directory"),
+        pytest.param(lambda path: path.mkdir(), OSError, id="directory"),
         pytest.param(lambda path: path.write_bytes(b"print('caf\xe9')\n"), UnicodeDecodeError, id="not-utf-8"),
         pytest.param(lambda path: path.write_bytes(b"\xef\xbb"), UnicodeDecodeError, id="truncated-byte-order-mark"),
     ],
