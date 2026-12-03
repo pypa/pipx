@@ -59,9 +59,9 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.result import OutputMessage, OutputStream
 from pipx.trash import safe_unlink
-from pipx.util import PipxError, escape_control_chars, is_file_name, mkdir
+from pipx.util import PipxError, is_file_name, mkdir
 from pipx.venv import Venv, VenvContainer
-from pipx.wrap import pipx_wrap
+from pipx.wrap import escape_control_chars, pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence

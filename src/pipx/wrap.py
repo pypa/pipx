@@ -23,6 +23,18 @@ def pipx_wrap(text: str, subsequent_indent: str = "", *, keep_newlines: bool = F
     )
 
 
+def escape_control_chars(text: str) -> str:
+    """Replace non-printable characters with Python escape sequences so terminal output stays literal.
+
+    :param text: the text to prepare for terminal output.
+    :returns: the text with non-printable characters replaced by escape sequences.
+    """
+    if text.isprintable():
+        return text
+    return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
 __all__ = [
+    "escape_control_chars",
     "pipx_wrap",
 ]

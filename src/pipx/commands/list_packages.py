@@ -12,8 +12,8 @@ __lazy_modules__ = [
     "pipx.paths",
     "pipx.pipx_metadata_file",
     "pipx.self_install",
-    "pipx.util",
     "pipx.venv",
+    "pipx.wrap",
 ]
 
 import json
@@ -28,8 +28,8 @@ from pipx.commands.transaction import is_unfinished
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import JsonEncoderHandlesPath, PipxMetadata
 from pipx.self_install import backs_self_managed_venv
-from pipx.util import escape_control_chars
 from pipx.venv import Venv, VenvContainer
+from pipx.wrap import escape_control_chars
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator, Iterable

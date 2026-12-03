@@ -10,6 +10,7 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.util",
     "pipx.venv",
+    "pipx.wrap",
 ]
 
 from concurrent.futures import ThreadPoolExecutor
@@ -35,8 +36,9 @@ from pipx.result import (
     OutputMessage,
     OutputStream,
 )
-from pipx.util import PipxError, escape_control_chars
+from pipx.util import PipxError
 from pipx.venv import Venv, VenvContainer
+from pipx.wrap import escape_control_chars
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence

@@ -87,9 +87,9 @@ from pipx.result import (
 )
 from pipx.script import script_name_from_spec
 from pipx.trash import rmdir
-from pipx.util import PipxError, escape_control_chars
+from pipx.util import PipxError
 from pipx.venv import Venv, VenvContainer
-from pipx.wrap import pipx_wrap
+from pipx.wrap import escape_control_chars, pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
