@@ -31,6 +31,9 @@ rebuilding the environment. Run it on an exposed environment to restore a link y
 own already sits at a target path, pipx leaves it in place, links the rest, and exits with ``1``. Move that file away
 and run ``pipx expose`` again to link the skipped resource.
 
+If a recorded resource path is outside the current environment, for example after moving the pipx home directory,
+``pipx expose`` refuses to link any resources and asks you to reinstall the environment.
+
 ***************************
  Expose a dependency's apps
 ***************************

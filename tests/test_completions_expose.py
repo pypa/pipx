@@ -221,6 +221,27 @@ def test_expose_restores_the_completion_scripts(completion_wheel: str) -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_expose_rejects_outside_completion(
+    completion_wheel: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", completion_wheel])
+    assert not run_pipx_cli(["unexpose", "local-completion"])
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "local-completion")
+    paths = metadata.main_package.resources.completion_paths
+    path = paths[0]
+    outside = tmp_path / path.parent.parent.name / path.parent.name / path.name
+    outside.parent.mkdir(parents=True)
+    outside.touch()
+    paths[0] = outside
+    metadata.write()
+
+    assert run_pipx_cli(["expose", "local-completion"]) == 1
+
+    assert "outside" in capsys.readouterr().err
+    assert not list(CTX.completion_dir.rglob("*local-completion*"))
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_removes_a_stale_completion_link(completion_wheel: str) -> None:
     assert not run_pipx_cli(["install", completion_wheel])
     source: Final[Path] = CTX.venvs / "local-completion" / "share" / "bash-completion" / "completions" / "orphan"

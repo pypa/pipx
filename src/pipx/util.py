@@ -147,6 +147,23 @@ def is_file_name(name: str) -> bool:
     return name not in {"", ".."} and Path(name).name == name
 
 
+def is_venv_resource_path(path: Path, directory: Path) -> bool:
+    """Check that the recorded resource entry is in the current environment directory.
+
+    The entry itself may be a symlink, such as when uv links installed files to its cache.
+
+    :param path: the recorded resource path.
+    :param directory: the corresponding resource directory in the environment.
+    :returns: whether the recorded entry and its parent directory stay under the resource directory.
+    """
+    if not path.parent.is_relative_to(directory) or ".." in path.relative_to(directory).parts:
+        return False
+    try:
+        return path.parent.resolve().is_relative_to(directory.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def reject_empty_index(pip_args: Sequence[str]) -> None:
     """Refuse an index argument that has no value.
 
@@ -173,6 +190,7 @@ __all__ = [
     "get_pypackage_bin_path",
     "get_venv_paths",
     "is_file_name",
+    "is_venv_resource_path",
     "mkdir",
     "open_owner_only",
     "read_pth_file",
