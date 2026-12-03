@@ -521,6 +521,35 @@ def test_shared_libs_upgrade_under_cooldown_filters_by_upload_time(upgrade_subpr
     ]
 
 
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(["--editable", "--target=~"], ["install", "--upgrade", "pip >= 26.2.2"], id="long-separated"),
+        pytest.param(["-qe", "--target=~"], ["install", "--upgrade", "-q", "pip >= 26.2.2"], id="short-clustered"),
+        pytest.param(
+            ["--edit", "--target=~", "--pre"],
+            ["install", "--upgrade", "--pre", "pip >= 26.2.2"],
+            id="abbreviated",
+        ),
+    ],
+)
+def test_shared_libs_upgrade_drops_editable_with_value(
+    upgrade_subprocess: MockType, pip_args: list[str], expected: list[str]
+) -> None:
+    shared_libs.SHARED_LIBS.upgrade(pip_args=pip_args, verbose=True, raises=True)
+
+    assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [expected]
+
+
+def test_shared_libs_upgrade_under_cooldown_drops_bare_editable(upgrade_subprocess: MockType) -> None:
+    with shared_pip_cooldown(7):
+        shared_libs.SHARED_LIBS.upgrade(pip_args=["--editable"], verbose=True, raises=True)
+
+    assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
+        ["install", "--upgrade", "--uploaded-prior-to", "P7D", "pip >= 26.2.2"]
+    ]
+
+
 @pytest.mark.usefixtures("pipx_ultra_temp_env")
 def test_shared_libs_create_under_cooldown_keeps_floor_when_index_lacks_upload_times() -> None:
     with shared_pip_cooldown(7):

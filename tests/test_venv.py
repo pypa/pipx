@@ -305,3 +305,27 @@ def test_install_from_bootstrap_venv_records_interpreter_outside_it(tmp_path: Pa
     recorded: Final[Path | None] = PipxMetadata(CTX.venvs / "pycowsay").source_interpreter
     assert recorded is not None
     assert (recorded.is_file(), recorded.is_relative_to(bootstrap)) == (True, False)
+
+
+def test_install_locked_package_drops_editable_with_value(mocker: MockerFixture, tmp_path: Path) -> None:
+    (root := tmp_path / "venv").mkdir()
+    (root / "pyvenv.cfg").touch()
+    (project := tmp_path / "project").mkdir()
+    (lock_file := tmp_path / "pylock.toml").write_text("", encoding="utf-8")
+    venv: Final[Venv] = Venv(root)
+    backend: Final[MockType] = mocker.create_autospec(Backend, instance=True)
+    backend.cooldown_args.return_value = []
+    backend.install_lock.return_value = subprocess.CompletedProcess(["pip", "install"], 1, stdout="", stderr="")
+    mocker.patch("pipx.venv.get_backend", autospec=True, return_value=backend)
+
+    with pytest.raises(PipxError, match="Error installing packages from"):
+        venv.install_package(
+            package_name="project",
+            package_or_url=str(project),
+            pip_args=["--editable", "--target=~"],
+            exposure=ExposureOptions(),
+            is_main_package=True,
+            lock_file=lock_file,
+        )
+
+    assert backend.install_lock.call_args.kwargs["pip_args"] == []

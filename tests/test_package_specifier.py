@@ -510,6 +510,35 @@ def test_parse_specifier_for_install_warns(
 
 
 @pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(["--editable", "--target=~"], [], id="long-separated"),
+        pytest.param(["--editable=--target=~"], [], id="long-equals"),
+        pytest.param(["--edit", "--target=~"], [], id="abbreviated"),
+        pytest.param(["--e", "--target=~"], [], id="ambiguous-prefix"),
+        pytest.param(["-e", "--target=~"], [], id="short-separated"),
+        pytest.param(["-e--target=~"], [], id="short-attached"),
+        pytest.param(["-qe", "--target=~"], ["-q"], id="short-clustered"),
+        pytest.param(["--no-cache-dir", "--editable", "--target=~", "--pre"], ["--no-cache-dir", "--pre"], id="middle"),
+    ],
+)
+def test_parse_specifier_for_install_drops_editable_with_value(
+    pip_args: list[str], expected: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    assert (parse_specifier_for_install("pycowsay", pip_args), "Ignoring --editable" in caplog.text) == (
+        ("pycowsay", expected),
+        True,
+    )
+
+
+def test_parse_specifier_for_install_keeps_editable_value_of_other_option(caplog: pytest.LogCaptureFixture) -> None:
+    assert (
+        parse_specifier_for_install("pycowsay", ["--config-settings", "--editable"]),
+        "Ignoring --editable" in caplog.text,
+    ) == (("pycowsay", ["--config-settings", "--editable"]), False)
+
+
+@pytest.mark.parametrize(
     ("package_path", "extras", "pip_args"),
     [
         pytest.param("src/pipx", "", ["--editable"], id="editable-path"),

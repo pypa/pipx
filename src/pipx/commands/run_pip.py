@@ -19,7 +19,13 @@ from packaging.utils import canonicalize_name
 from pipx.commands.common import package_name_from_spec
 from pipx.commands.transaction import preserve_venv, runs_from_venv
 from pipx.options import BackendOptions
-from pipx.package_specifier import absolute_path_pip_args, extract_index_options, install_specs, replace_index_options
+from pipx.package_specifier import (
+    absolute_path_pip_args,
+    extract_index_options,
+    install_specs,
+    replace_index_options,
+    without_editable_pip_args,
+)
 from pipx.util import PipxError
 from pipx.venv import Venv
 
@@ -81,7 +87,7 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
 def _updated_main_package_pip_args(
     existing_pip_args: list[str], runpip_args: list[str], *, editable: bool
 ) -> list[str]:
-    pip_args = [arg for arg in existing_pip_args if arg not in {"-e", "--editable"}]
+    pip_args = without_editable_pip_args(existing_pip_args)
     # pip resolved the new spec on the indexes this command named, so upgrade and reinstall must ask the same ones; it
     # read relative paths from the caller's directory, while pipx reads a recorded relative path against the venv
     if index_args := extract_index_options(runpip_args):

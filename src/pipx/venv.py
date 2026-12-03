@@ -63,6 +63,7 @@ from pipx.package_specifier import (
     parse_specifier_for_metadata,
     recordable_pip_args,
     valid_pypi_name,
+    without_editable_pip_args,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -550,7 +551,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 venv_root=self.root,
                 venv_python=self._installer_python,
                 lock_file=lock_file,
-                pip_args=[argument for argument in pip_args if argument != "--editable"],
+                pip_args=without_editable_pip_args(pip_args),
                 verbose=self.verbose,
             )
         if process.returncode:

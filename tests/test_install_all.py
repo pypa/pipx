@@ -627,3 +627,22 @@ def test_install_all_gives_shared_man_page_to_the_first_venv(
     assert not run_pipx_cli(["install-all", str(spec_file)])
 
     assert (CTX.man_dir / "man6" / "pycowsay.6").resolve().is_relative_to(first)
+
+
+@pytest.mark.parametrize("backend", [pytest.param("uv", id="uv"), pytest.param("pip", id="pip")])
+def test_install_all_drops_target_after_editable(
+    make_snapshot: Callable[[list[list[str]]], Path], tmp_path: Path, backend: str
+) -> None:
+    spec_file: Final[Path] = make_snapshot([["install", "--backend", backend, "pycowsay"]])
+    target_dir: Final[Path] = tmp_path / "target"
+    spec = json.loads(spec_file.read_text(encoding="utf-8"))
+    spec["venvs"]["pycowsay"]["metadata"]["main_package"]["pip_args"] = ["--editable", f"--target={target_dir}"]
+    spec_file.write_text(json.dumps(spec), encoding="utf-8")
+
+    exit_code: Final[int] = run_pipx_cli(["install-all", str(spec_file)])
+
+    assert (exit_code, target_dir.exists(), PipxMetadata(CTX.venvs / "pycowsay").main_package.pip_args) == (
+        0,
+        False,
+        [],
+    )

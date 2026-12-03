@@ -194,6 +194,7 @@ _PIP_ONE_SHOT_OPTIONS: Final[frozenset[str]] = frozenset({
     "--local-log",
     "--cache-dir",
 })
+_PIP_EDITABLE_OPTIONS: Final[frozenset[str]] = frozenset({"-e", "--editable"})
 # recorded options naming what to install from, what to trust or where uv reads its configuration, by file or
 # directory
 _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
@@ -235,10 +236,10 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
     :param pip_args: the pip arguments of the install.
     :returns: the package or URL to install, and the pip arguments.
     """
-    pip_args = pip_args.copy()
     parsed_package: Final[_ParsedPackage] = _parse_specifier(package_spec)
     package_or_url: Final[str] = _parsed_package_to_package_or_url(parsed_package, remove_version_specifiers=False)
-    if "--editable" in pip_args and not isinstance(parsed_package, _LocalPath):
+    arguments: list[_PipArgument] = _parse_pip_args(pip_args)
+    if not isinstance(parsed_package, _LocalPath) and len(filtered := _without_editable(arguments)) != len(arguments):
         _LOGGER.warning(
             pipx_wrap(
                 f"""
@@ -249,9 +250,9 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
                 subsequent_indent=" " * 4,
             )
         )
-        pip_args.remove("--editable")
+        arguments = filtered
 
-    return package_or_url, absolute_path_pip_args(pip_args, Path.cwd())
+    return package_or_url, _render(_absolute_paths(arguments, Path.cwd()))
 
 
 def _parse_specifier(package_spec: str) -> _ParsedPackage:
@@ -358,44 +359,6 @@ def _package_or_url_from_pep508(requirement: Requirement, *, remove_version_spec
     if remove_version_specifiers:
         requirement.specifier = SpecifierSet("")
     return str(requirement)
-
-
-def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
-    """Make the local paths in pip arguments absolute, relative to a base directory.
-
-    :param pip_args: the pip arguments.
-    :param base: the directory that relative paths are resolved against.
-    :returns: the pip arguments with absolute paths.
-    """
-    return _render(_absolute_paths(_parse_pip_args(pip_args), base))
-
-
-def _render(arguments: Iterable[_PipArgument]) -> list[str]:
-    return [token for argument in arguments for token in argument.tokens]
-
-
-def _absolute_paths(arguments: list[_PipArgument], base: Path) -> list[_PipArgument]:
-    # --group takes a group name, with an optional pyproject.toml path in front of it
-    return [
-        replace(argument, value=_absolute_path_value(argument.value, base))
-        if argument.value is not None
-        and argument.name != "--group"
-        and (argument.name in _PIP_ONE_SHOT_OPTIONS or argument.name in _PIP_SOURCE_PATH_OPTIONS)
-        else argument
-        for argument in arguments
-    ]
-
-
-def _absolute_path_value(value: str, base: Path) -> str:
-    try:
-        scheme: Final[str] = urllib.parse.urlsplit(value).scheme
-    except ValueError:
-        msg = f"Unable to parse pip argument: {redact_url_credentials(value)}"
-        raise PipxError(msg) from None
-    # pip writes --report - to stdout
-    if value == "-" or scheme:
-        return value
-    return str((base / Path(value).expanduser()).resolve())
 
 
 def _parse_pip_args(pip_args: list[str]) -> list[_PipArgument]:
@@ -534,6 +497,67 @@ class _PipArgument:
         return [f"{self.name}{self.separator}{self.value}"]
 
 
+def _without_editable(arguments: list[_PipArgument]) -> list[_PipArgument]:
+    return [argument for argument in arguments if not _may_name(argument, _PIP_EDITABLE_OPTIONS)]
+
+
+def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
+    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
+    return argument.name in options or (
+        argument.value is not None
+        and argument.name.startswith("--")
+        and _long_option_name(argument.name) is None
+        and bool(_prefixed_options(argument.name, options))
+    )
+
+
+def _render(arguments: Iterable[_PipArgument]) -> list[str]:
+    return [token for argument in arguments for token in argument.tokens]
+
+
+def _absolute_paths(arguments: list[_PipArgument], base: Path) -> list[_PipArgument]:
+    # --group takes a group name, with an optional pyproject.toml path in front of it
+    return [
+        replace(argument, value=_absolute_path_value(argument.value, base))
+        if argument.value is not None
+        and argument.name != "--group"
+        and (argument.name in _PIP_ONE_SHOT_OPTIONS or argument.name in _PIP_SOURCE_PATH_OPTIONS)
+        else argument
+        for argument in arguments
+    ]
+
+
+def _absolute_path_value(value: str, base: Path) -> str:
+    try:
+        scheme: Final[str] = urllib.parse.urlsplit(value).scheme
+    except ValueError:
+        msg = f"Unable to parse pip argument: {redact_url_credentials(value)}"
+        raise PipxError(msg) from None
+    # pip writes --report - to stdout
+    if value == "-" or scheme:
+        return value
+    return str((base / Path(value).expanduser()).resolve())
+
+
+def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
+    """Make the local paths in pip arguments absolute, relative to a base directory.
+
+    :param pip_args: the pip arguments.
+    :param base: the directory that relative paths are resolved against.
+    :returns: the pip arguments with absolute paths.
+    """
+    return _render(_absolute_paths(_parse_pip_args(pip_args), base))
+
+
+def without_editable_pip_args(pip_args: list[str]) -> list[str]:
+    """Return the pip arguments without ``--editable`` options and their values.
+
+    :param pip_args: the pip arguments.
+    :returns: the pip arguments without editable options.
+    """
+    return _render(_without_editable(_parse_pip_args(pip_args)))
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Pep508:
     requirement: Requirement
@@ -578,16 +602,6 @@ def recordable_pip_args(pip_args: list[str]) -> list[str]:
 
 def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
     return [argument for argument in arguments if not _may_name(argument, _PIP_ONE_SHOT_OPTIONS)]
-
-
-def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
-    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
-    )
 
 
 def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
@@ -1143,4 +1157,5 @@ __all__ = [
     "valid_pypi_name",
     "wheel_project_name",
     "with_recorded_index",
+    "without_editable_pip_args",
 ]
