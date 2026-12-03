@@ -1072,9 +1072,11 @@ def extract_index_options(pip_args: list[str], *, split_short_equals: bool = Tru
     return _split_index_options(pip_args, split_short_equals=split_short_equals)[0]
 
 
-def _split_index_options(pip_args: list[str], *, split_short_equals: bool = True) -> tuple[list[str], list[str]]:
+def _split_index_options(
+    pip_args: list[str], connection_options: frozenset[str] = frozenset(), *, split_short_equals: bool = True
+) -> tuple[list[str], list[str]]:
     # pip's and uv's spellings, since a uv environment records options as uv pip install accepts them
-    value_options: Final[frozenset[str]] = frozenset({
+    options: Final[frozenset[str]] = frozenset({
         "-f",
         "-i",
         "--allow-insecure-host",
@@ -1085,18 +1087,40 @@ def _split_index_options(pip_args: list[str], *, split_short_equals: bool = True
         "--index-strategy",
         "--index-url",
         "--keyring-provider",
+        "--no-index",
         "--pypi-url",
         "--trusted-host",
+        *connection_options,
     })
     index_args: Final[list[str]] = []
     other_args: Final[list[str]] = []
     for argument in _parse_pip_args(pip_args, split_short_equals=split_short_equals):
-        if argument.name in value_options and argument.value is None:
+        is_index: Final[bool] = argument.name in options
+        if is_index and argument.value is None and argument.name not in _LONG_FLAGS:
             msg = f"Missing value for {argument.name!r} in --pip-args."
             raise PipxError(msg)
-        is_index: bool = argument.name in value_options or argument.name == "--no-index"
         (index_args if is_index else other_args).extend(argument.tokens)
     return index_args, other_args
+
+
+def extract_index_connection_options(pip_args: list[str]) -> list[str]:
+    """Select index and connection options for an update check.
+
+    :param pip_args: the install arguments.
+    :returns: the index and connection options in their original order.
+    :raises PipxError: when an option is missing its value.
+    """
+    connection_options: Final[frozenset[str]] = frozenset({
+        "--cert",
+        "--client-cert",
+        "--default-timeout",
+        "--isolated",
+        "--no-proxy-env",
+        "--proxy",
+        "--retries",
+        "--timeout",
+    })
+    return _split_index_options(pip_args, connection_options)[0]
 
 
 def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[str]:
@@ -1143,6 +1167,7 @@ __all__ = [
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",
+    "extract_index_connection_options",
     "extract_index_options",
     "fix_package_name",
     "get_extras",
