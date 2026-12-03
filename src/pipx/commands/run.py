@@ -73,6 +73,7 @@ if TYPE_CHECKING:
 
     from pipx.constants import FetchPythonOptions
     from pipx.options import RunOptions
+    from pipx.pipx_metadata_file import PackageInfo
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -252,7 +253,7 @@ def _run_script(
                 cooldown_days=cooldown_days,
             )
             with _running_uv_script_venv(
-                Venv(script_venv_dir, backend=options.backend), use_cache=options.use_cache, refresh=options.refresh
+                script_venv_dir, use_cache=options.use_cache, refresh=options.refresh
             ) as run_venv_dir:
                 run_script_via_uv_run(
                     script_source,
@@ -288,8 +289,8 @@ def _run_script(
     )
     with _locked_venv_cache(venv_dir):
         _prepare_venv_cache(venv_dir, use_cache=options.use_cache, refresh=options.refresh)
-        venv = Venv(venv_dir, backend=options.backend)
         if venv_dir.exists():
+            venv = Venv(venv_dir, backend=options.backend)
             _LOGGER.info("Reusing cached venv %s", venv_dir)
         else:
             venv = Venv(venv_dir, python=python, verbose=options.verbose, backend=options.backend)
@@ -471,14 +472,13 @@ def _write_cache_secret(secret_path: Path) -> bytes:
 
 
 @contextmanager
-def _running_uv_script_venv(venv: Venv, *, use_cache: bool, refresh: bool) -> Generator[Path]:
+def _running_uv_script_venv(venv_dir: Path, *, use_cache: bool, refresh: bool) -> Generator[Path]:
     from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     # on Windows exec_app waits for the script, so holding the cache lock across it would block every concurrent run of
     # this script, including one the script starts itself; a lock file of each run's own lets those through while
     # keeping a wipe or an expiry sweep away from an environment a script still runs in, and uv locks the environment
     # while it syncs
-    venv_dir: Final[Path] = venv.root
     with _locked_venv_cache(venv_dir):
         if _in_use(venv_dir) and (refresh or not use_cache):
             if refresh and venv_dir.is_dir():
@@ -568,14 +568,10 @@ def _remove_expired_venv(venv_dir: Path) -> None:
 
 
 def _prepare_venv_cache(venv_dir: Path, *, use_cache: bool, refresh: bool) -> None:
-    if not venv_dir.exists():
+    if (use_cache and not refresh) or not venv_dir.exists():
         return
-    if refresh:
-        _LOGGER.info("Refreshing cached venv %s", venv_dir)
-        rmdir(venv_dir)
-    elif not use_cache:
-        _LOGGER.info("Removing cached venv %s", venv_dir)
-        rmdir(venv_dir)
+    _LOGGER.info("%s cached venv %s", "Refreshing" if refresh else "Removing", venv_dir)
+    rmdir(venv_dir)
 
 
 def run_package(
@@ -641,11 +637,14 @@ def run_package(
     with _locked_venv_cache(venv_dir):
         _prepare_venv_cache(venv_dir, use_cache=options.use_cache, refresh=options.refresh)
         venv = Venv(venv_dir, backend=options.backend)
-        if infer_app_name and (cached := venv.pipx_metadata.main_package).package is not None:
+        cached: Final[PackageInfo] = venv.pipx_metadata.main_package
+        if infer_app_name and cached.package is not None:
             app, app_filename = _app_names(cached.package)
-            if len(cached.resources.apps) == 1 and not venv.has_app(app, app_filename, app_inferred=True):
-                app, app_filename = _app_names(cached.resources.apps[0])
-        if venv.has_app(app, app_filename, app_inferred=infer_app_name):
+        cache_has_app = venv.has_app(app, app_filename, app_inferred=infer_app_name)
+        if not cache_has_app and infer_app_name and cached.package is not None and len(cached.resources.apps) == 1:
+            app, app_filename = _app_names(cached.resources.apps[0])
+            cache_has_app = venv.has_app(app, app_filename, app_inferred=True)
+        if cache_has_app:
             _LOGGER.info("Reusing cached venv %s", venv_dir)
         else:
             _LOGGER.info("venv location is %s", venv_dir)
