@@ -24,6 +24,7 @@ from pipx.package_specifier import (
     changeable_recorded_source,
     extract_index_options,
     kept_recorded_pip_args,
+    reject_empty_path_options,
     valid_pypi_name,
 )
 from pipx.result import (
@@ -262,7 +263,9 @@ def _collect_outdated(
     package_infos: dict[str, PackageInfo],
 ) -> tuple[list[_OutdatedPackage], list[_FailedEnvironment]]:
     try:
-        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(list(index_args), package_infos))
+        arguments = list(index_args)
+        reject_empty_path_options(arguments)
+        outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(arguments, package_infos))
     except PipxError as error:
         return [], [_FailedEnvironment(environment=venv.name, error=str(error))]
     return [
