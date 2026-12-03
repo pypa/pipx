@@ -533,13 +533,12 @@ def test_expose_app_refuses_win32_trailing_dot_shadow(
 @SKIP_IF_WINDOWS
 @pytest.mark.parametrize(
     ("name", "copies"),
-    [pytest.param("example", ["example"], id="ordinary"), pytest.param("reserved.py", [], id="shadowed")],
+    [pytest.param("example", ["example"], id="ordinary"), pytest.param("json.py", [], id="shadowed")],
 )
 def test_expose_checks_the_resolved_copy_name(
     tmp_path: Path, mocker: MockerFixture, name: str, copies: list[str]
 ) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
-    mocker.patch.object(sys, "stdlib_module_names", sys.stdlib_module_names | {"reserved"})
     (source := tmp_path / "source" / name).parent.mkdir()
     source.touch()
     (alias := source.parent / "alias").symlink_to(source)

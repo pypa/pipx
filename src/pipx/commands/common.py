@@ -508,7 +508,8 @@ def expose_resources_globally(
 
 
 def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool:
-    if (module := _shadowed_module(name, path)) is None:
+    # Win32 trims the final component. Fold case for case-relaxed Windows import lookups.
+    if (module := _shadowed_module(name.rstrip(". ").lower() if WINDOWS else name, path)) is None:
         return False
     _LOGGER.warning(
         "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import "
@@ -525,16 +526,10 @@ def _shadowed_module(name: str, path: Path) -> str | None:
     # a script started from the bin dir, such as pip's pipx launcher, searches that dir first, and the launcher imports
     # re (and through it enum, functools and more) and then pipx itself before pipx can drop the entry from sys.path
     shadowed: Final[frozenset[str]] = frozenset({*sys.stdlib_module_names, "pipx"})
-    # Win32 trims the final component, and Python on Windows accepts case-insensitive import suffixes.
-    effective: Final[str] = name.rstrip(". ").lower() if WINDOWS else name
     if path.is_dir():
-        return effective if effective in shadowed else None
+        return name if name in shadowed else None
     return next(
-        (
-            module
-            for suffix in all_suffixes()
-            if (module := effective.removesuffix(suffix)) != effective and module in shadowed
-        ),
+        (module for suffix in all_suffixes() if (module := name.removesuffix(suffix)) != name and module in shadowed),
         None,
     )
 
