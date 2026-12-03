@@ -174,6 +174,9 @@ older versions. Bootstrap it through a throwaway virtual environment in a fresh 
 ``/tmp/bootstrap``: on a shared host another user can create it first and plant code that every Python process started
 from the bootstrap runs, including the ``sudo`` step below.
 
+On Unix, pipx uses the environment directory name, with the recorded install suffix when present, to recognize its
+self-managed environment. Keep the environment directory name when moving its parent directory.
+
 After this, ``pipx upgrade pipx`` upgrades pipx like any other managed app. On Windows, pipx cannot delete its own
 running executable, so it moves locked files to a trash directory and cleans them up on the next run.
 
