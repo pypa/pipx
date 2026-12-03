@@ -258,6 +258,11 @@ def _parse_specifier(package_spec: str) -> _ParsedPackage:
     # match pip's PyPI precedence by checking local paths only for names that PyPI rejects
     if (valid_pep508 := _requirement(package_spec)) is not None:
         if not _is_archive_name(valid_pep508.name):
+            # packaging keeps a scheme-less direct reference (`demo@main` is the name demo and the URL main). The same
+            # rule as a bare URL applies: uv would build that URL as a path relative to the working directory.
+            if valid_pep508.url is not None and not _requirement_url_is_installable(valid_pep508.url):
+                msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"
+                raise PipxError(msg)
             return _Pep508(requirement=valid_pep508)
         if not (package_path := Path(valid_pep508.name).expanduser()).exists():
             msg = f"{package_path} does not exist"
@@ -273,9 +278,7 @@ def _parse_specifier(package_spec: str) -> _ParsedPackage:
     except ValueError:
         msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"
         raise PipxError(msg) from None
-    if parsed_url.scheme and (
-        parsed_url.netloc or (parsed_url.scheme in {"file", "git+file", "hg+file"} and parsed_url.path.startswith("/"))
-    ):
+    if _has_installable_scheme(parsed_url):
         return _Url(url=package_spec)
 
     package_path_str, package_extras_str = _split_path_extras(package_spec)
@@ -316,6 +319,14 @@ def _is_archive_name(name: str) -> bool:
     ))
 
 
+def _requirement_url_is_installable(url: str) -> bool:
+    try:
+        parsed_url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return _has_installable_scheme(parsed_url)
+
+
 def _split_path_extras(package_spec: str) -> tuple[str, str]:
     # a bracket can be part of a directory name, so only a trailing group on a path that does not exist is extras
     if Path(package_spec).expanduser().exists():
@@ -323,6 +334,16 @@ def _split_path_extras(package_spec: str) -> tuple[str, str]:
     if extras_match := _TRAILING_EXTRAS.search(package_spec):
         return extras_match["path"], extras_match["extras"]
     return package_spec, ""
+
+
+def _has_installable_scheme(parsed_url: urllib.parse.SplitResult) -> bool:
+    return bool(
+        parsed_url.scheme
+        and (
+            parsed_url.netloc
+            or (parsed_url.scheme in {"file", "git+file", "hg+file"} and parsed_url.path.startswith("/"))
+        )
+    )
 
 
 def _parsed_package_to_package_or_url(parsed_package: _ParsedPackage, *, remove_version_specifiers: bool) -> str:

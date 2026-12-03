@@ -5,6 +5,7 @@ from pipx.emojis import HAZARD
 __lazy_modules__ = [
     "packaging.utils",
     "pipx.backends.uv",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.subprocess_runner",
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING, Final, NoReturn
 from packaging.utils import canonicalize_name
 
 from pipx.backends.uv import PIP_TO_UV_INDEX_FLAGS, UvBackend, resolve_uv_binary
+from pipx.package_specifier import parse_specifier_for_install
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.subprocess_runner import exec_app
@@ -62,9 +64,13 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
     :param app: the app name.
     :param package_or_url: the package spec or URL to install.
     :param options: the options of the run.
-    :raises PipxError: when venv arguments are given, which ``uv tool run`` cannot take.
+    :raises PipxError: when venv arguments are given, which ``uv tool run`` cannot take, or a direct reference has no
+        URL scheme.
     """
     _reject_venv_args(options.venv_args)
+    _require_installable_spec(package_or_url)
+    for dependency in options.dependencies:
+        _require_installable_spec(dependency)
     if not options.lookup.no_path_check and (existing_app_path := which(app)):
         _LOGGER.warning(
             pipx_wrap(
@@ -104,6 +110,11 @@ def _reject_venv_args(venv_args: list[str]) -> None:
             "Use `pipx run --backend pip` if you need it, or drop it."
         )
         raise PipxError(msg)
+
+
+def _require_installable_spec(spec: str) -> None:
+    # install refuses a direct reference with no URL scheme; uv tool run would build it from the working directory
+    parse_specifier_for_install(spec, [])
 
 
 def translate_pip_args_for_uv(pip_args: list[str]) -> list[str]:
@@ -199,9 +210,12 @@ def run_script_via_uv_run(script_path: Path, venv_dir: Path, options: RunOptions
     :param script_path: the script to run, whose inline metadata may declare its requirements.
     :param venv_dir: the directory of the environment, unused by uv.
     :param options: the options of the run.
-    :raises PipxError: when venv arguments are given, which ``uv run`` cannot take.
+    :raises PipxError: when venv arguments are given, which ``uv run`` cannot take, or a direct reference has no URL
+        scheme.
     """
     _reject_venv_args(options.venv_args)
+    for dependency in options.dependencies:
+        _require_installable_spec(dependency)
     # uv searches for project config from --project, or else from the script's directory, which another account may own
     cmd: list[str] = [str(resolve_uv_binary()), "run", "--active", "--script", "--project", str(CTX.home)]
     if options.interpreter.python:

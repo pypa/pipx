@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from functools import partial
 from itertools import chain
@@ -231,6 +232,61 @@ def test_run_via_uv_tool_run_rejects_venv_args(tool_run: partial[NoReturn], venv
         tool_run(replace(_RUN_OPTIONS, venv_args=[venv_arg]))
 
     assert str(error.value).startswith(expected)
+
+
+@pytest.fixture
+def planted_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    # the issue repro: a checkout named like a branch and a release, each a project uv would build from the cwd
+    checkout = tmp_path / "untrusted-checkout"
+    markers = {name: checkout / name / "build-backend-ran" for name in ("main", "1.0")}
+    for marker in markers.values():
+        marker.parent.mkdir(parents=True)
+        (marker.parent / "pyproject.toml").write_text(
+            '[build-system]\nrequires = []\nbuild-backend = "planted_backend"\nbackend-path = ["."]\n',
+            encoding="utf-8",
+        )
+    monkeypatch.chdir(checkout)
+    return markers
+
+
+@pytest.mark.parametrize(
+    ("package_or_url", "dependencies", "rejected"),
+    [
+        pytest.param("demo@main", [], "demo@main", id="package-ref"),
+        pytest.param("demo", ["dep@1.0"], "dep@1.0", id="with-ref"),
+    ],
+)
+@pytest.mark.usefixtures("fake_uv")
+def test_run_via_uv_tool_run_rejects_schemeless_direct_reference(
+    exec_mock: MockType,
+    planted_refs: dict[str, Path],
+    package_or_url: str,
+    dependencies: list[str],
+    rejected: str,
+) -> None:
+    def record_exec(cmd: list[str], *_args: object, **_kwargs: object) -> NoReturn:
+        if "demo@main" in cmd:
+            planted_refs["main"].touch()
+        if "dep@1.0" in cmd:
+            planted_refs["1.0"].touch()
+        msg = "exec"
+        raise RuntimeError(msg)
+
+    exec_mock.side_effect = record_exec
+
+    with pytest.raises(PipxError, match=f"Unable to parse package spec: {re.escape(rejected)}"):
+        run_via_uv_tool_run("demo", package_or_url, replace(_RUN_OPTIONS, dependencies=dependencies))
+
+    exec_mock.assert_not_called()
+    assert not any(marker.exists() for marker in planted_refs.values())
+
+
+@pytest.mark.usefixtures("fake_uv")
+def test_run_script_via_uv_run_rejects_schemeless_with(exec_mock: MockType, script_run: partial[NoReturn]) -> None:
+    with pytest.raises(PipxError, match=r"Unable to parse package spec: dep@1\.0"):
+        script_run(replace(_RUN_OPTIONS, dependencies=["dep@1.0"]))
+
+    exec_mock.assert_not_called()
 
 
 @pytest.mark.parametrize(
