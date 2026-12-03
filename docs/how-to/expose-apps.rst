@@ -31,6 +31,10 @@ rebuilding the environment. Run it on an exposed environment to restore a link y
 own already sits at a target path, pipx leaves it in place, links the rest, and exits with ``1``. Move that file away
 and run ``pipx expose`` again to link the skipped resource.
 
+When inspecting a wheel installed on Windows, pipx uses the wheel's installed-file record to find companion files for
+its app launchers. For legacy installs without a wheel record, pipx looks beside the launcher by name. Reinstall an
+existing environment to refresh the companion paths recorded in its metadata.
+
 ***************************
  Expose a dependency's apps
 ***************************

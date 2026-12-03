@@ -70,11 +70,11 @@ def test_inspect_venv_skips_windows_companions_of_another_distribution(
 ) -> None:
     mocker.patch.object(venv_inspect, "WINDOWS", new=True)
     site_packages: Final[Path] = tmp_path / "site-packages"
-    _write_dist_info(site_packages, "root", ("helper", "planter"))
+    _write_dist_info(site_packages, "root", ("helper", "other"))
     _write_dist_info(site_packages, "helper")
-    _write_dist_info(site_packages, "planter")
+    _write_dist_info(site_packages, "other")
     (bin_path := tmp_path / "bin").mkdir()
-    for dist_name, files in ((owner, ("tool.exe",)), ("planter", ("tool-script.py", "tool.exe.manifest"))):
+    for dist_name, files in ((owner, ("tool.exe",)), ("other", ("tool-script.py", "tool.exe.manifest"))):
         for file in files:
             (bin_path / file).touch()
         record: str = "".join(f"../bin/{file},,\n" for file in files)
@@ -94,9 +94,11 @@ def test_inspect_venv_keeps_windows_companions_without_record(
     mocker.patch.object(venv_inspect, "WINDOWS", new=True)
     (egg_info := tmp_path / "site-packages" / "root.egg-info").mkdir(parents=True)
     (egg_info / "PKG-INFO").write_text("Name: root\nVersion: 1.0\n", encoding="utf-8")
-    (egg_info / "entry_points.txt").write_text("[console_scripts]\ntool = tool:main\n", encoding="utf-8")
+    (egg_info / "entry_points.txt").write_text(
+        "[console_scripts]\ntool = tool:main\nscript.cmd = tool:main\n", encoding="utf-8"
+    )
     (bin_path := tmp_path / "bin").mkdir()
-    for file in ("tool.exe", "tool-script.py", "tool.exe.manifest"):
+    for file in ("tool.exe", "tool-script.py", "tool.exe.manifest", "script.cmd", "script-script.py"):
         (bin_path / file).touch()
     venv_sys_path.append(str(tmp_path / "site-packages"))
 
@@ -105,8 +107,29 @@ def test_inspect_venv_keeps_windows_companions_without_record(
     )
 
     assert found.resources.app_paths == [
-        bin_path / name for name in ("tool.exe", "tool-script.py", "tool.exe.manifest")
+        bin_path / name for name in ("script.cmd", "tool.exe", "tool-script.py", "tool.exe.manifest")
     ]
+
+
+def test_inspect_venv_uses_windows_companions_from_wheel_record(
+    tmp_path: Path, venv_sys_path: list[str], mocker: MockerFixture
+) -> None:
+    mocker.patch.object(venv_inspect, "WINDOWS", new=True)
+    site_packages: Final[Path] = tmp_path / "site-packages"
+    _write_dist_info(site_packages, "root")
+    (site_packages / "root-1.0.dist-info" / "RECORD").write_text(
+        "../bin/tool.exe,,\n../bin/tool-script.py,,\n", encoding="utf-8"
+    )
+    (bin_path := tmp_path / "bin").mkdir()
+    for name in ("tool.exe", "tool-script.py", "tool.exe.manifest"):
+        (bin_path / name).touch()
+    venv_sys_path.append(str(site_packages))
+
+    found: Final[venv_inspect.VenvMetadata] = venv_inspect.inspect_venv(
+        "root", set(), bin_path, tmp_path / "python", tmp_path / "man"
+    )
+
+    assert found.resources.app_paths == [bin_path / "tool-script.py", bin_path / "tool.exe"]
 
 
 @pytest.fixture

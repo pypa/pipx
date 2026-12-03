@@ -1,2 +1,2 @@
-On Windows, pipx no longer exposes an ``APP-script.py`` or ``APP.exe.manifest`` that another distribution installed
-beside an app, which put a dependency's file in ``PIPX_BIN_DIR`` without ``--include-deps``.
+During Windows wheel inspection, pipx uses the installed-file record to select the distribution's launcher companion
+files, such as ``APP-script.py`` and ``APP.exe.manifest``.

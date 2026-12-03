@@ -539,17 +539,18 @@ def _get_man_section_from_data_files_target(target_dir: str) -> str | None:
 
 
 def _windows_extra_app_paths(dist: metadata.Distribution, app_paths: list[Path]) -> list[Path]:
-    # an editable app on Windows runs only with its *-script.py and *.exe.manifest companions in the same directory, so
-    # they join app_paths while staying out of the listed apps
-    # a RECORD already puts the companions its distribution owns among the apps; any other came from someone else
-    if dist.read_text("RECORD") is not None:
+    # A wheel RECORD already lists the companions the distribution installed.
+    if not app_paths or dist.read_text("RECORD") is not None:
         return app_paths
-    app_paths_output: Final[list[Path]] = app_paths.copy()
+    # Legacy launchers can need adjacent files even when metadata has no inventory.
+    app_paths_output = dict.fromkeys(app_paths)
     for app_path in app_paths:
+        if app_path.suffix.lower() != ".exe":
+            continue
         for companion_suffix in ("-script.py", ".exe.manifest"):
-            if (companion := app_path.parent / f"{app_path.stem}{companion_suffix}").exists():
-                app_paths_output.append(companion)
-    return app_paths_output
+            if (companion := app_path.parent / f"{app_path.stem}{companion_suffix}").is_file():
+                app_paths_output.setdefault(companion, None)
+    return list(app_paths_output)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
