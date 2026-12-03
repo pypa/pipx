@@ -474,7 +474,7 @@ def expose_resources_globally(
             msg = f"Refusing to expose {path} as {name!r}, which is not a file name."
             raise PipxError(msg)
         if resource_type == "app":
-            if _refuses_app(name, path, local_resource_dir):
+            if _blocks_app_exposure(name, path, local_resource_dir):
                 continue
             _add_ignore_environment_to_python_shebang(path)
         src = path.resolve()
@@ -505,13 +505,12 @@ def expose_resources_globally(
     return collisions
 
 
-def _refuses_app(name: str, path: Path, local_resource_dir: Path) -> bool:
-    # CPython reads these from beside its executable at start-up, even under -I, to build sys.path and find the stdlib;
-    # Windows and macOS file systems ignore case
-    if (folded := name.casefold()).endswith("._pth") or folded in {"pyvenv.cfg", "pybuilddir.txt", "lib"}:
+def _blocks_app_exposure(name: str, path: Path, local_resource_dir: Path) -> bool:
+    # CPython checks these names when building sys.path. Win32 discards trailing dots and spaces in ordinary paths.
+    folded = (name.rstrip(" .") if WINDOWS else name).casefold()
+    if folded.endswith("._pth") or folded in {"pyvenv.cfg", "pybuilddir.txt", "lib"}:
         _LOGGER.warning(
-            "%s  Not exposing %s: a Python in %s, or started through a link there, would read it as its own "
-            "configuration.",
+            "%s  Not exposing %s: Python can use this name in %s to locate its configuration or standard library.",
             HAZARD,
             name,
             local_resource_dir,

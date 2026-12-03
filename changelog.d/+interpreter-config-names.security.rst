@@ -1,3 +1,2 @@
-pipx no longer exposes an app named ``pyvenv.cfg``, ``pybuilddir.txt``, ``lib`` or ``*._pth``. In the bin directory,
-such a file changed the ``sys.path`` or standard library of a Python installed or linked there, or stopped it from
-starting.
+pipx skips apps named ``pyvenv.cfg``, ``pybuilddir.txt`` or ``lib`` and names ending in ``._pth``. CPython can use those
+names to locate its configuration or standard library.

@@ -195,6 +195,19 @@ def test_expose_refuses_app_named_like_interpreter_configuration(
     assert (list((tmp_path / "local").iterdir()), f"Not exposing {name}:" in caplog.text) == ([], True)
 
 
+def test_expose_refuses_windows_alias_of_interpreter_configuration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    (app_path := tmp_path / "venv" / "lib").parent.mkdir()
+    app_path.touch()
+    (local_bin := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_bin, [app_path], force=False, suffix=".")
+
+    assert (list(local_bin.iterdir()), "Not exposing lib.:" in caplog.text) == ([], True)
+
+
 @pytest.mark.parametrize(
     ("resource_type", "resource", "source", "exposed"),
     [

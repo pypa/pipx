@@ -36,8 +36,8 @@ handles three kinds:
 -  manual pages, into ``PIPX_MAN_DIR`` (default ``~/.local/share/man/man[1-9]``);
 -  shell completion scripts, into ``PIPX_COMPLETION_DIR`` (default ``~/.local/share``).
 
-pipx does not expose an app named like a standard-library module, ``pyvenv.cfg``, ``pybuilddir.txt``, ``lib`` or
-``*._pth``, because a Python using ``PIPX_BIN_DIR`` would read it in place of its own files.
+pipx skips app names that could shadow a standard-library module. It also skips ``pyvenv.cfg``, ``pybuilddir.txt``,
+``lib`` and names ending in ``._pth`` because CPython can use those names at startup.
 
 pipx symlinks each resource into place. On Windows it copies the file instead when the target directory does not
 support symlinks. As long as ``PIPX_BIN_DIR`` is on your ``PATH`` the commands are available globally, and on systems
