@@ -73,6 +73,9 @@ Use ``--spec`` when the executable name differs from the package name or when in
 
     $ pipx run --spec https://github.com/psf/black/archive/18.9b0.zip black
 
+The app name after ``--spec`` selects the app from the package even if a file with that name exists in the working
+directory.
+
 ***************
  Run from a URL
 ***************

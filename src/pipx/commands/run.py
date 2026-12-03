@@ -39,6 +39,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -64,7 +65,7 @@ from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
 from pipx.script import ScriptMetadata, download_script, local_script, read_script_metadata
 from pipx.subprocess_runner import exec_app, run_pypackage_bin
 from pipx.trash import rmdir
-from pipx.util import PipxError, get_pypackage_bin_path, get_venv_paths
+from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path, get_venv_paths
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
 
@@ -73,12 +74,14 @@ if TYPE_CHECKING:
 
     from pipx.constants import FetchPythonOptions
     from pipx.options import RunOptions
+    from pipx.pipx_metadata_file import PackageInfo
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 _VENV_EXPIRED_FILENAME: Final[str] = "pipx_expired_venv"
 _RUN_KEY_FILENAME: Final[str] = ".run-key"
 _RUN_KEY_BYTES: Final[int] = 32
+_UV_REQUIREMENT_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
 
 def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
@@ -234,7 +237,7 @@ def _run_script(
                 "Declare the extra dependencies in the script and run it without --with."
             )
             raise PipxError(msg)
-        requirements = [*metadata.dependencies, *map(_resolve_script_extra, options.dependencies)]
+        requirements = [*metadata.dependencies, *options.dependencies]
 
     # uv treats the --python pipx hands it as an explicit request and runs a script on it even when requires-python
     # rules it out, so pipx settles the interpreter for both backends
@@ -289,69 +292,7 @@ def _run_script(
     if not requirements:
         _exec_script(Path(python), content, options.app_args, options.interpreter.python_args)
 
-    # keyed on the requirements rather than the script name, so scripts that need the same packages share one
-    # environment; read_script_metadata normalizes them so spacing differences do not split the cache
-    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd())
-    venv_dir: Final[Path] = _get_temporary_venv_path(
-        requirements,
-        python,
-        pip_args,
-        options.venv_args,
-        resolved_backend,
-        cooldown_days=cooldown_days,
-    )
-    script_requirements: Final[list[str]] = requirements
-
-    def install_dependencies(run_venv_dir: Path) -> None:
-        if run_venv_dir.exists():
-            _LOGGER.info("Reusing cached venv %s", run_venv_dir)
-            return
-        venv: Final[Venv] = Venv(run_venv_dir, python=python, verbose=options.verbose, backend=options.backend)
-        venv.check_upgrade_shared_libs(pip_args=pip_args, verbose=options.verbose)
-        try:
-            venv.create_venv(options.venv_args, pip_args)
-            venv.install_unmanaged_packages(script_requirements, pip_args, cooldown_days=cooldown_days)
-        except (OSError, PipxError, KeyboardInterrupt):
-            # expire the cache so the next run reinstalls the requirements instead of reusing a broken venv
-            (run_venv_dir / _VENV_EXPIRED_FILENAME).touch()
-            raise
-
-    with _running_script_venv(
-        venv_dir,
-        use_cache=options.use_cache,
-        refresh=options.refresh,
-        initialize=install_dependencies,
-    ) as run_venv_dir:
-        _, python_path, _ = get_venv_paths(run_venv_dir)
-        _exec_script(python_path, content, options.app_args, options.interpreter.python_args)
-
-
-def _resolve_script_extra(spec: str) -> str:
-    try:
-        requirement: Final[Requirement] = Requirement(spec)
-    except InvalidRequirement:
-        return resolve_local_path(spec)
-    if requirement.url is None:
-        return resolve_local_path(spec)
-    with suppress(ValueError):
-        location: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(requirement.url)
-        if (
-            not location.netloc
-            and location.scheme in {"", "file"}
-            and not (location.scheme == "file" and location.path.startswith("/"))
-        ):
-            local_path: Final[Path] = Path(urllib.parse.unquote(location.path)).expanduser()
-            if not local_path.is_absolute():
-                uri: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(local_path.resolve().as_uri())
-                requirement.url = urllib.parse.urlunsplit((
-                    uri.scheme,
-                    uri.netloc,
-                    uri.path,
-                    location.query,
-                    location.fragment,
-                ))
-                return str(requirement)
-    return spec
+    _run_managed_script(content, requirements, options, python=python, resolved_backend=resolved_backend)
 
 
 def _interpreter_for_script(
@@ -536,7 +477,7 @@ def _running_script_venv(
                 (venv_dir / _VENV_EXPIRED_FILENAME).touch()
             running = None
         else:
-            _prepare_venv_cache(venv_dir, None, use_cache=use_cache, refresh=refresh)
+            _prepare_venv_cache(venv_dir, use_cache=use_cache, refresh=refresh)
             if initialize is not None:
                 initialize(venv_dir)
             (running := FileLock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))).acquire()
@@ -609,13 +550,11 @@ def _in_use(venv_dir: Path) -> bool:
     return in_use
 
 
-def _prepare_venv_cache(venv_dir: Path, bin_path: Path | None, *, use_cache: bool, refresh: bool) -> None:
-    if refresh and venv_dir.exists():
-        _LOGGER.info("Refreshing cached venv %s", venv_dir)
-        rmdir(venv_dir)
-    elif not use_cache and (bin_path is None or bin_path.exists()):
-        _LOGGER.info("Removing cached venv %s", venv_dir)
-        rmdir(venv_dir)
+def _prepare_venv_cache(venv_dir: Path, *, use_cache: bool, refresh: bool) -> None:
+    if (use_cache and not refresh) or not venv_dir.exists():
+        return
+    _LOGGER.info("%s cached venv %s", "Refreshing" if refresh else "Removing", venv_dir)
+    rmdir(venv_dir)
 
 
 def _exec_script(
@@ -623,11 +562,141 @@ def _exec_script(
     content: str | Path,
     app_args: list[str],
     python_args: list[str],
+    *,
+    env: dict[str, str] | None = None,
 ) -> NoReturn:
     if isinstance(content, Path):
-        exec_app([python_path, *python_args, content, *app_args])
+        exec_app([python_path, *python_args, cli_operand_path(content), *app_args], env=env)
     else:
-        exec_app([python_path, "-P", *python_args, "-c", content, *app_args])
+        exec_app([python_path, "-P", *python_args, "-c", content, *app_args], env=env)
+
+
+def _run_managed_script(
+    content: str | Path, requirements: list[str], options: RunOptions, *, python: str, resolved_backend: str
+) -> NoReturn:
+    script_requirements, cache_requirements = _prepare_script_requirements(
+        requirements, len(options.dependencies), use_uv=resolved_backend == UV
+    )
+    # keyed on the requirements rather than the script name, so scripts that need the same packages share one
+    # environment; read_script_metadata normalizes them so spacing differences do not split the cache
+    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd())
+    venv_dir: Final[Path] = _get_temporary_venv_path(
+        ["--managed-script", *cache_requirements],
+        python,
+        pip_args,
+        options.venv_args,
+        resolved_backend,
+        cooldown_days=options.cooldown.days,
+    )
+
+    def install_dependencies(run_venv_dir: Path) -> None:
+        if run_venv_dir.exists():
+            _LOGGER.info("Reusing cached venv %s", run_venv_dir)
+            return
+        venv: Final[Venv] = Venv(run_venv_dir, python=python, verbose=options.verbose, backend=options.backend)
+        venv.check_upgrade_shared_libs(pip_args=pip_args, verbose=options.verbose)
+        install_args = list(pip_args)
+        if resolved_backend == UV and options.refresh and "--refresh" not in install_args:
+            install_args.append("--refresh")
+        if resolved_backend == UV and not options.use_cache and "--no-cache" not in install_args:
+            install_args.append("--no-cache")
+        try:
+            venv.create_venv(options.venv_args, pip_args)
+            venv.install_unmanaged_packages(script_requirements, install_args, cooldown_days=options.cooldown.days)
+        except (OSError, PipxError, KeyboardInterrupt):
+            # expire the cache so the next run reinstalls the requirements instead of reusing a broken venv
+            (run_venv_dir / _VENV_EXPIRED_FILENAME).touch()
+            raise
+
+    with _running_script_venv(
+        venv_dir,
+        use_cache=options.use_cache,
+        refresh=options.refresh,
+        initialize=install_dependencies,
+    ) as run_venv_dir:
+        bin_path, python_path, _ = get_venv_paths(run_venv_dir)
+        env: Final[dict[str, str] | None] = (
+            {
+                **os.environ,
+                "PATH": os.pathsep.join((str(bin_path), os.environ.get("PATH", os.defpath))),
+                "VIRTUAL_ENV": str(run_venv_dir),
+            }
+            if resolved_backend == UV and isinstance(content, Path) and not options.interpreter.python_args
+            else None
+        )
+        _exec_script(python_path, content, options.app_args, options.interpreter.python_args, env=env)
+
+
+def _prepare_script_requirements(
+    requirements: list[str], extra_count: int, *, use_uv: bool
+) -> tuple[list[str], list[str]]:
+    installer_requirements: Final[list[str]] = []
+    cache_requirements: Final[list[str]] = []
+    for index, spec in enumerate(requirements):
+        expanded = _UV_REQUIREMENT_VARIABLE.sub(_uv_requirement_variable, spec) if use_uv else spec
+        # Let uv expand remote URLs so credentials substituted from the environment stay out of the command line.
+        resolved: Final[str] = (
+            _resolve_script_extra(spec, expanded)
+            if index >= len(requirements) - extra_count or expanded != spec
+            else spec
+        )
+        installer_requirements.append(resolved)
+        if use_uv and resolved != spec:
+            expanded = _UV_REQUIREMENT_VARIABLE.sub(_uv_requirement_variable, resolved)
+        cache_requirements.append(json.dumps((resolved, expanded)))
+    return installer_requirements, cache_requirements
+
+
+def _uv_requirement_variable(match: re.Match[str]) -> str:
+    name: Final[str] = match[1]
+    if name in os.environ:
+        return os.environ[name]
+    return str(Path.cwd()) if name == "PROJECT_ROOT" else match[0]
+
+
+def _resolve_script_extra(spec: str, expanded: str) -> str:
+    try:
+        requirement: Final[Requirement] = Requirement(spec)
+    except InvalidRequirement:
+        return resolved if (resolved := resolve_local_path(expanded)) != expanded else spec
+    if requirement.url is None:
+        return resolve_local_path(spec)
+    if (
+        spec != expanded
+        and "PROJECT_ROOT" not in os.environ
+        and requirement.url.startswith((
+            "file://${PROJECT_ROOT}",
+            "file:///${PROJECT_ROOT}",
+        ))
+    ):
+        requirement.url = f"{Path.cwd().as_uri()}{requirement.url.partition('${PROJECT_ROOT}')[2]}"
+        return str(requirement)
+    with suppress(ValueError):
+        # Expand only the URL for classification, since its value can contain whitespace.
+        expanded_url: Final[str] = (
+            _UV_REQUIREMENT_VARIABLE.sub(_uv_requirement_variable, requirement.url)
+            if spec != expanded
+            else requirement.url
+        )
+        location: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(expanded_url)
+        drive: Final[str] = os.path.splitdrive(expanded_url)[0]
+        if (
+            not location.netloc
+            and (location.scheme in {"", "file"} or drive)
+            and not (location.scheme == "file" and location.path.startswith("/"))
+        ):
+            local_path: Final[Path] = Path(urllib.parse.unquote(expanded_url if drive else location.path)).expanduser()
+            if not local_path.is_absolute() or (spec != expanded and "${PROJECT_ROOT}" in requirement.url):
+                uri: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(local_path.resolve().as_uri())
+                requirement.url = urllib.parse.urlunsplit((
+                    uri.scheme,
+                    uri.netloc,
+                    uri.path,
+                    location.query,
+                    location.fragment,
+                ))
+                return str(requirement)
+    return spec
 
 
 def run_package(
@@ -691,24 +760,29 @@ def run_package(
     )
 
     with _locked_venv_cache(venv_dir):
+        _prepare_venv_cache(venv_dir, use_cache=options.use_cache, refresh=options.refresh)
         venv = Venv(venv_dir, backend=options.backend)
-        if infer_app_name and (cached := venv.pipx_metadata.main_package).package is not None:
-            # repeat ``_prepare_venv``'s sole-script fallback, else the cache check below misses and rebuilds the venv
-            app, app_filename = _app_names(
-                cached.resources.apps[0] if len(cached.resources.apps) == 1 else cached.package
-            )
-        _prepare_venv_cache(
-            venv_dir, venv.bin_path / app_filename, use_cache=options.use_cache, refresh=options.refresh
-        )
-
-        if venv.has_app(app, app_filename):
+        cached: Final[PackageInfo] = venv.pipx_metadata.main_package
+        if infer_app_name and cached.package is not None:
+            app, app_filename = _app_names(cached.package)
+        cache_has_app = venv.has_app(app, app_filename, app_inferred=infer_app_name)
+        if not cache_has_app and infer_app_name and cached.package is not None and len(cached.resources.apps) == 1:
+            app, app_filename = _app_names(cached.resources.apps[0])
+            cache_has_app = venv.has_app(app, app_filename, app_inferred=True)
+        if cache_has_app:
             _LOGGER.info("Reusing cached venv %s", venv_dir)
         else:
             _LOGGER.info("venv location is %s", venv_dir)
             venv, app, app_filename = _prepare_venv(
                 venv_dir, package_or_url, (app, app_filename), options, infer_app_name=infer_app_name
             )
-        venv.run_app(app, app_filename, options.app_args, python_args=options.interpreter.python_args)
+        venv.run_app(
+            app,
+            app_filename,
+            options.app_args,
+            python_args=options.interpreter.python_args,
+            app_inferred=infer_app_name,
+        )
 
 
 def _app_names(app: str) -> tuple[str, str]:
@@ -770,7 +844,7 @@ def _prepare_venv(
             (venv_dir / _VENV_EXPIRED_FILENAME).touch()
         raise
 
-    if not venv.has_app(app, app_filename):
+    if not venv.has_app(app, app_filename, app_inferred=infer_app_name):
         apps: Final[list[str]] = venv.pipx_metadata.main_package.resources.apps
         if app == package_name and len(apps) == 1:
             app, app_filename = _app_names(apps[0])

@@ -210,6 +210,30 @@ def test_no_cache_removes_cached_venv(caplog: pytest.LogCaptureFixture) -> None:
     assert "Removing cached venv" in caplog.text
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_no_cache_rebuilds_entry_point_venv(empty_project: Path, backend: str) -> None:
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject
+        .read_text(encoding="utf-8")
+        .replace('scripts.empty-project = "empty_project.main:cli"\n', "")
+        .replace("empty_project.main:cli", "empty_project.main:main"),
+        encoding="utf-8",
+    )
+    command: Final[list[str]] = ["run", "--backend", backend, "--spec", str(empty_project)]
+    run_pipx_cli_exit([*command, "empty-project"], assert_exit=0)
+    venv_dir: Final[Path] = next(path for path in CTX.venv_cache.iterdir() if path.is_dir())
+    marker: Final[Path] = venv_dir / "marker"
+    marker.touch()
+
+    run_pipx_cli_exit([*command, "empty-project"], assert_exit=0)
+    assert marker.exists()
+
+    run_pipx_cli_exit([*command, "--no-cache", "empty-project"], assert_exit=0)
+    assert not marker.exists()
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_refresh_rebuilds_cached_environment() -> None:
     run_pipx_cli_exit(["run", "pycowsay", "cowsay", "args"])
@@ -912,6 +936,10 @@ def test_run_with_refuses_to_discard_script_uv_settings(
         pytest.param("helper @ ./{wheel}", id="named-reference"),
         pytest.param("helper @ file:./{wheel}", id="relative-file-url"),
         pytest.param("helper @ {uri}", id="file-url"),
+        pytest.param("helper @ ${{PIPX_TEST_WHEEL_URI}}", id="url-from-environment"),
+        pytest.param("helper @ ${{PROJECT_ROOT}}/{wheel}", id="project-root"),
+        pytest.param("helper @ file://${{PROJECT_ROOT}}/{wheel}", id="file-url-project-root"),
+        pytest.param("helper @ file:///${{PROJECT_ROOT}}/{wheel}", id="absolute-file-url-project-root"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -919,21 +947,66 @@ def test_run_with_relative_wheel_releases_script_cache_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, extra: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    wheel: Final[Path] = write_wheel(tmp_path, "helper", "1.0")
+    wheel_dir: Final[Path] = tmp_path / "${PIPX_TEST_UNSET}"
+    wheel_dir.mkdir()
+    wheel: Final[Path] = write_wheel(wheel_dir, "helper", "1.0")
+    monkeypatch.setenv("PIPX_TEST_WHEEL_URI", wheel.as_uri())
+    monkeypatch.delenv("PIPX_TEST_UNSET", raising=False)
+    monkeypatch.delenv("PROJECT_ROOT", raising=False)
     (script := tmp_path / "demo.py").write_text("# /// script\n# dependencies = []\n# ///\n")
 
-    def handover(cmd: Sequence[str | Path]) -> NoReturn:
-        venv_dir: Final[Path] = Path(cmd[0]).parent.parent
+    def handover(cmd: Sequence[str | Path], *, env: dict[str, str]) -> NoReturn:
+        bin_path: Final[Path] = Path(cmd[0]).parent
+        venv_dir: Final[Path] = bin_path.parent
+        assert (env["VIRTUAL_ENV"], env["PATH"].split(os.pathsep)[0]) == (str(venv_dir), str(bin_path))
         with VenvContainer(CTX.venv_cache).venv_lock(venv_dir).acquire(timeout=0):
             raise SystemExit(0)
 
     mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
     run_pipx_cli_exit(
-        ["run", "--backend", "uv", "--with", extra.format(wheel=wheel.name, uri=wheel.as_uri()), str(script)],
+        [
+            "run",
+            "--backend",
+            "uv",
+            "--with",
+            extra.format(wheel=wheel.relative_to(tmp_path).as_posix(), uri=wheel.as_uri()),
+            str(script),
+        ],
         assert_exit=0,
     )
 
     assert len(list(CTX.venv_cache.rglob("helper-1.0.dist-info"))) == 1
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_with_rechecks_variable_references(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (script := tmp_path / "demo.py").write_text("# /// script\n# dependencies = []\n# ///\n")
+    args: Final[list[str]] = ["run", "--backend", "uv", "--with", "helper @ ${PIPX_TEST_WHEEL_URI}", str(script)]
+    monkeypatch.setenv("PIPX_TEST_WHEEL_URI", write_wheel(tmp_path, "helper", "1.0").as_uri())
+    run_pipx_cli_exit(args, assert_exit=0)
+    monkeypatch.setenv("PIPX_TEST_WHEEL_URI", write_wheel(tmp_path, "helper", "2.0").as_uri())
+
+    run_pipx_cli_exit(args, assert_exit=0)
+
+    assert sorted(path.name for path in CTX.venv_cache.rglob("helper-*.dist-info")) == [
+        "helper-1.0.dist-info",
+        "helper-2.0.dist-info",
+    ]
+
+
+@pytest.mark.parametrize("flag", [pytest.param("--refresh", id="refresh"), pytest.param("--no-cache", id="no-cache")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_with_passes_cache_option_to_uv(tmp_path: Path, flag: str, caplog: pytest.LogCaptureFixture) -> None:
+    (script := tmp_path / "demo.py").write_text("# /// script\n# dependencies = []\n# ///\n")
+    wheel: Final[Path] = write_wheel(tmp_path, "helper", "1.0")
+
+    run_pipx_cli_exit(["run", "--backend", "uv", flag, "--with", str(wheel), str(script)], assert_exit=0)
+
+    assert [
+        flag in record.getMessage().split()
+        for record in caplog.records
+        if " pip install --python " in record.getMessage()
+    ] == [True]
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -943,8 +1016,8 @@ def test_run_with_refresh_keeps_the_environment_a_script_is_using(tmp_path: Path
     args: Final[list[str]] = ["run", "--backend", "uv", "--with", str(wheel)]
     environments: Final[list[Path]] = []
 
-    def handover(cmd: Sequence[str | Path]) -> NoReturn:
-        environments.append(Path(cmd[0]).parent.parent)
+    def handover(_cmd: Sequence[str | Path], *, env: dict[str, str]) -> NoReturn:
+        environments.append(Path(env["VIRTUAL_ENV"]))
         raise SystemExit(0)
 
     mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
@@ -1528,6 +1601,144 @@ def test_run_local_dir_without_special_chars_infers_app(
     assert "NOTE: running app 'renamed' from 'empty-project'" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_spec_app_ignores_file_named_like_app(
+    empty_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    *,
+    backend: str,
+) -> None:
+    # the package-named pipx.run entry point stands in only for an app pipx inferred, never for one the user named
+    (empty_project / "empty_project" / "main.py").write_text(
+        "import sys\n\n\ndef deploy():\n    print('deployed', *sys.argv[1:])\n\n\n"
+        "def check():\n    print('checked', *sys.argv[1:])\n"
+    )
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    declared: Final[str] = (
+        'scripts.empty-project = "empty_project.main:cli"\n'
+        'entry-points."pipx.run".empty-project = "empty_project.main:cli"'
+    )
+    pyproject.write_text(
+        pyproject.read_text().replace(
+            declared,
+            'scripts.check-app = "empty_project.main:check"\n'
+            'entry-points."pipx.run".empty-project = "empty_project.main:deploy"',
+        )
+    )
+    monkeypatch.chdir(empty_project.parent)
+    (empty_project.parent / "check-app").touch()
+
+    run_pipx_cli_exit(
+        ["run", "--backend", backend, "--spec", str(empty_project), "check-app", "production"], assert_exit=0
+    )
+
+    assert capfd.readouterr().out.splitlines()[-1] == "checked production"
+
+
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        pytest.param("", "deployed", id="package-fallback"),
+        pytest.param(
+            'entry-points."pipx.run".empty-project = "empty_project.main:check"\n'
+            'scripts.alternate = "empty_project.main:alternate"\n',
+            "checked",
+            id="exact-match",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("cache_args", "reuse_cache"),
+    [pytest.param([], True, id="reuse"), pytest.param(["--no-cache"], False, id="rebuild")],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_local_path_selects_the_same_entry_point_from_cache(
+    empty_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    *,
+    entries: str,
+    expected: str,
+    cache_args: list[str],
+    reuse_cache: bool,
+) -> None:
+    (empty_project / "empty_project" / "main.py").write_text(
+        "def deploy():\n    print('deployed')\n\n"
+        "def check():\n    print('checked')\n\n"
+        "def alternate():\n    print('alternate')\n",
+        encoding="utf-8",
+    )
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject
+        .read_text()
+        .replace('name = "empty-project"', 'name = "Empty_Project"')
+        .replace('scripts.empty-project = "empty_project.main:cli"\n', "")
+        .replace(
+            '"pipx.run".empty-project = "empty_project.main:cli"',
+            '"pipx.run".Empty_Project = "empty_project.main:deploy"',
+        )
+        + f'\n{entries}\n[tool.flit.module]\nname = "empty_project"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(empty_project.parent)
+
+    app_args: Final[list[str]] = ["--backend", "uv", f".{os.sep}{empty_project.name}"]
+    run_pipx_cli_exit(["run", *app_args], assert_exit=0)
+    first: Final[str] = capfd.readouterr().out.splitlines()[-1]
+    marker: Final[Path] = next(path for path in CTX.venv_cache.iterdir() if path.is_dir()) / "cache-marker"
+    marker.touch()
+    run_pipx_cli_exit(["run", *cache_args, *app_args], assert_exit=0)
+
+    assert (first, capfd.readouterr().out.splitlines()[-1], marker.exists()) == (expected, expected, reuse_cache)
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.parametrize(
+    ("cache_flags", "reuses_cache"),
+    [
+        pytest.param((), True, id="reuse"),
+        pytest.param(("--refresh",), False, id="refresh"),
+        pytest.param(("--no-cache",), False, id="no-cache"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_cached_local_dir_keeps_pipx_run_entry_point(
+    empty_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    backend: str,
+    cache_flags: tuple[str, ...],
+    reuses_cache: bool,
+) -> None:
+    pyproject: Final[Path] = empty_project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject
+        .read_text(encoding="utf-8")
+        .replace('scripts.empty-project = "empty_project.main:cli"', 'scripts.renamed = "empty_project.main:cli"')
+        .replace(
+            'entry-points."pipx.run".empty-project = "empty_project.main:cli"',
+            'entry-points."pipx.run".empty-project = "empty_project.main:main"',
+        ),
+        encoding="utf-8",
+    )
+    (empty_project / "empty_project" / "main.py").write_text(
+        "def main():\n    return 0\n\ndef cli():\n    return 1\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(empty_project.parent)
+    path: Final[str] = f".{os.sep}{empty_project.name}"
+    command: Final[list[str]] = ["run", "--backend", backend]
+
+    run_pipx_cli_exit([*command, path], assert_exit=0)
+    marker: Final[Path] = next(directory for directory in CTX.venv_cache.iterdir() if directory.is_dir()) / "marker"
+    marker.touch()
+    run_pipx_cli_exit([*command, *cache_flags, path], assert_exit=0)
+
+    assert marker.exists() is reuses_cache
+
+
 @pytest.fixture
 def vcs_project(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], str]:
     def create(old: str, new: str) -> str:
@@ -1643,6 +1854,37 @@ def test_run_relative_path_keys_cache_per_directory(
 def test_run_uv_dash_app_is_not_a_uv_option() -> None:
     # uv rejects the operand as a usage error instead of reading -n as --no-cache and running pycowsay
     run_pipx_cli_exit(["run", "--backend", "uv", "--", "-n", "pycowsay", "hi"], assert_exit=2)
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.parametrize(
+    "run_args",
+    [
+        pytest.param([f".{os.sep}-q", "example"], id="dot-slash"),
+        pytest.param(["--path", f".{os.sep}-q", "example"], id="path-option"),
+        pytest.param(["--", "-q", "example"], id="bare-dash"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_dash_prefixed_script_is_not_an_option(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    backend: str,
+    run_args: list[str],
+) -> None:
+    exec_mock: Final[MockType] = mocker.create_autospec(exec_app, side_effect=SystemExit(0))
+    mocker.patch("pipx.commands.run.exec_app", new=exec_mock)
+    mocker.patch("pipx.commands.run_uv.exec_app", new=exec_mock)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-q").write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8")
+
+    run_pipx_cli_exit(["run", "--backend", backend, *run_args], assert_exit=0)
+
+    assert (exec_mock.call_args.args[0][-2:], exec_mock.call_args.kwargs.get("env") is not None) == (
+        [f".{os.sep}-q", "example"],
+        backend == "uv",
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
