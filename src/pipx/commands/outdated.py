@@ -163,15 +163,12 @@ def _list_environment_outdated(
     with venv_container.venv_lock(venv_dir):
         if not venv_dir.is_dir():
             return _EnvironmentOutdated()
-        try:
-            return _list_venv_outdated(
-                Venv(venv_dir, backend=options.backend),
-                include_injected=options.include_injected,
-                upgradable_only=options.upgradable_only,
-                pip_args=options.pip_args,
-            )
-        except PipxError as error:
-            return _EnvironmentOutdated(failures=(_FailedEnvironment(environment=venv_dir.name, error=str(error)),))
+        return _list_venv_outdated(
+            Venv(venv_dir, backend=options.backend),
+            include_injected=options.include_injected,
+            upgradable_only=options.upgradable_only,
+            pip_args=options.pip_args,
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -220,22 +217,14 @@ def _list_venv_outdated(
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="editable"))
         elif valid_pypi_name(package_info.package_or_url) is None:
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="non-index"))
-        elif (
-            source := changeable_recorded_source(
-                kept := kept_recorded_pip_args(given, package_info.pip_args, venv.backend_name, venv.backend_name),
-                venv.root,
-            )
-        ) is not None:
-            failures.append(
-                _FailedEnvironment(
-                    environment=venv.name,
-                    error=f"refusing to check {display_name} for updates through {source}, and with it the versions "
-                    "reported. Move the file or directory to a place only you and root can change.",
-                )
-            )
         else:
-            index_key: Final[tuple[str, ...]] = (*extract_index_connection_options(kept), *given_index_args)
-            packages_by_index.setdefault(index_key, {})[canonicalize_name(package_name)] = package_info
+            try:
+                index_key: Final[tuple[str, ...]] = _outdated_index_key(
+                    venv, package_info, given, given_index_args, display_name
+                )
+                packages_by_index.setdefault(index_key, {})[canonicalize_name(package_name)] = package_info
+            except PipxError as error:
+                failures.append(_FailedEnvironment(environment=venv.name, error=str(error)))
 
     for index_args, package_infos in packages_by_index.items():
         index_packages, index_failures = _collect_outdated(venv, index_args, package_infos)
@@ -250,10 +239,29 @@ def _list_venv_outdated(
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedEnvironment:
+    environment: str
+    error: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _SkippedPackage:
     environment: str
     package: str
     reason: str
+
+
+def _outdated_index_key(
+    venv: Venv, package: PackageInfo, given: list[str], given_index_args: list[str], display_name: str
+) -> tuple[str, ...]:
+    kept: Final[list[str]] = kept_recorded_pip_args(given, package.pip_args, venv.backend_name, venv.backend_name)
+    if (source := changeable_recorded_source(kept, venv.root)) is not None:
+        msg = (
+            f"refusing to check {display_name} for updates through {source}, and with it the versions "
+            "reported. Move the file or directory to a place only you and root can change."
+        )
+        raise PipxError(msg, wrap_message=False)
+    return (*extract_index_connection_options(kept), *given_index_args)
 
 
 def _collect_outdated(
@@ -289,12 +297,6 @@ class _OutdatedPackage:
     latest_version: str
     injected: bool
     pinned: bool
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedEnvironment:
-    environment: str
-    error: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
