@@ -174,12 +174,35 @@ def test_expose_refuses_app_named_like_shadowed_module(
 
 
 @pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("python3.15._pth", id="path-file"),
+        pytest.param("PYTHON313._PTH", id="path-file-upper-case"),
+        pytest.param("pyvenv.cfg", id="venv-config"),
+        pytest.param("pybuilddir.txt", id="build-directory-marker"),
+        pytest.param("lib", id="library-directory"),
+    ],
+)
+def test_expose_refuses_app_named_like_interpreter_configuration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    (app_path := tmp_path / "venv" / "bin" / name).parent.mkdir(parents=True)
+    app_path.write_text("")
+    (tmp_path / "local").mkdir()
+
+    expose_resources_globally("app", tmp_path / "local", [app_path], force=False)
+
+    assert (list((tmp_path / "local").iterdir()), f"Not exposing {name}:" in caplog.text) == ([], True)
+
+
+@pytest.mark.parametrize(
     ("resource_type", "resource", "source", "exposed"),
     [
         pytest.param("app", "bin/enum", "bin/enum", "enum", id="app-without-module-suffix"),
         pytest.param("app", "bin/enum_tool.py", "bin/enum_tool.py", "enum_tool.py", id="app-not-a-stdlib-module"),
         pytest.param("app", "bin/tools/__init__.py", "bin/tools", "tools", id="directory-not-a-stdlib-module"),
         pytest.param("man", "share/man/man1/re.py", "share/man/man1/re.py", "man1/re.py", id="man-page"),
+        pytest.param("app", "bin/lib.exe", "bin/lib.exe", "lib.exe", id="app-named-lib-with-suffix"),
     ],
 )
 def test_expose_keeps_names_that_shadow_no_stdlib_module(

@@ -474,15 +474,7 @@ def expose_resources_globally(
             msg = f"Refusing to expose {path} as {name!r}, which is not a file name."
             raise PipxError(msg)
         if resource_type == "app":
-            if module := _shadowed_module(name, path):
-                _LOGGER.warning(
-                    "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import "
-                    "it in place of the %s module.",
-                    HAZARD,
-                    name,
-                    local_resource_dir,
-                    module,
-                )
+            if _refuses_app(name, path, local_resource_dir):
                 continue
             _add_ignore_environment_to_python_shebang(path)
         src = path.resolve()
@@ -511,6 +503,31 @@ def expose_resources_globally(
             else:
                 collisions.append(collision)
     return collisions
+
+
+def _refuses_app(name: str, path: Path, local_resource_dir: Path) -> bool:
+    # CPython reads these from beside its executable at start-up, even under -I, to build sys.path and find the stdlib;
+    # Windows and macOS file systems ignore case
+    if (folded := name.casefold()).endswith("._pth") or folded in {"pyvenv.cfg", "pybuilddir.txt", "lib"}:
+        _LOGGER.warning(
+            "%s  Not exposing %s: a Python in %s, or started through a link there, would read it as its own "
+            "configuration.",
+            HAZARD,
+            name,
+            local_resource_dir,
+        )
+        return True
+    if module := _shadowed_module(name, path):
+        _LOGGER.warning(
+            "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import it in "
+            "place of the %s module.",
+            HAZARD,
+            name,
+            local_resource_dir,
+            module,
+        )
+        return True
+    return False
 
 
 def _shadowed_module(name: str, path: Path) -> str | None:
