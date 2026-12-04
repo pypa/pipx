@@ -69,7 +69,7 @@ def test_resolve_backend_name_rejects_unknown() -> None:
 @pytest.fixture
 def path_uv_reports(mocker: MockerFixture) -> Callable[[str], None]:
     mocker.patch("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", None)
-    mocker.patch("shutil.which", return_value="/usr/local/bin/uv", autospec=True)
+    mocker.patch("pipx.backends.uv.which_on_path", return_value="/usr/local/bin/uv", autospec=True)
 
     def report(version: str) -> None:
         mocker.patch(
@@ -150,7 +150,7 @@ def test_resolve_backend_name_auto_disabled(mocker: MockerFixture) -> None:
 def test_find_uv_binary_prefers_bundled(monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path) -> None:
     (bundled := tmp_path / "bundled-uv").write_text("")
     monkeypatch.setattr("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", lambda: str(bundled))
-    mocker.patch("shutil.which", return_value="/usr/local/bin/uv", autospec=True)
+    mocker.patch("pipx.backends.uv.which_on_path", return_value="/usr/local/bin/uv", autospec=True)
     # the stub bundled file is not a real uv, so bypass the launch probe
     mocker.patch("pipx.backends.uv._binary_runs", return_value=True, autospec=True)
     assert find_uv_binary() == (bundled, "bundled")
@@ -162,7 +162,7 @@ def test_find_uv_binary_skips_broken_bundled(
     (bundled := tmp_path / "bundled-uv").write_text("")
     monkeypatch.setattr("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", lambda: str(bundled))
     mocker.patch("pipx.backends.uv._binary_runs", side_effect=lambda candidate: candidate != bundled, autospec=True)
-    mocker.patch("shutil.which", return_value="/usr/local/bin/uv", autospec=True)
+    mocker.patch("pipx.backends.uv.which_on_path", return_value="/usr/local/bin/uv", autospec=True)
     assert find_uv_binary() == (Path("/usr/local/bin/uv"), "path")
 
 
@@ -176,13 +176,13 @@ def test_find_uv_binary_skips_broken_bundled(
 def test_find_uv_binary_path_candidate(mocker: MockerFixture, runs: bool, expected: tuple[Path | None, str]) -> None:
     mocker.patch("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", None)
     mocker.patch("pipx.backends.uv._binary_runs", return_value=runs, autospec=True)
-    mocker.patch("shutil.which", return_value="/usr/local/bin/uv", autospec=True)
+    mocker.patch("pipx.backends.uv.which_on_path", return_value="/usr/local/bin/uv", autospec=True)
     assert find_uv_binary() == expected
 
 
 def test_find_uv_binary_probe_survives_a_hanging_path_uv(mocker: MockerFixture) -> None:
     mocker.patch("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", None)
-    mocker.patch("shutil.which", return_value="/usr/local/bin/uv", autospec=True)
+    mocker.patch("pipx.backends.uv.which_on_path", return_value="/usr/local/bin/uv", autospec=True)
     mocker.patch(
         "pipx.backends.uv.subprocess.run",
         side_effect=subprocess.TimeoutExpired(cmd=["uv", "--version"], timeout=10),
@@ -193,14 +193,16 @@ def test_find_uv_binary_probe_survives_a_hanging_path_uv(mocker: MockerFixture) 
 
 def test_find_uv_binary_missing(mocker: MockerFixture) -> None:
     mocker.patch("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", None)
-    mocker.patch("shutil.which", return_value=None, autospec=True)
+    mocker.patch("pipx.backends.uv.which_on_path", return_value=None, autospec=True)
     assert find_uv_binary() == (None, "missing")
 
 
 def test_find_uv_binary_is_cached(mocker: MockerFixture) -> None:
     mocker.patch("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", None)
     mocker.patch("pipx.backends.uv._binary_runs", return_value=True, autospec=True)
-    which_mock: Final[MockType] = mocker.patch("shutil.which", return_value="/usr/local/bin/uv", autospec=True)
+    which_mock: Final[MockType] = mocker.patch(
+        "pipx.backends.uv.which_on_path", return_value="/usr/local/bin/uv", autospec=True
+    )
     find_uv_binary()
     find_uv_binary()
     find_uv_binary()
@@ -209,7 +211,7 @@ def test_find_uv_binary_is_cached(mocker: MockerFixture) -> None:
 
 def test_resolve_uv_binary_runs_uv_version_once(mocker: MockerFixture) -> None:
     mocker.patch("pipx.backends.uv._FIND_UV_BIN_FROM_EXTRA", None)
-    mocker.patch("shutil.which", return_value="/usr/local/bin/uv", autospec=True)
+    mocker.patch("pipx.backends.uv.which_on_path", return_value="/usr/local/bin/uv", autospec=True)
     run: Final[MockType] = mocker.patch(
         "pipx.backends.uv.subprocess.run",
         return_value=subprocess.CompletedProcess(["uv", "--version"], 0, stdout="uv 0.11.28", stderr=""),

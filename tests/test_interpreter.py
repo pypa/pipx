@@ -87,31 +87,28 @@ def test_has_venv_without_venv_module(monkeypatch: pytest.MonkeyPatch) -> None:
     assert pipx.interpreter.has_venv() is False
 
 
-@pytest.mark.skipif(not sys.platform.startswith("win"), reason="Looks for Python.exe")
-@pytest.mark.parametrize("venv", [pytest.param(True, id="venv"), pytest.param(False, id="no-venv")])
 @pytest.mark.parametrize("prefix", [pytest.param("", id="version"), pytest.param("python", id="python-and-version")])
 @pytest.mark.usefixtures("py_launcher_on_path")
-def test_windows_python_with_version(monkeypatch: pytest.MonkeyPatch, venv: bool, prefix: str) -> None:
-    major, minor = sys.version_info[:2]
-    monkeypatch.setattr(pipx.interpreter, "has_venv", lambda: venv)
+def test_windows_python_with_version(mocker: MockerFixture, prefix: str) -> None:
+    version: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    launcher: Final[MockType] = mocker.patch.object(
+        subprocess, "run", autospec=True, return_value=subprocess.CompletedProcess([], 0, stdout=f"{sys.executable}\n")
+    )
 
-    python_path: Final[str] = find_python_interpreter(f"{prefix}{major}.{minor}", FetchPythonOptions.NEVER)
+    python_path: Final[str] = find_python_interpreter(f"{prefix}{version}", FetchPythonOptions.NEVER)
 
-    assert f"{major}.{minor}" in python_path or f"{major}{minor}" in python_path
-    assert python_path.endswith("python.exe")
+    assert (python_path, launcher.call_args.args[0][:2]) == (sys.executable, ["py", f"-{version}"])
 
 
 @pytest.fixture
 def py_launcher_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    which = shutil.which
-    monkeypatch.setattr(shutil, "which", lambda name: "py" if name == "py" else which(name))
+    monkeypatch.setattr(pipx.interpreter, "WINDOWS", True)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", {"py": "py"}.get)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("win"), reason="Looks for Python.exe")
-@pytest.mark.parametrize("venv", [pytest.param(True, id="venv"), pytest.param(False, id="no-venv")])
 @pytest.mark.usefixtures("py_launcher_on_path")
-def test_windows_python_with_python_and_unavailable_version(monkeypatch: pytest.MonkeyPatch, venv: bool) -> None:
-    monkeypatch.setattr(pipx.interpreter, "has_venv", lambda: venv)
+def test_windows_python_with_python_and_unavailable_version(mocker: MockerFixture) -> None:
+    mocker.patch.object(subprocess, "run", autospec=True, side_effect=subprocess.CalledProcessError(1, ["py"]))
 
     with pytest.raises(InterpreterResolutionError) as error:
         find_python_interpreter(
@@ -146,7 +143,7 @@ def test_windows_python_no_version_no_venv(
     monkeypatch: pytest.MonkeyPatch, found: dict[str, str], expected: str
 ) -> None:
     monkeypatch.setattr(pipx.interpreter, "has_venv", lambda: False)
-    monkeypatch.setattr(shutil, "which", found.get)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", found.get)
 
     assert pipx.interpreter.get_default_python() == expected
 
@@ -154,7 +151,7 @@ def test_windows_python_no_version_no_venv(
 @pytest.mark.usefixtures("windows_default_python")
 def test_windows_python_no_version_no_venv_no_python(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pipx.interpreter, "has_venv", lambda: False)
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
 
     with pytest.raises(PipxError):
         pipx.interpreter.get_default_python()
@@ -180,7 +177,7 @@ def test_windows_python_no_venv_store_stub_rejected(mocker: MockerFixture, retur
 @pytest.fixture
 def windows_store_python(monkeypatch: pytest.MonkeyPatch, windows_default_python: None) -> None:  # ruff:ignore[unused-function-argument]  # the store Python is looked up as the Windows default
     monkeypatch.setattr(pipx.interpreter, "has_venv", lambda: False)
-    monkeypatch.setattr(shutil, "which", {"python": "WindowsApps"}.get)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", {"python": "WindowsApps"}.get)
 
 
 @pytest.mark.usefixtures("windows_store_python")
@@ -226,16 +223,30 @@ def test_get_default_python_resolves_path_to_absolute(tmp_path: Path, monkeypatc
     assert Path(pipx.interpreter.get_default_python()).is_absolute()
 
 
-@pytest.mark.skipif(WINDOWS, reason="Windows searches the working directory for a bare command name by design")
+@pytest.mark.usefixtures("uncached_default_python", "py_launcher_on_path")
+def test_windows_default_python_uses_the_launcher_for_a_version(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "3.12")
+    run: Final[MockType] = mocker.patch.object(
+        subprocess, "run", autospec=True, return_value=subprocess.CompletedProcess([], 0, stdout=f"{sys.executable}\n")
+    )
+
+    result: Final[str] = pipx.interpreter.get_default_python()
+
+    assert (result, run.call_args.args[0][:2]) == (sys.executable, ["py", "-3.12"])
+
+
 @pytest.mark.usefixtures("uncached_default_python")
 def test_get_default_python_ignores_bare_name_in_working_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    python_on_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "python3").touch(mode=0o755)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "python3")
+    (directory := tmp_path / "working-directory").mkdir()
+    (directory / python_on_path.name).touch(mode=0o755)
+    monkeypatch.chdir(directory)
+    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", python_on_path.name)
 
-    assert pipx.interpreter.get_default_python() == shutil.which("python3")
+    assert pipx.interpreter.get_default_python() == str(python_on_path)
 
 
 @pytest.mark.usefixtures("uncached_default_python")
@@ -282,6 +293,16 @@ def test_find_python_interpreter_by_name_returns_path_lookup_result(python_on_pa
     assert find_python_interpreter(python_on_path.name, FetchPythonOptions.NEVER) == str(python_on_path)
 
 
+def test_find_python_interpreter_resolves_numeric_versions_as_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    (tmp_path / ("3.14.exe" if WINDOWS else "3.14")).touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    mocker.patch("pipx.interpreter.find_py_launcher_python", autospec=True, return_value=sys.executable)
+
+    assert find_python_interpreter("3.14", FetchPythonOptions.NEVER) == sys.executable
+
+
 @pytest.fixture
 def python_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (python := tmp_path / "mypython.exe").touch(mode=0o755)
@@ -289,7 +310,6 @@ def python_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return python
 
 
-@pytest.mark.skipif(WINDOWS, reason="Windows searches the working directory for a bare command name by design")
 def test_find_python_interpreter_by_name_skips_working_directory_file(
     python_on_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -330,7 +350,7 @@ def test_find_python_interpreter_unresolvable_raises(python_version: str) -> Non
 def test_fetch_missing_python(
     monkeypatch: pytest.MonkeyPatch, fetch_python: FetchPythonOptions, executable_name: str
 ) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
     target_python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
 
     python_path: Final[str] = find_python_interpreter(target_python, fetch_python=fetch_python)
@@ -413,7 +433,7 @@ def test_fetch_python_always_rejects_paths(python_version: str) -> None:
 def test_fetch_python_non_version_keeps_pipx_home(
     monkeypatch: pytest.MonkeyPatch, python_version: str, fetch_python: FetchPythonOptions
 ) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
     cache_dir: Final[Path] = CTX.standalone_python_cachedir
     kept: Final[list[Path]] = [cache_dir / "3.98", cache_dir.parent / "venvs" / "app"]
     for directory in kept:
@@ -429,7 +449,7 @@ def test_fetch_python_non_version_keeps_pipx_home(
 def test_fetch_python_missing_keeps_directory_named_by_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
     project: Final[Path] = tmp_path_factory.mktemp("project")
 
     with pytest.raises(InterpreterResolutionError, match="python-build-standalone"):
@@ -441,7 +461,7 @@ def test_fetch_python_missing_keeps_directory_named_by_path(
 def test_find_python_interpreter_py_launcher_failure_without_fetch_raises(
     mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
     mocker.patch.object(
         pipx.interpreter, "find_py_launcher_python", autospec=True, side_effect=subprocess.CalledProcessError(1, ["py"])
     )
@@ -451,7 +471,7 @@ def test_find_python_interpreter_py_launcher_failure_without_fetch_raises(
 
 
 def test_find_python_interpreter_py_launcher_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
     monkeypatch.setattr(pipx.interpreter, "find_py_launcher_python", lambda version: f"/fake/python{version}")
 
     assert find_python_interpreter("3.13", fetch_python=FetchPythonOptions.NEVER) == "/fake/python3.13"

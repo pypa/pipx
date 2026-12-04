@@ -45,8 +45,9 @@ instead:
     - - ``PIPX_SHARED_LIBS``
       - Override the shared libraries directory. pipx ignores it with ``--global``. Default: ``$PIPX_HOME/shared``.
     - - ``PIPX_DEFAULT_PYTHON``
-      - Python interpreter used when ``--python`` is not passed: a path, or a command name (``python3.12``) or version
-        (``3.12``) looked up on ``PATH``. Default: the interpreter running pipx (``sys.executable``); on Windows,
+      - Python interpreter used when ``--python`` is not passed: a path, a command name on ``PATH`` (``python3.12``),
+        or a version (``3.12``) resolved like ``--python``, without downloading an interpreter. Default: the interpreter
+        running pipx (``sys.executable``); on Windows,
         unless pipx runs inside a venv, the ``py`` launcher's default Python or ``python`` on ``PATH``.
     - - ``PIPX_DEFAULT_BACKEND``
       - Backend for new venvs, ``pip`` or ``uv``. Default: ``uv`` when `uv <https://docs.astral.sh/uv/>`_ 0.9.17 or

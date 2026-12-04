@@ -568,7 +568,7 @@ offline = false
         generated_lock.write_text('lock-version = "1.0"\ncreated-by = "nab"\n', encoding="utf-8")
         return subprocess.CompletedProcess(command, 0)
 
-    mocker.patch.object(manifest_module, "which", autospec=True, return_value="/usr/bin/nab")
+    mocker.patch.object(manifest_module, "which_on_path", autospec=True, return_value="/usr/bin/nab")
     run: Final[MockType] = mocker.patch.object(manifest_module.subprocess, "run", autospec=True, side_effect=run_nab)
 
     assert not run_pipx_cli(["manifest", "lock", str(manifest)])
@@ -627,7 +627,7 @@ def test_lock_manifest_preserves_existing_lock_after_failure(
 ) -> None:
     manifest: Final[Path] = write_manifest(_manifest("black", "black", 'lock = "pylock.toml"\n'))
     (lock_file := tmp_path / "pylock.toml").write_text("old\n", encoding="utf-8")
-    mocker.patch.object(manifest_module, "which", autospec=True, return_value="/usr/bin/nab")
+    mocker.patch.object(manifest_module, "which_on_path", autospec=True, return_value="/usr/bin/nab")
     mocker.patch.object(manifest_module.subprocess, "run", autospec=True, side_effect=run_nab)
 
     assert run_pipx_cli(["manifest", "lock", str(manifest)])
@@ -749,7 +749,7 @@ def test_lock_manifest_interrupts_generation_before_replacing_locks(
         generated[-1].write_text("new\n", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0)
 
-    mocker.patch.object(manifest_module, "which", autospec=True, return_value="/usr/bin/nab")
+    mocker.patch.object(manifest_module, "which_on_path", autospec=True, return_value="/usr/bin/nab")
     mocker.patch.object(manifest_module.subprocess, "run", autospec=True, side_effect=run_nab)
 
     assert run_pipx_cli(["manifest", "lock", str(manifest)])
@@ -764,7 +764,7 @@ def nab_writes_new_lock(mocker: MockerFixture) -> None:
         Path(command[command.index("--output") + 1]).write_text("new\n", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0)
 
-    mocker.patch.object(manifest_module, "which", autospec=True, return_value="/usr/bin/nab")
+    mocker.patch.object(manifest_module, "which_on_path", autospec=True, return_value="/usr/bin/nab")
     mocker.patch.object(manifest_module.subprocess, "run", autospec=True, side_effect=run_nab)
 
 
@@ -810,7 +810,7 @@ def test_lock_manifest_refuses_lock_outside_manifest_directory(
     (manifest := manifest_dir / "pipx.toml").write_text(
         _manifest(tool=f'lock = "{lock.format(outside=outside.as_posix())}"\n'), encoding="utf-8"
     )
-    mocker.patch.object(manifest_module, "which", autospec=True, return_value="/usr/bin/nab")
+    mocker.patch.object(manifest_module, "which_on_path", autospec=True, return_value="/usr/bin/nab")
     run: Final[MockType] = mocker.patch.object(manifest_module.subprocess, "run", autospec=True)
 
     assert run_pipx_cli(["manifest", "lock", str(manifest)])
@@ -840,7 +840,7 @@ def test_lock_manifest_requires_nab_and_lock(
     expected_error: str,
 ) -> None:
     manifest: Final[Path] = write_manifest(_manifest("black", "black", lock))
-    mocker.patch.object(manifest_module, "which", autospec=True, return_value=nab)
+    mocker.patch.object(manifest_module, "which_on_path", autospec=True, return_value=nab)
 
     assert run_pipx_cli(["manifest", "lock", str(manifest)])
     assert expected_error in capsys.readouterr().err

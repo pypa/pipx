@@ -2,20 +2,11 @@ from __future__ import annotations
 
 from pipx.constants import WINDOWS, FetchPythonOptions
 
-__lazy_modules__ = [
-    "configparser",
-    "importlib.util",
-    "packaging",
-    "pathlib",
-    "pipx.self_install",
-    "shutil",
-    "subprocess",
-]
+__lazy_modules__ = ["configparser", "importlib.util", "packaging", "pathlib", "pipx.self_install", "subprocess"]
 
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 from configparser import ConfigParser
@@ -28,7 +19,7 @@ from typing import TYPE_CHECKING, Final, Self
 from packaging import version
 
 from pipx.self_install import get_environment_value
-from pipx.util import PipxError
+from pipx.util import PipxError, which_on_path
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _LAUNCHER_VERSION: Final[re.Pattern[str]] = re.compile(
@@ -54,7 +45,7 @@ def find_python_interpreter(python_version: str, fetch_python: FetchPythonOption
     :raises PipxError: when fetching is always on and the version is not a bare Python version.
     """
     if fetch_python == FetchPythonOptions.ALWAYS:
-        if _has_path_separator(python_version) or Path(python_version).is_file():
+        if _has_path_separator(python_version) or Path(python_version).drive:
             msg = (
                 f"--fetch-python={FetchPythonOptions.ALWAYS} requires a Python version "
                 f"(e.g. '3.13'), got '{python_version}'."
@@ -65,8 +56,7 @@ def find_python_interpreter(python_version: str, fetch_python: FetchPythonOption
     # a bare name such as 3.11 must not match a file of that name in the working directory
     if _has_path_separator(python_version) and Path(python_version).is_file():
         return python_version
-    # uv reads a bare name such as python3.11 as a version request and may settle on a .venv in a parent directory
-    if found := shutil.which(python_version):
+    if found := _python_command(python_version):
         return found
 
     if not WINDOWS and (python_unix_command := _find_unix_command_python(python_version)):
@@ -100,6 +90,15 @@ def _fetch_standalone_interpreter(python_version: str) -> str:
         ) from error
 
 
+def _python_command(python: str) -> str | None:
+    try:
+        version.Version(python)
+    except version.InvalidVersion:
+        # Resolve command names here because uv might treat them as a version and search outside PATH.
+        return which_on_path(python)
+    return None
+
+
 def _find_unix_command_python(python_version: str) -> str | None:
     try:
         parsed_python_version: Final[version.Version] = version.parse(python_version)
@@ -119,7 +118,7 @@ def _find_unix_command_python(python_version: str) -> str | None:
     # the commands carry at most the minor version, as python3 or python3.12 do
     python_command: Final[str] = f"python{'.'.join(python_version.split('.')[:2])}"
 
-    if not (python_path := shutil.which(python_command)):
+    if not (python_path := which_on_path(python_command)):
         _LOGGER.info("Command `%s` was not found on the system", python_command)
         return None
 
@@ -141,7 +140,7 @@ def find_py_launcher_python(python_version: str | None = None) -> str | None:
     :param python_version: the Python version to look for, or None to accept any version.
     :returns: the path of the launcher, or None when it cannot provide the version.
     """
-    py = shutil.which("py")
+    py = which_on_path("py")
     if py and python_version:
         python_semver = python_version
         if python_version.startswith("python"):
@@ -240,7 +239,7 @@ def _find_default_windows_python() -> str:
     if has_venv():
         return sys.executable
     msg: Final[str] = "No suitable Python found"
-    if (python := find_py_launcher_python() or shutil.which("python")) is None:
+    if (python := find_py_launcher_python() or which_on_path("python")) is None:
         raise PipxError(msg)
 
     if "WindowsApps" not in python:
@@ -265,14 +264,12 @@ def has_venv() -> bool:
 
 
 def _resolve_python(python: str) -> str:
-    # a bare name goes to PATH only; testing it as a file first would pick up one sitting in the working directory
     if _has_path_separator(python) and (path := Path(python)).is_file():
         return str(path.resolve())
-    if found := shutil.which(python):
-        return found
-    if not WINDOWS and (found := _find_unix_command_python(python)):
-        return found
-    raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python)
+    try:
+        return find_python_interpreter(python, FetchPythonOptions.NEVER)
+    except InterpreterResolutionError as error:
+        raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python) from error
 
 
 def recordable_interpreter(python: Path) -> Path | None:
