@@ -18,6 +18,8 @@ from pipx.wrap import pipx_wrap
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from filelock import BaseFileLock
+
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
@@ -148,6 +150,17 @@ def open_owner_only(path: str | os.PathLike[str], flags: int) -> int:
     return os.open(path, flags, 0o600)
 
 
+def owner_only_file_lock(path: Path) -> BaseFileLock:
+    """Return a lock created with owner-only permissions on POSIX.
+
+    :param path: the path of the lock file.
+    :returns: the lock, which is not yet held.
+    """
+    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    return FileLock(path) if WINDOWS else FileLock(path, mode=0o600)
+
+
 def read_pth_file(path: Path) -> str:
     """Read a ``.pth`` file with the encoding precedence of the ``site`` module.
 
@@ -225,6 +238,7 @@ __all__ = [
     "is_file_name",
     "mkdir",
     "open_owner_only",
+    "owner_only_file_lock",
     "read_pth_file",
     "reject_empty_index",
     "which_on_path",
