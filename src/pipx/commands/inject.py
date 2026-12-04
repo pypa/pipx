@@ -39,6 +39,7 @@ from pipx.backends.registry import assert_not_pip_under_uv
 from pipx.commands.common import (
     get_expected_venv_resource_paths,
     package_name_from_spec,
+    remove_stale_venv_resources,
     run_post_install_actions,
 )
 from pipx.commands.transaction import marked_unfinished, preserve_venv, runs_from_venv
@@ -227,12 +228,10 @@ def inject_dep(
 
     normalized_name: Final[str] = canonicalize_name(package_name)
     is_main_package: Final[bool] = normalized_name == canonicalize_name(venv.main_package_name)
-    if not is_main_package and package_name not in venv.pipx_metadata.injected_packages:
-        # Local wheels can be recorded under their declared name, unlike named requirements.
-        package_name = next(
-            (name for name in venv.pipx_metadata.injected_packages if canonicalize_name(name) == normalized_name),
-            package_name,
-        )
+    injections: Final[dict[str, PackageInfo]] = venv.pipx_metadata.injected_packages
+    if not is_main_package and options.pinned is None and package_name not in injections:
+        # A wheel can use its declared name where a requirement uses the normalized name.
+        package_name = next((name for name in injections if canonicalize_name(name) == normalized_name), package_name)
 
     if (
         inherit_cooldown
@@ -361,12 +360,20 @@ def _install_into(
         else None
     )
     previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir)
+    was_exposed: Final[bool] = (
+        venv.pipx_metadata.exposure_enabled
+        and (recorded := venv.package_metadata.get(package_name)) is not None
+        and recorded.exposure.include_apps
+    )
     messages: Final[list[OutputMessage]] = []
     # like install, a package without the apps --include-apps asked for leaves the venv as it was
     with (
         preserve_venv(
             venv_dir,
-            enabled=exposure.include_apps or bool(exposure.include_resources_from) or runs_from_venv(venv_dir),
+            enabled=was_exposed
+            or exposure.include_apps
+            or bool(exposure.include_resources_from)
+            or runs_from_venv(venv_dir),
         ),
         marked_unfinished(venv_dir),
     ):
@@ -398,6 +405,8 @@ def _install_into(
                     previous_resource_paths=previous_resource_paths,
                 ),
             )
+        elif was_exposed:
+            remove_stale_venv_resources(previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir)
 
     if is_main_package:
         messages.append(OutputMessage(text=f"  updated package {BOLD(package_name)} in venv {BOLD(venv.name)}"))

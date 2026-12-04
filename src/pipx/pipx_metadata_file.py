@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "packaging.utils",
     "pathlib",
     "pipx.backends",
     "pipx.package_specifier",
@@ -19,6 +20,8 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Final, Self, TypedDict, cast
+
+from packaging.utils import canonicalize_name
 
 from pipx.backends import KNOWN_BACKENDS
 from pipx.options import ExposureOptions
@@ -177,6 +180,14 @@ class PipxMetadata:
             data.get("package") or name: self._package_info(data)
             for (name, data) in input_dict.get("injected_packages", {}).items()
         }
+        # Older force injections could record one distribution under two spellings with different pins.
+        pinned_names: Final[set[str]] = {
+            canonicalize_name(name) for name, package in self.injected_packages.items() if package.pinned
+        }
+        if pinned_names:
+            for name, package in self.injected_packages.items():
+                if not package.pinned and canonicalize_name(name) in pinned_names:
+                    self.injected_packages[name] = replace(package, pinned=True)
         # an unknown backend, from an edited file or one a newer pipx wrote, reads as pip so that list and uninstall
         # keep working
         recorded_backend = input_dict.get("backend") or "pip"

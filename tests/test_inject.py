@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -679,23 +680,65 @@ def test_force_inject_keeps_injected_pin() -> None:
     assert PipxMetadata(CTX.venvs / "pycowsay").injected_packages["black"].pinned
 
 
+@pytest.mark.parametrize(
+    "replacement_spec",
+    [pytest.param("{wheel}", id="declared-name"), pytest.param("my-plugin==2.0", id="normalized-name")],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_force_inject_keeps_pin_when_package_spelling_changes(tmp_path: Path) -> None:
-    wheel: Final[Path] = write_wheel(tmp_path, "My_Plugin", "1.0")
+def test_force_inject_keeps_pin_and_applies_current_exposure(tmp_path: Path, replacement_spec: str) -> None:
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links={tmp_path}"
+    write_wheel(tmp_path, "plugin_helper", "1.0")
+    wheel: Final[Path] = write_wheel(tmp_path, "My_Plugin", "1.0", requires=("plugin-helper",))
     assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(tmp_path, "mytool", "1.0"))])
-    assert not run_pipx_cli(["inject", "mytool", str(wheel)])
+    assert not run_pipx_cli(["inject", "mytool", "--include-resources-from", "plugin-helper", str(wheel), pip_args])
     assert not run_pipx_cli(["pin", "mytool", "--injected-only"])
+    launchers: Final[list[Path]] = [CTX.bin_dir / app_name(name) for name in ("My_Plugin", "plugin_helper")]
+    assert all(path.exists() for path in launchers)
+    replacement: Final[Path] = write_wheel(tmp_path, "My_Plugin", "2.0")
 
     assert not run_pipx_cli([
         "inject",
         "mytool",
-        "my-plugin==1.0",
+        replacement_spec.format(wheel=replacement),
         "--force",
+        pip_args,
+    ])
+
+    packages: Final[dict[str, PackageInfo]] = PipxMetadata(CTX.venvs / "mytool").injected_packages
+    assert (
+        {
+            name: (package.pinned, package.package_version, package.exposure.include_apps)
+            for name, package in packages.items()
+        },
+        [(path.exists(), path.is_symlink()) for path in launchers],
+    ) == ({"My_Plugin": (True, "2.0", False)}, [(False, False), (False, False)])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_keeps_pin_when_legacy_injections_have_two_spellings(tmp_path: Path) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "My_Plugin", "1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(tmp_path, "mytool", "1.0"))])
+    assert not run_pipx_cli(["inject", "mytool", str(wheel)])
+    assert not run_pipx_cli(["pin", "mytool", "--injected-only"])
+    venv_dir: Final[Path] = CTX.venvs / "mytool"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    metadata.injected_packages["my-plugin"] = replace(
+        metadata.injected_packages["My_Plugin"], package="my-plugin", package_or_url="my-plugin==1.0", pinned=False
+    )
+    metadata.write()
+    write_wheel(tmp_path, "My_Plugin", "2.0")
+
+    assert not run_pipx_cli([
+        "upgrade",
+        "mytool",
+        "--include-injected",
         f"--pip-args=--no-index --find-links={tmp_path}",
     ])
 
-    packages = PipxMetadata(CTX.venvs / "mytool").injected_packages
-    assert {name: package.pinned for name, package in packages.items()} == {"My_Plugin": True}
+    assert {
+        name: (package.pinned, package.package_version)
+        for name, package in PipxMetadata(venv_dir).injected_packages.items()
+    } == {"My_Plugin": (True, "1.0"), "my-plugin": (True, "1.0")}
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
