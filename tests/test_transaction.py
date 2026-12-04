@@ -53,18 +53,6 @@ def test_preserve_venv_restores_the_backup_on_failure(venv_dir: Path) -> None:
     assert (venv_dir / "marker").read_text(encoding="utf-8") == "v1"
 
 
-def test_restore_venv_keeps_the_backup_if_rename_fails(venv_dir: Path, mocker: MockerFixture) -> None:
-    backup = VenvBackup(venv_dir, enabled=True)
-    backup.copy()
-    mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError(errno.EBUSY, "restore is busy"))
-
-    with pytest.raises(PipxError, match="restore is busy"):
-        backup.restore()
-
-    run_pipx_cli(["list"])
-    assert _trash_contents() == ["v1"]
-
-
 def _corrupt_then_fail(venv_dir: Path) -> None:
     (venv_dir / "marker").write_text("v2", encoding="utf-8")
     msg = "boom"
@@ -146,6 +134,19 @@ def _separate_trash_filesystem(mocker: MockerFixture, *, deny_parking: bool = Fa
 
 def _trash_contents() -> list[str]:
     return [(path / "marker").read_text(encoding="utf-8") for path in CTX.trash.iterdir() if path.is_dir()]
+
+
+def test_restore_venv_keeps_the_backup_if_rename_fails(venv_dir: Path, mocker: MockerFixture) -> None:
+    backup = VenvBackup(venv_dir, enabled=True)
+    backup.copy()
+    backup_dir: Final[Path] = next(CTX.trash.iterdir())
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError(errno.EBUSY, "restore is busy"))
+
+    with pytest.raises(PipxError, match="restore is busy") as raised:
+        backup.restore()
+
+    run_pipx_cli(["list"])
+    assert (str(backup_dir) in str(raised.value), _trash_contents()) == (True, ["v1"])
 
 
 def test_preserve_venv_keeps_the_backup_through_a_sweep_when_the_restore_copy_fails(

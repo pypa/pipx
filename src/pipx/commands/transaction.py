@@ -243,7 +243,7 @@ def restore_backup(backup_dir: Path, venv_dir: Path, restore_dir: Path) -> None:
         _publish_backup(backup_dir, restore_dir)
     except OSError as error:
         msg: Final[str] = f"Could not restore {restore_dir.name}. Its backup is at {backup_dir}: {error}"
-        raise PipxError(msg) from error
+        raise PipxError(msg, wrap_message=False) from error
     repoint_imports(backup_dir, restore_dir)
     discard_backup(backup_dir)
 
