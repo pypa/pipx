@@ -1,0 +1,1 @@
+Preserve dangling app links owned by another account unless replacement is requested with ``--force``.

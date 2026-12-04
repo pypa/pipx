@@ -45,6 +45,33 @@ def test_get_exposed_paths_ignores_recursive_symlink(tmp_path: Path) -> None:
     assert loop not in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
 
 
+@pytest.mark.parametrize(
+    ("force", "original", "expected"),
+    [
+        pytest.param(False, "old/demo", "old/demo", id="preserve-missing"),
+        pytest.param(False, "bin/demo", "bin/demo", id="preserve-cyclic"),
+        pytest.param(True, "old/demo", "new/demo", id="replace-missing"),
+        pytest.param(True, "bin/demo", "new/demo", id="replace-cyclic"),
+    ],
+)
+@SKIP_IF_WINDOWS
+def test_expose_respects_the_owner_of_a_dangling_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, force: bool, original: str, expected: str
+) -> None:
+    app: Final[Path] = tmp_path / "new" / "demo"
+    app.parent.mkdir()
+    app.touch()
+    link: Final[Path] = tmp_path / "bin" / "demo"
+    link.parent.mkdir()
+    link.symlink_to(tmp_path / original)
+    link_owner: Final[int] = link.lstat().st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: link_owner + 1)
+
+    expose_resources_globally("app", link.parent, [app], force=force)
+
+    assert link.readlink() == tmp_path / expected
+
+
 @SKIP_IF_WINDOWS
 def test_expose_app_scripts_ignores_pythonpath(tmp_path: Path) -> None:
     (shadow_path := tmp_path / "shadow").mkdir()
