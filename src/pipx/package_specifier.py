@@ -875,6 +875,16 @@ def get_extras(package_spec: str) -> set[str]:
             return set()
 
 
+def would_replace_direct_source(recorded: str | None, requested: str) -> bool:
+    """Check whether a named upgrade request would replace a recorded URL or path with an index package.
+
+    :param recorded: the installed package's recorded requirement.
+    :param requested: the requirement passed to the upgrade.
+    :returns: whether the upgrade would switch from a direct source to an index.
+    """
+    return recorded is not None and valid_pypi_name(recorded) is None and valid_pypi_name(requested) is not None
+
+
 def valid_pypi_name(package_spec: str) -> str | None:
     """Return the normalized name of a PyPI package spec, or None when the name has to come from the package.
 
@@ -1027,17 +1037,21 @@ def package_spec_satisfied(package_spec: str, package_name: str, installed_versi
     :param installed_spec: the spec the installed package was installed from, for its extras.
     :returns: whether the installed package satisfies the spec.
     """
-    if (requirement := _requirement(package_spec)) is None or (
-        installed_requirement := _requirement(installed_spec)
-    ) is None:
+    if (
+        (requirement := _requirement(package_spec)) is None
+        or requirement.url is not None
+        or canonicalize_name(requirement.name) != canonicalize_name(package_name)
+        or not requirement.specifier.contains(installed_version)
+    ):
         return False
-    return (
-        requirement.url is None
-        and canonicalize_name(requirement.name) == canonicalize_name(package_name)
-        and {canonicalize_name(extra) for extra in requirement.extras}.issubset(
-            canonicalize_name(extra) for extra in installed_requirement.extras
-        )
-        and requirement.specifier.contains(installed_version)
+    if not requirement.extras:
+        return True
+    try:
+        installed_extras: Final[set[str]] = get_extras(installed_spec)
+    except PipxError:
+        return False
+    return {canonicalize_name(extra) for extra in requirement.extras}.issubset(
+        canonicalize_name(extra) for extra in installed_extras
     )
 
 
@@ -1361,4 +1375,5 @@ __all__ = [
     "with_installer_options",
     "with_recorded_index",
     "without_requirements",
+    "would_replace_direct_source",
 ]
