@@ -81,7 +81,7 @@ def run_pypackage_bin(bin_path: Path, args: list[str]) -> NoReturn:
     """
     exec_app(
         [str(bin_path.resolve()), *args],
-        extra_python_paths=[".", str(bin_path.parent.parent)],
+        extra_python_paths=[str(bin_path.parent.parent)],
     )
 
 
