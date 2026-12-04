@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 from harness import SKIP_IF_WINDOWS, app_name, drop_extra_app, file_or_symlink, run_pipx_cli
+from pipx.commands import common
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.venv import Venv
@@ -62,17 +63,6 @@ def test_runpip_install_keeps_launchers_without_metadata() -> None:
     assert not run_pipx_cli(["runpip", "pycowsay", "install", "--upgrade", "pycowsay"])
 
     assert (metadata.exists(), (CTX.bin_dir / app_name("pycowsay")).is_file()) == (False, True)
-
-
-def test_runpip_install_keeps_launchers_with_invalid_resource_metadata(installed_pycowsay: Path) -> None:
-    metadata_path: Final[Path] = installed_pycowsay / PIPX_INFO_FILENAME
-    payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-    payload["main_package"]["app_paths"] = None
-    metadata_path.write_text(json.dumps(payload), encoding="utf-8")
-
-    assert not run_pipx_cli(["runpip", "pycowsay", "install", "--upgrade", "pycowsay"])
-
-    assert (CTX.bin_dir / app_name("pycowsay")).is_file()
 
 
 @pytest.mark.parametrize(
@@ -205,6 +195,38 @@ def test_runpip_install_removes_only_dropped_suffixed_links(
     assert not run_pipx_cli(["runpip", f"empty-project{suffix}", "install", "--upgrade", str(two_app_project)])
 
     assert (retained.is_file(), file_or_symlink(dropped)) == (True, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_preserves_a_replaced_link_to_another_app_in_the_environment(two_app_project: Path) -> None:
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    replacement: Final[Path] = CTX.bin_dir / "empty-project-extra"
+    original: Final[Path] = (CTX.bin_dir / "empty-project").resolve()
+    replacement.unlink()
+    replacement.symlink_to(original)
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
+
+    assert replacement.readlink() == original
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_removes_a_dropped_static_launcher_copy(two_app_project: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    venv: Final[Venv] = Venv(CTX.venvs / "empty-project")
+    name: Final[str] = app_name("empty-project-extra")
+    source: Final[Path] = venv.bin_path / name
+    destination: Final[Path] = CTX.bin_dir / name
+    source.write_bytes(b"example launcher\n")
+    destination.write_bytes(source.read_bytes())
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
+
+    assert not file_or_symlink(destination)
 
 
 _NEW_INDEX: Final[tuple[str, ...]] = ("--no-index", "--find-links", "{new}")

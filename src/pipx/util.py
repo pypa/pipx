@@ -138,13 +138,14 @@ def full_package_description(package_name: str, package_spec: str) -> str:
 
 
 def is_file_name(name: str) -> bool:
-    """Return whether a name is a plain file name, which stays inside the directory it is joined to.
+    """Return whether a name is a printable plain file name, which stays inside the directory it is joined to.
 
     :param name: the name to check.
-    :returns: whether the name is a plain file name.
+    :returns: whether the name is a printable plain file name.
     """
-    # joined to a directory, ".." names its parent and a separator or a drive leads anywhere
-    return name not in {"", ".."} and Path(name).name == name
+    # joined to a directory, ".." names its parent and a separator or a drive leads anywhere; a control or other
+    # non-printable character, printed by pipx list or an install summary, can rewrite what the terminal shows
+    return name not in {"", ".."} and Path(name).name == name and name.isprintable()
 
 
 def reject_empty_index(pip_args: Sequence[str]) -> None:
@@ -166,9 +167,21 @@ def reject_empty_index(pip_args: Sequence[str]) -> None:
             raise PipxError(msg)
 
 
+def cli_operand_path(path: Path) -> str:
+    """Return ``path`` in a form a command-line parser will not treat as an option.
+
+    :param path: the filesystem path to pass as a command operand.
+    :returns: the path with a relative prefix added when its first character is a dash.
+    """
+    rendered: Final[str] = str(path)
+    # pathlib drops the current-directory prefix, which keeps a dash from being parsed as an option.
+    return f".{os.sep}{rendered}" if rendered.startswith("-") else rendered
+
+
 __all__ = [
     "InstalledNameMismatchError",
     "PipxError",
+    "cli_operand_path",
     "full_package_description",
     "get_pypackage_bin_path",
     "get_venv_paths",

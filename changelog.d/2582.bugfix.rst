@@ -1,0 +1,1 @@
+Make ``pipx run --with`` constrain a local script's own dependencies under the uv backend by resolving both lists together.

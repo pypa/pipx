@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import signal
 import subprocess
 from pathlib import Path
@@ -7,10 +8,10 @@ from typing import TYPE_CHECKING, Final, Protocol
 
 import pytest
 
-from harness import app_name, current_log_file, run_pipx_cli
+from harness import app_name, current_log_file, run_pipx_cli, write_wheel
 from pipx.commands import manifest as manifest_module
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
+from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
 
 if TYPE_CHECKING:
@@ -98,6 +99,43 @@ def test_sync_manifest_again_keeps_a_file_it_did_not_expose(write_manifest: Call
     assert not run_pipx_cli(["manifest", "sync", str(manifest)])
 
     assert (user_file.is_symlink(), user_file.read_text(encoding="utf-8")) == (False, "mine")
+
+
+@pytest.mark.parametrize(
+    ("extra_group", "synced"),
+    [pytest.param("", [], id="pinned-only"), pytest.param('isort = ["isort"]\n', ["isort"], id="unpinned-tool")],
+)
+def test_sync_manifest_skips_pinned_tool(
+    write_manifest: Callable[[str], Path],
+    installed_pycowsay: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    extra_group: str,
+    synced: list[str],
+) -> None:
+    assert not run_pipx_cli(["pin", "pycowsay"])
+    metadata_file: Final[Path] = installed_pycowsay / PIPX_INFO_FILENAME
+    before: Final[bytes] = metadata_file.read_bytes()
+    package: Final[str] = f"pycowsay @ {write_wheel(tmp_path, 'pycowsay', '9.0').as_uri()}"
+    manifest: Final[Path] = write_manifest(
+        _manifest(package, "pycowsay", "expose = false\n").replace("[tool.pipx]", f"{extra_group}\n[tool.pipx]")
+    )
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["manifest", "sync", str(manifest), "--output", "json"])
+
+    assert (metadata_file.read_bytes(), (CTX.bin_dir / app_name("pycowsay")).is_file()) == (before, True)
+    captured = capsys.readouterr()
+    assert "Skipping pinned environment pycowsay. Unpin it in this store to sync it." in captured.err
+    assert json.loads(captured.out) == {
+        "pipx_result_version": "1",
+        "command": ["manifest", "sync"],
+        "status": "success",
+        "exit_code": 0,
+        "data": {"environments": synced, "locks": []},
+        "errors": [],
+    }
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

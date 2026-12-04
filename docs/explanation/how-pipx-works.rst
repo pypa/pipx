@@ -40,6 +40,9 @@ pipx symlinks each resource into place. On Windows it copies the file instead wh
 support symlinks. As long as ``PIPX_BIN_DIR`` is on your ``PATH`` the commands are available globally, and on systems
 with ``man`` support the pages are too.
 
+On Windows, pipx recognizes copied launchers by comparing the interpreter directory in the launcher with the
+environment's path. This comparison works for environments on a network share as well as on a local drive.
+
 pipx records what it installed and exposed in a per-venv ``pipx_metadata.json`` file. Later commands (``upgrade``,
 ``reinstall``, ``expose``) read it to reproduce the same state. When an upgrade or reinstall changes the resources a
 package ships, pipx exposes the new ones and deletes the links or copies of the ones the package dropped.

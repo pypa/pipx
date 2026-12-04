@@ -13,6 +13,7 @@ __lazy_modules__ = [
     "pipx.pipx_metadata_file",
     "pipx.self_install",
     "pipx.venv",
+    "pipx.wrap",
 ]
 
 import json
@@ -28,6 +29,7 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import JsonEncoderHandlesPath, PipxMetadata
 from pipx.self_install import backs_self_managed_venv
 from pipx.venv import Venv, VenvContainer
+from pipx.wrap import escape_control_chars
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator, Iterable
@@ -71,7 +73,7 @@ def list_packages(venv_container: VenvContainer, venv_dirs: Collection[Path], op
         _LOGGER.warning(
             "\nOne or more packages were left half changed by an interrupted pipx run: %s.\n"
             "   To fix, execute: pipx upgrade-all, or pipx reinstall PACKAGE",
-            ", ".join(unfinished),
+            ", ".join(escape_control_chars(name) for name in unfinished),
         )
 
     if all_venv_problems.any_() or unfinished:
@@ -145,13 +147,15 @@ def _list_short(venv_dirs: Iterable[Path], *, include_injected: bool) -> VenvPro
             _LOGGER.warning(warning_message)
         else:
             print(  # ruff:ignore[print]  # user-facing CLI output
-                _environment_name(venv_metadata),
-                venv_metadata.main_package.package_version,
+                escape_control_chars(_environment_name(venv_metadata)),
+                escape_control_chars(venv_metadata.main_package.package_version),
             )
             if include_injected:
                 for package_name, package in venv_metadata.injected_packages.items():
                     print(  # ruff:ignore[print]  # user-facing CLI output
-                        package_name, package.package_version, f"(injected in venv {venv_dir.name})"
+                        escape_control_chars(package_name),
+                        escape_control_chars(package.package_version),
+                        f"(injected in venv {escape_control_chars(venv_dir.name)})",
                     )
         all_venv_problems = all_venv_problems.or_(venv_problems)
 
@@ -173,14 +177,16 @@ def _list_pinned(venv_dirs: Iterable[Path], *, include_injected: bool) -> VenvPr
         else:
             if venv_metadata.main_package.pinned:
                 print(  # ruff:ignore[print]  # user-facing CLI output
-                    _environment_name(venv_metadata),
-                    venv_metadata.main_package.package_version,
+                    escape_control_chars(_environment_name(venv_metadata)),
+                    escape_control_chars(venv_metadata.main_package.package_version),
                 )
             if include_injected:
                 for package_name, package in venv_metadata.injected_packages.items():
                     if package.pinned:
                         print(  # ruff:ignore[print]  # user-facing CLI output
-                            package_name, package.package_version, f"(injected in venv {venv_dir.name})"
+                            escape_control_chars(package_name),
+                            escape_control_chars(package.package_version),
+                            f"(injected in venv {escape_control_chars(venv_dir.name)})",
                         )
         all_venv_problems = all_venv_problems.or_(venv_problems)
 
@@ -188,13 +194,13 @@ def _list_pinned(venv_dirs: Iterable[Path], *, include_injected: bool) -> VenvPr
 
 
 def _list_text(venv_dirs: Iterable[Path], venv_root_dir: str, *, include_injected: bool) -> VenvProblems:
-    print(f"venvs are in {BOLD(venv_root_dir)}")  # ruff:ignore[print]  # user-facing CLI output
+    print(f"venvs are in {BOLD(escape_control_chars(venv_root_dir))}")  # ruff:ignore[print]  # user-facing CLI output
     print(  # ruff:ignore[print]  # user-facing CLI output
-        f"apps are exposed on your $PATH at {BOLD(str(CTX.bin_dir))}"
+        f"apps are exposed on your $PATH at {BOLD(escape_control_chars(str(CTX.bin_dir)))}"
     )
-    print(f"manual pages are exposed at {BOLD(str(CTX.man_dir))}")  # ruff:ignore[print]  # user-facing CLI output
+    print(f"manual pages are exposed at {BOLD(escape_control_chars(str(CTX.man_dir)))}")  # ruff:ignore[print]  # user-facing CLI output
     print(  # ruff:ignore[print]  # user-facing CLI output
-        f"shell completions are exposed at {BOLD(str(CTX.completion_dir))}"
+        f"shell completions are exposed at {BOLD(escape_control_chars(str(CTX.completion_dir)))}"
     )
 
     all_venv_problems = VenvProblems()

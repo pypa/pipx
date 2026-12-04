@@ -67,6 +67,11 @@ stop those too. pipx then reports each environment it stopped mid-upgrade, ``pip
 upgrade-all``, ``pipx upgrade`` or ``pipx reinstall`` of it reinstalls it from its metadata. With ``--verbose`` the
 first Ctrl-C already stops the running upgrade.
 
+When an upgrade rebuilds an interrupted environment, it applies the upgrade's index and cooldown settings to the
+main package. Add ``--include-injected`` to apply them to unpinned injected packages. A locked environment rebuilds
+from its recorded lock file. If reinjection changes the main package version selected with the new settings, pipx
+restores the previous environment and reports the conflict.
+
 Verify:
 
 .. code-block:: console

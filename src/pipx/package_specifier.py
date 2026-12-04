@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "itertools",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
@@ -22,6 +23,7 @@ import sys
 import tomllib
 import urllib.parse
 from dataclasses import dataclass, replace
+from itertools import takewhile
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
@@ -600,6 +602,29 @@ def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
     )
 
 
+def without_requirements(pip_args: list[str]) -> list[str]:
+    """Keep installer options for shared pip maintenance.
+
+    :param pip_args: the pip arguments.
+    :returns: the options that do not select an app requirement.
+    """
+    requirement_options: Final[frozenset[str]] = frozenset({
+        "-r",
+        "--requirement",
+        "--requirements",
+        "--requirements-from-script",
+        "--group",
+        "-e",
+        "--editable",
+    })
+    options = takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
+    return _render(
+        argument
+        for argument in options
+        if argument.name.startswith("-") and not _may_name(argument, requirement_options)
+    )
+
+
 def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     """Return the recorded pip arguments to replay, with relative paths resolved in the environment.
 
@@ -1014,8 +1039,9 @@ def changeable_by_others(path: Path) -> Path | None:
             status = location.stat()
         except OSError:
             continue
+        writable_by_others = status.st_mode & (stat.S_IWOTH | stat.S_IWGRP)
         if status.st_uid not in trusted or (
-            status.st_mode & stat.S_IWOTH and not (has_existing_child and status.st_mode & stat.S_ISVTX)
+            writable_by_others and not (has_existing_child and status.st_mode & stat.S_ISVTX)
         ):
             return location
         has_existing_child = True
@@ -1072,9 +1098,11 @@ def extract_index_options(pip_args: list[str], *, split_short_equals: bool = Tru
     return _split_index_options(pip_args, split_short_equals=split_short_equals)[0]
 
 
-def _split_index_options(pip_args: list[str], *, split_short_equals: bool = True) -> tuple[list[str], list[str]]:
+def _split_index_options(
+    pip_args: list[str], connection_options: frozenset[str] = frozenset(), *, split_short_equals: bool = True
+) -> tuple[list[str], list[str]]:
     # pip's and uv's spellings, since a uv environment records options as uv pip install accepts them
-    value_options: Final[frozenset[str]] = frozenset({
+    options: Final[frozenset[str]] = frozenset({
         "-f",
         "-i",
         "--allow-insecure-host",
@@ -1085,18 +1113,40 @@ def _split_index_options(pip_args: list[str], *, split_short_equals: bool = True
         "--index-strategy",
         "--index-url",
         "--keyring-provider",
+        "--no-index",
         "--pypi-url",
         "--trusted-host",
+        *connection_options,
     })
     index_args: Final[list[str]] = []
     other_args: Final[list[str]] = []
     for argument in _parse_pip_args(pip_args, split_short_equals=split_short_equals):
-        if argument.name in value_options and argument.value is None:
+        is_index: Final[bool] = argument.name in options
+        if is_index and argument.value is None and argument.name not in _LONG_FLAGS:
             msg = f"Missing value for {argument.name!r} in --pip-args."
             raise PipxError(msg)
-        is_index: bool = argument.name in value_options or argument.name == "--no-index"
         (index_args if is_index else other_args).extend(argument.tokens)
     return index_args, other_args
+
+
+def extract_index_connection_options(pip_args: list[str]) -> list[str]:
+    """Select index and connection options for an update check.
+
+    :param pip_args: the install arguments.
+    :returns: the index and connection options in their original order.
+    :raises PipxError: when an option is missing its value.
+    """
+    connection_options: Final[frozenset[str]] = frozenset({
+        "--cert",
+        "--client-cert",
+        "--default-timeout",
+        "--isolated",
+        "--no-proxy-env",
+        "--proxy",
+        "--retries",
+        "--timeout",
+    })
+    return _split_index_options(pip_args, connection_options)[0]
 
 
 def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[str]:
@@ -1143,6 +1193,7 @@ __all__ = [
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",
+    "extract_index_connection_options",
     "extract_index_options",
     "fix_package_name",
     "get_extras",
@@ -1165,4 +1216,5 @@ __all__ = [
     "valid_pypi_name",
     "wheel_project_name",
     "with_recorded_index",
+    "without_requirements",
 ]

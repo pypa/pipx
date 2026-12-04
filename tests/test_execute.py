@@ -11,6 +11,7 @@ import pytest
 from harness import app_name, run_pipx_cli, write_wheel
 from package_info import PKG
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.util import get_venv_paths
 
 if TYPE_CHECKING:
@@ -98,6 +99,24 @@ def test_execute_rejects_missing_recorded_app(
         f"Application 'pycowsay' is missing from environment 'pycowsay' at {app_path}. "
         "Reinstall it with `pipx reinstall pycowsay`."
     )
+
+
+def test_execute_rejects_outside_app(
+    installed_pycowsay: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], mocker: MockerFixture
+) -> None:
+    metadata: Final[PipxMetadata] = PipxMetadata(installed_pycowsay)
+    outside = tmp_path / app_name("pycowsay")
+    outside.touch()
+    metadata.main_package.resources.app_paths[0] = outside
+    metadata.write()
+    boundary: Final[MockType] = mocker.patch.object(
+        importlib.import_module("pipx.commands.execute"), "exec_app", autospec=True
+    )
+
+    assert run_pipx_cli(["exec", "pycowsay", "pycowsay"]) == 1
+
+    assert "outside" in capsys.readouterr().err
+    boundary.assert_not_called()
 
 
 @pytest.mark.parametrize(

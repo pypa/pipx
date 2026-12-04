@@ -11,9 +11,17 @@ import pytest
 from packaging.utils import canonicalize_name
 
 from harness import SKIP_IF_WINDOWS, mock_legacy_venv, remove_venv_interpreter, run_pipx_cli
+from pipx.commands.outdated import inspect_outdated
+from pipx.options import OutdatedOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
+from pipx.shared_libs import (
+    DISABLE_SHARED_LIBS_AUTO_UPGRADE,
+    shared_libs_auto_upgrade_disabled,
+    skip_shared_libs_maintenance,
+)
 from pipx.util import get_venv_paths
+from pipx.venv import VenvContainer
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -21,7 +29,6 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture, MockType
 
-    from pipx.venv import VenvContainer
 
 _JsonValue: TypeAlias = bool | int | float | str | list["_JsonValue"] | dict[str, "_JsonValue"] | None
 _OUTDATED_PROCESS: Final[subprocess.CompletedProcess[str]] = subprocess.CompletedProcess(
@@ -96,6 +103,16 @@ def test_list_outdated_skips_removed_environment(
     ("outdated_environment", "expected"),
     [
         pytest.param(_OUTDATED_PROCESS, "pycowsay: 0.0.0.2 -> 1.0\n", id="outdated"),
+        pytest.param(
+            subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps([{"name": "pycowsay", "version": "0.0.0.2\t", "latest_version": "1.0\t"}]),
+                stderr="",
+            ),
+            "pycowsay: 0.0.0.2\\t -> 1.0\\t\n",
+            id="escaped-versions",
+        ),
         pytest.param(
             subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr=""),
             "pipx found no available upgrades.\n",
@@ -337,7 +354,7 @@ def test_list_outdated_json_reports_backend_failure(
     "outdated_environment",
     [
         pytest.param(
-            subprocess.CompletedProcess(args=["pip", "list"], returncode=1, stdout="", stderr="index unavailable"),
+            subprocess.CompletedProcess(args=["pip", "list"], returncode=1, stdout="", stderr="index\tunavailable"),
             id="exit-code",
         )
     ],
@@ -352,7 +369,7 @@ def test_list_outdated_reports_backend_failure(
     captured = capsys.readouterr()
     assert (captured.out, captured.err, outdated_environment.call_count) == (
         "",
-        "pycowsay: Package backend exited with code 1.\nstderr: index unavailable\n",
+        "pycowsay: Package backend exited with code 1.\nstderr: index\\tunavailable\n",
         1,
     )
 
@@ -510,6 +527,18 @@ def test_list_outdated_reports_missing_interpreter(capsys: pytest.CaptureFixture
     )
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_outdated_escapes_missing_interpreter_path(capsys: pytest.CaptureFixture[str]) -> None:
+    (directory := CTX.venvs / "demo\u200b").mkdir(parents=True)
+
+    assert run_pipx_cli(["list", "--outdated"]) == 1
+
+    interpreter = str(get_venv_paths(directory)[1]).replace("\u200b", r"\u200b")
+    assert capsys.readouterr().err == (
+        f"demo\\u200b: Invalid python interpreter {interpreter}. To fix, execute: pipx reinstall-all\n"
+    )
+
+
 @pytest.mark.parametrize(
     "option",
     [
@@ -551,17 +580,81 @@ def test_list_outdated_refuses_find_links_others_can_change(
     )
 
 
-def test_list_outdated_refuses_empty_recorded_path(
-    outdated_environment: MockType, capsys: pytest.CaptureFixture[str]
+def test_list_outdated_passes_recorded_connection_options(outdated_environment: MockType, tmp_path: Path) -> None:
+    cert: Final[str] = str(tmp_path.resolve() / "ca.pem")
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(
+        metadata.main_package,
+        pip_args=[
+            "--index-url",
+            "https://index.example/simple",
+            "--proxy",
+            "http://proxy.example:3128",
+            "--cert",
+            cert,
+        ],
+    )
+    metadata.write()
+
+    assert not run_pipx_cli(["list", "--outdated"])
+
+    command: Final[list[str]] = [str(arg) for arg in outdated_environment.call_args.args[0]]
+    first_index_option: Final[int] = command.index("--format=json") + 1
+    assert command[first_index_option : first_index_option + 6] == [
+        "--index-url",
+        "https://index.example/simple",
+        "--proxy",
+        "http://proxy.example:3128",
+        "--cert",
+        cert,
+    ]
+
+
+@pytest.mark.parametrize(
+    "outdated_environment",
+    [pytest.param(subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr=""), id="current")],
+    indirect=True,
+)
+def test_upgrade_all_checks_with_given_connection_options(
+    outdated_environment: MockType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert not run_pipx_cli([
+        "upgrade-all",
+        "--pip-args=--proxy=http://proxy.example:3128 --timeout 5 --cert=ca.pem --client-cert client.pem",
+    ])
+
+    command: Final[list[str]] = [str(arg) for arg in outdated_environment.call_args.args[0]]
+    first_index_option: Final[int] = command.index("--format=json") + 1
+    assert command[first_index_option : first_index_option + 6] == [
+        "--proxy=http://proxy.example:3128",
+        "--timeout",
+        "5",
+        f"--cert={tmp_path.resolve() / 'ca.pem'}",
+        "--client-cert",
+        str(tmp_path.resolve() / "client.pem"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pip_arg", "message"),
+    [
+        pytest.param("--find-links=", "--find-links is empty. Pass a path or leave the option out.", id="empty-path"),
+        pytest.param("--proxy", "Missing value for '--proxy' in --pip-args.", id="missing-proxy"),
+    ],
+)
+def test_list_outdated_refuses_invalid_recorded_options(
+    outdated_environment: MockType, capsys: pytest.CaptureFixture[str], pip_arg: str, message: str
 ) -> None:
     metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
-    metadata.main_package = replace(metadata.main_package, pip_args=["--find-links="])
+    metadata.main_package = replace(metadata.main_package, pip_args=[pip_arg])
     metadata.write()
 
     assert run_pipx_cli(["list", "--outdated"]) == 1
 
     assert (capsys.readouterr().err, outdated_environment.call_count) == (
-        "pycowsay: --find-links is empty. Pass a path or leave the option out.\n",
+        f"pycowsay: {message}\n",
         0,
     )
 
@@ -571,3 +664,22 @@ def test_upgrade_all_missing_index_value(capsys: pytest.CaptureFixture[str]) -> 
     assert run_pipx_cli(["upgrade-all", "--pip-args=--index-url"]) == 1
 
     assert "Missing value for '--index-url' in --pip-args." in capsys.readouterr().err
+
+
+def test_outdated_workers_preserve_maintenance_settings(
+    mocker: MockerFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(DISABLE_SHARED_LIBS_AUTO_UPGRADE, raising=False)
+    assert not shared_libs_auto_upgrade_disabled()
+
+    def check_maintenance(_container: VenvContainer, _path: Path) -> AbstractContextManager[None]:
+        assert shared_libs_auto_upgrade_disabled()
+        return nullcontext()
+
+    lock: Final[MockType] = mocker.patch.object(
+        VenvContainer, "venv_lock", autospec=True, side_effect=check_maintenance
+    )
+    paths: Final[list[Path]] = [tmp_path / "a", tmp_path / "b"]
+    with skip_shared_libs_maintenance(enabled=True):
+        inspect_outdated(VenvContainer(tmp_path), OutdatedOptions(include_injected=False), venv_dirs=paths)
+    assert sorted(call.args[1] for call in lock.call_args_list) == paths

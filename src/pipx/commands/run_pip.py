@@ -9,7 +9,6 @@ __lazy_modules__ = [
     "pipx.commands.transaction",
     "pipx.options",
     "pipx.package_specifier",
-    "pipx.paths",
     "pipx.util",
     "pipx.venv",
 ]
@@ -21,15 +20,15 @@ from typing import TYPE_CHECKING, Final
 from packaging.utils import canonicalize_name
 
 from pipx.backends import PIP
-from pipx.commands.common import get_expected_venv_resource_paths, package_name_from_spec, remove_stale_venv_resources
+from pipx.commands.common import exposed_app_launchers, package_name_from_spec, remove_dropped_app_launchers
 from pipx.commands.transaction import preserve_venv, runs_from_venv
 from pipx.options import BackendOptions
 from pipx.package_specifier import absolute_path_pip_args, extract_index_options, install_specs, replace_index_options
-from pipx.paths import CTX
 from pipx.util import PipxError
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
+    from pipx.commands.common import AppLauncher
     from pipx.constants import ExitCode
     from pipx.pipx_metadata_file import PackageInfo
 
@@ -57,13 +56,11 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
         else []
     )
     venv.verbose = True
-    previous_resource_paths: set[Path] = set()
+    launchers: dict[Path, AppLauncher] = {}
     if installs:
         # Broken resource metadata must not prevent a direct pip invocation.
-        with suppress(AttributeError, TypeError):
-            previous_resource_paths = get_expected_venv_resource_paths(
-                venv, CTX.bin_dir, CTX.man_dir, include_legacy_app_links=True
-            )
+        with suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            launchers = exposed_app_launchers(venv)
     # pip may change the pipx running this, which keeps importing its own version from the copy
     with preserve_venv(venv_dir, enabled=runs_from_venv(venv_dir)):
         exit_code: Final[ExitCode] = venv.run_pip_get_exit_code(pip_args)
@@ -71,11 +68,9 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
         exit_code == 0
         and installs
         and _sync_main_package_metadata_after_runpip_install(venv, pip_args, index_args)
-        and previous_resource_paths
+        and launchers
     ):
-        remove_stale_venv_resources(
-            previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir, include_legacy_app_links=True
-        )
+        remove_dropped_app_launchers(venv, launchers)
     return exit_code
 
 

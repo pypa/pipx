@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import zipfile
 from dataclasses import replace
 from functools import partial
 from http.server import SimpleHTTPRequestHandler
@@ -22,6 +23,7 @@ from harness import (
     app_name,
     drop_extra_app,
     mock_legacy_venv,
+    module_version,
     remove_venv_interpreter,
     run_pipx_cli,
     unwrap_log_text,
@@ -345,6 +347,51 @@ def test_upgrade_skips_pylock(
         metadata.package_version,
         metadata.lock_file,
     ) == (True, "0.0.0.2", lock_file.resolve())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["upgrade", "pycowsay", "--cooldown", "0"], id="explicit-cooldown"),
+        pytest.param(["upgrade-all"], id="default-cooldown"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_repairs_locked_venv_with_cooldown(
+    make_pylock: Callable[[str, str], Path], monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+    assert not run_pipx_cli(["install", "--lock", str(lock_file), "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker.touch()
+    monkeypatch.setattr("pipx.main._COOLDOWN", 7)
+
+    assert not run_pipx_cli(command)
+
+    package: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (marker.exists(), package.lock_file, package.package_version, package.cooldown_days) == (
+        False,
+        lock_file.resolve(),
+        "0.0.0.2",
+        None,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_repairs_then_skips_editable_venv(empty_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "--editable", str(empty_project)])
+    venv_dir: Final[Path] = CTX.venvs / "empty-project"
+    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker.touch()
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["upgrade-all", "--pip-args=--no-cache-dir", "--output", "json"])
+
+    assert (json.loads(capsys.readouterr().out)["data"]["skipped"], marker.exists()) == (
+        [{"environment": "empty-project", "reason": "editable"}],
+        False,
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -906,3 +953,160 @@ def test_upgrade_ignores_pip_config_shipped_by_wheel(make_wheel: Callable[[dict[
     assert not run_pipx_cli(["upgrade", "foo-bar-x"])
 
     assert not (CTX.venvs / "escaped").exists()
+
+
+@pytest.mark.parametrize(
+    "command", [pytest.param(["upgrade", "foo"], id="one"), pytest.param(["upgrade-all"], id="all")]
+)
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        pytest.param(
+            ["--cooldown", "7", "--pip-args=--no-cache-dir"],
+            ("1.0", "2.0", 7, None, ["--index-url", "{public}", "--no-cache-dir"]),
+            id="keep-recorded-index-and-injected-cooldown",
+        ),
+        pytest.param(
+            ["--index-url", "{private}"],
+            ("1.1", "2.0", None, None, ["--index-url", "{private}"]),
+            id="replace-index",
+        ),
+        pytest.param(
+            ["--include-injected", "--cooldown", "7"],
+            ("1.0", "1.0", 7, 7, ["--index-url", "{public}"]),
+            id="include-injected-cooldown",
+        ),
+        pytest.param(
+            ["--include-injected", "--index-url", "{private}"],
+            ("1.1", "1.1", None, None, ["--index-url", "{private}"]),
+            id="include-injected-index-url",
+        ),
+    ],
+)
+def test_upgrade_repair_of_unfinished_venv_uses_upgrade_index_and_cooldown(
+    upgrade_repair_indexes: dict[str, str],
+    command: list[str],
+    arguments: list[str],
+    expected: tuple[str, str, int | None, int | None, list[str]],
+) -> None:
+    assert not run_pipx_cli([*command, *(argument.format_map(upgrade_repair_indexes) for argument in arguments)])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "foo")
+    assert (
+        metadata.main_package.package_version,
+        metadata.injected_packages["bar"].package_version,
+        metadata.main_package.cooldown_days,
+        metadata.injected_packages["bar"].cooldown_days,
+        metadata.main_package.pip_args,
+    ) == (*expected[:4], [argument.format_map(upgrade_repair_indexes) for argument in expected[4]])
+
+
+@pytest.fixture
+def upgrade_repair_indexes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pipx_local_pypiserver: str,
+    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # activates a fresh venv and installer settings
+) -> Iterator[dict[str, str]]:
+    now: Final[dt.datetime] = dt.datetime.now(dt.UTC)
+    releases: Final[dict[str, list[tuple[Path, dt.datetime]]]] = {"public": [], "private": []}
+    monkeypatch.setattr(_Indexes, "releases", releases, raising=False)
+    monkeypatch.setattr(_Indexes, "pypiserver", pipx_local_pypiserver, raising=False)
+    with ThreadingTCPServer(("127.0.0.1", 0), _Indexes) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url: Final[dict[str, str]] = {i: f"http://127.0.0.1:{server.server_address[1]}/{i}/simple" for i in releases}
+        for name in ("foo", "bar"):
+            releases["public"].append((write_wheel(tmp_path, name, "1.0"), now - dt.timedelta(days=100)))
+        assert not run_pipx_cli(["install", "--index-url", url["public"], "foo"])
+        assert not run_pipx_cli(["inject", "--index-url", url["public"], "foo", "bar"])
+        for name in ("foo", "bar"):
+            releases["public"].append((write_wheel(tmp_path, name, "2.0"), now - dt.timedelta(hours=1)))
+            releases["private"].append((write_wheel(tmp_path, name, "1.1"), now - dt.timedelta(days=10)))
+        (CTX.venvs / "foo" / "pipx_unfinished").touch()
+
+        try:
+            yield url
+        finally:
+            server.shutdown()
+
+
+# serves /<index>/simple/<name>/ as PEP 691 JSON with upload times and the wheels below /<index>/files; other
+# projects, such as the pip of the shared libraries, are redirected to the local pypiserver
+class _Indexes(SimpleHTTPRequestHandler):
+    releases: dict[str, list[tuple[Path, dt.datetime]]]
+    pypiserver: str
+
+    def do_GET(self) -> None:
+        _, index, section, name, *_ = self.path.split("/")
+        if section == "simple" and name not in {"foo", "bar"}:
+            self.send_response(302)
+            self.send_header("Location", f"{self.pypiserver}{name}/")
+            self.end_headers()
+            return
+        if section == "files":
+            body = next(wheel for wheel, _ in self.releases[index] if wheel.name == name).read_bytes()
+            content_type = "application/octet-stream"
+        else:
+            files = [
+                {"filename": w.name, "url": f"/{index}/files/{w.name}", "hashes": {}, "upload-time": f"{t:%FT%TZ}"}
+                for w, t in self.releases[index]
+                if w.name.startswith(f"{name}-")
+            ]
+            body = json.dumps({"meta": {"api-version": "1.1"}, "name": name, "files": files}).encode()
+            content_type = "application/vnd.pypi.simple.v1+json"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def test_upgrade_repair_keeps_pinned_injected_settings(upgrade_repair_indexes: dict[str, str]) -> None:
+    assert not run_pipx_cli(["pin", "--injected-only", "foo"])
+
+    assert not run_pipx_cli([
+        "upgrade",
+        "foo",
+        "--include-injected",
+        "--cooldown",
+        "7",
+        "--index-url",
+        upgrade_repair_indexes["private"],
+    ])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "foo")
+    injected: Final[PackageInfo] = metadata.injected_packages["bar"]
+    assert (injected.pip_args, injected.cooldown_days, injected.pinned) == (
+        ["--index-url", upgrade_repair_indexes["public"]],
+        None,
+        True,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_repair_restores_environment_if_reinjection_changes_main(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorded: Final[Path] = tmp_path.resolve() / "recorded"
+    selected: Final[Path] = tmp_path.resolve() / "selected"
+    write_wheel(recorded, "foo", "2.0")
+    write_wheel(recorded, "bar", "1.0", requires=("foo==2.0",))
+    with zipfile.ZipFile(write_wheel(selected, "foo", "1.0"), "a") as wheel:
+        wheel.writestr("foo-1.0.data/scripts/repair-only", "#!python\nprint('example')\n")
+    recorded_args: Final[str] = f"--pip-args=--no-index --find-links='{recorded}'"
+    assert not run_pipx_cli(["install", "foo", recorded_args])
+    assert not run_pipx_cli(["inject", "foo", "bar", recorded_args])
+    venv_dir: Final[Path] = CTX.venvs / "foo"
+    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker.touch()
+    capsys.readouterr()
+
+    assert run_pipx_cli(["upgrade-all", f"--pip-args=--no-index --find-links='{selected}'"]) == 1
+
+    assert (
+        "Reinjecting packages changed foo from 1.0 to 2.0." in unwrap_log_text(capsys.readouterr().err),
+        marker.exists(),
+        PipxMetadata(venv_dir).main_package.package_version,
+        module_version("foo"),
+        list(CTX.bin_dir.glob("repair-only*")),
+    ) == (True, True, "2.0", "2.0", [])

@@ -17,7 +17,7 @@ from pipx.options import BackendOptions, ExposureOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.redact import redact_url_credentials
-from pipx.util import PipxError, get_venv_paths
+from pipx.util import InstalledNameMismatchError, PipxError, get_venv_paths
 from pipx.venv import Venv, reset_backend_override_warnings
 
 if TYPE_CHECKING:
@@ -62,6 +62,79 @@ class _SitePackagesVenv(NamedTuple):
 def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
     venv, _, _ = venv_with_site_packages
     assert (venv.has_package("demo"), venv.has_package("demo2")) == (True, True)
+
+
+def test_install_package_ignores_existing_local_source(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    venv, (existing, _), _ = venv_with_site_packages
+    (venv.root / "pyvenv.cfg").touch()
+    (source := tmp_path / "project").mkdir()
+    (existing / "direct_url.json").write_text(json.dumps({"url": source.as_uri()}), encoding="utf-8")
+    mocker.patch.object(venv.backend, "install", autospec=True, return_value=subprocess.CompletedProcess([], 0))
+    mocker.patch(
+        "pipx.venv_inspect.fetch_info_in_venv",
+        autospec=True,
+        return_value=([str(existing.parent)], {}, platform.python_version()),
+    )
+
+    with pytest.raises(PipxError, match="cannot find package 'missing' metadata"):
+        venv.install_package("missing", str(source), [], exposure=ExposureOptions(), is_main_package=True)
+
+
+def test_install_package_recovers_name_after_same_version_reinstall(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    venv, (existing, _), _ = venv_with_site_packages
+    (venv.root / "pyvenv.cfg").touch()
+    (source := tmp_path / "project").mkdir()
+    (record := existing / "direct_url.json").write_text("{}", encoding="utf-8")
+
+    def install(**_options: Path | list[str] | bool) -> subprocess.CompletedProcess[str]:
+        record.write_text(json.dumps({"url": source.as_uri()}), encoding="utf-8")
+        return subprocess.CompletedProcess([], 0)
+
+    mocker.patch.object(venv.backend, "install", autospec=True, side_effect=install)
+    mocker.patch("pipx.venv_inspect.fetch_info_in_venv", autospec=True, return_value=([], {}, "3.15"))
+
+    with pytest.raises(InstalledNameMismatchError) as raised:
+        venv.install_package("missing", str(source), [], exposure=ExposureOptions(), is_main_package=True)
+
+    assert raised.value.installed_name == "demo"
+
+
+@pytest.mark.parametrize(
+    ("record", "metadata"),
+    [
+        pytest.param(b"{", b"Name: other\n", id="malformed-json"),
+        pytest.param(b"[]", b"Name: other\n", id="unexpected-json-type"),
+        pytest.param(b'{"url":"file://["}', b"Name: other\n", id="malformed-url"),
+        pytest.param(b'{"url":"https://example.invalid"}', b"Name: other\n", id="remote-source"),
+        pytest.param(b'{"url":"{source}"}', b"Name: two words\n", id="invalid-name"),
+        pytest.param(b'{"url":"{source}"}', b"Name: different\n", id="different-name"),
+        pytest.param(b'{"url":"{source}"}', b"Version: 1.0\n\n", id="missing-name"),
+        pytest.param(b'{"url":"{source}"}', b"", id="empty-metadata"),
+        pytest.param(b'{"url":"{source}"}', b"\xff", id="invalid-metadata-encoding"),
+    ],
+)
+def test_install_package_ignores_invalid_local_source(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture, record: bytes, metadata: bytes
+) -> None:
+    venv, (existing, _), _ = venv_with_site_packages
+    (venv.root / "pyvenv.cfg").touch()
+    (source := tmp_path / "project").mkdir()
+
+    def install(**_options: Path | list[str] | bool) -> subprocess.CompletedProcess[str]:
+        (directory := existing.parent / "other-1.0.dist-info").mkdir()
+        (directory / "direct_url.json").write_bytes(record.replace(b"{source}", source.as_uri().encode()))
+        (directory / "METADATA").write_bytes(metadata)
+        return subprocess.CompletedProcess([], 0)
+
+    mocker.patch.object(venv.backend, "install", autospec=True, side_effect=install)
+    mocker.patch("pipx.venv_inspect.fetch_info_in_venv", autospec=True, return_value=([], {}, "3.15"))
+
+    with pytest.raises(PipxError, match="cannot find package 'missing' metadata"):
+        venv.install_package("missing", str(source), [], exposure=ExposureOptions(), is_main_package=True)
 
 
 def test_get_venv_paths_returns_tuple(tmp_path: Path) -> None:
