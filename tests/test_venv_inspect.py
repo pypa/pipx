@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import sys
@@ -445,6 +447,27 @@ def test_inspect_venv_reads_entry_points_only_when_record_lists_them(
         root_package_venv, {"entry_points.txt": "[console_scripts]\nplanted = helper:main\n", **metadata_files}
     )
     (root_package_venv / "bin" / "planted").touch()
+
+    assert _inspect_root_package(root_package_venv).resources.apps == expected
+
+
+@pytest.mark.parametrize(
+    ("recorded_name", "expected"),
+    [pytest.param("demo", ["demo"], id="matching"), pytest.param("previous", [], id="changed")],
+)
+def test_inspect_venv_checks_the_recorded_entry_points_digest(
+    root_package_venv: Path, recorded_name: str, expected: list[str]
+) -> None:
+    recorded: Final[bytes] = f"[console_scripts]{os.linesep}{recorded_name} = example:main{os.linesep}".encode()
+    digest: Final[str] = base64.urlsafe_b64encode(hashlib.sha256(recorded).digest()).rstrip(b"=").decode("ascii")
+    _write_root_metadata(
+        root_package_venv,
+        {
+            "entry_points.txt": "[console_scripts]\ndemo = example:main\n",
+            "RECORD": f"root-package-1.0.dist-info/entry_points.txt,sha256={digest},{len(recorded)}\n",
+        },
+    )
+    (root_package_venv / "bin" / "demo").touch()
 
     assert _inspect_root_package(root_package_venv).resources.apps == expected
 
