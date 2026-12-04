@@ -1330,26 +1330,31 @@ def _get_exposed_resource_names(
     *,
     new_install: bool,
 ) -> _ExposedResourceNames:
-    resource_packages: Final[tuple[PackageInfo, ...]] = (
-        (package_metadata,)
-        if new_install
-        else tuple(metadata for metadata in venv.package_metadata.values() if metadata.exposure.include_apps)
-    )
-    exposed_binary_names: Final[list[str]] = sorted(
-        path.name
-        for path in get_exposed_paths_for_package(venv.bin_path, CTX.bin_dir, group_app_paths(resource_packages))
-    )
+    if new_install:
+        exposed_apps = _installed_resource_paths(
+            "app", CTX.bin_dir, package_metadata.app_paths_to_expose, suffix=package_metadata.exposure.suffix
+        )
+        exposed_pages = _installed_resource_paths("man", CTX.man_dir, package_metadata.man_paths_to_expose)
+    else:
+        resource_packages: Final[tuple[PackageInfo, ...]] = tuple(
+            metadata for metadata in venv.package_metadata.values() if metadata.exposure.include_apps
+        )
+        exposed_apps = get_exposed_paths_for_package(venv.bin_path, CTX.bin_dir, group_app_paths(resource_packages))
+        man_paths: Final[list[Path]] = [path for metadata in resource_packages for path in metadata.man_paths_to_expose]
+        exposed_pages = set().union(
+            *(
+                get_exposed_man_paths_for_package(venv.man_path / section, CTX.man_dir / section, man_paths)
+                for section in MAN_SECTIONS
+            )
+        )
+    exposed_binary_names: Final[list[str]] = sorted(path.name for path in exposed_apps)
+    exposed_binary_set: Final[set[str]] = set(exposed_binary_names)
     unavailable_binary_names: Final[list[str]] = sorted({
         add_suffix(name, package_metadata.exposure.suffix)
         for name in package_metadata.resources.apps
-        if not exposed_app_names(name, package_metadata.exposure.suffix) & set(exposed_binary_names)
+        if not exposed_app_names(name, package_metadata.exposure.suffix) & exposed_binary_set
     })
-    man_paths: Final[list[Path]] = [path for metadata in resource_packages for path in metadata.man_paths_to_expose]
-    exposed_man_pages: Final[list[str]] = sorted(
-        str(Path(path.parent.name) / path.name)
-        for man_section in MAN_SECTIONS
-        for path in get_exposed_man_paths_for_package(venv.man_path / man_section, CTX.man_dir / man_section, man_paths)
-    )
+    exposed_man_pages: Final[list[str]] = sorted(str(path.relative_to(CTX.man_dir)) for path in exposed_pages)
     unavailable_man_pages: Final[list[str]] = sorted(set(package_metadata.resources.man_pages) - set(exposed_man_pages))
     return _ExposedResourceNames(
         exposed_binary_names=exposed_binary_names,
@@ -1357,6 +1362,32 @@ def _get_exposed_resource_names(
         exposed_man_pages=exposed_man_pages,
         unavailable_man_pages=unavailable_man_pages,
     )
+
+
+def _installed_resource_paths(resource_type: str, local_dir: Path, paths: list[Path], *, suffix: str = "") -> set[Path]:
+    # A retained launcher from this venv can occupy the name another package just tried to expose.
+    exposed: Final[set[Path]] = set()
+    for path in paths:
+        source: Final[Path] = path.resolve()
+        directory: Final[Path] = _resource_destination_dir(resource_type, local_dir, source)
+        if not directory.is_dir():
+            continue
+        symlinks: Final[bool] = can_symlink(directory)
+        exposed.update(
+            destination
+            for name in exposed_app_names((path if symlinks else source).name, suffix)
+            if _summary_source_matches(destination := directory / name, source, symlinks=symlinks)
+        )
+    return exposed
+
+
+def _summary_source_matches(destination: Path, source: Path, *, symlinks: bool) -> bool:
+    try:
+        if symlinks:
+            return destination.samefile(source)
+        return filecmp.cmp(destination, source, shallow=False)
+    except OSError:
+        return False
 
 
 class _ExposedResourceNames(NamedTuple):
