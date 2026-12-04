@@ -38,6 +38,29 @@ def test_expose_restores_resources(unexposed_pycowsay: Path, capsys: pytest.Capt
     ) == (True, True, True, "pycowsay: exposed\n")
 
 
+@pytest.mark.parametrize("resource", [pytest.param("app", id="app"), pytest.param("man", id="man")])
+def test_expose_rejects_outside_resource(
+    unexposed_pycowsay: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], resource: str
+) -> None:
+    metadata: Final[PipxMetadata] = PipxMetadata(unexposed_pycowsay)
+    resources = metadata.main_package.resources
+    paths = {"app": resources.app_paths, "man": resources.man_paths}[resource]
+    outside = tmp_path / paths[0].parent.name / paths[0].name
+    outside.parent.mkdir()
+    outside.touch()
+    paths[0] = outside
+    metadata.write()
+
+    assert run_pipx_cli(["expose", "pycowsay"]) == 1
+
+    assert "outside" in capsys.readouterr().err
+    assert (
+        (CTX.bin_dir / app_name("pycowsay")).exists(),
+        (CTX.man_dir / "man6" / "pycowsay.6").exists(),
+        PipxMetadata(unexposed_pycowsay).exposure_enabled,
+    ) == (False, False, False)
+
+
 @pytest.fixture
 def unexposed_pycowsay(installed_pycowsay: Path, capsys: pytest.CaptureFixture[str]) -> Path:
     assert run_pipx_cli(["unexpose", "pycowsay"]) == 0

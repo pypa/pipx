@@ -16,6 +16,7 @@ from pipx.commands.common import (
     add_suffix,
     expose_resources_globally,
     get_exposed_paths_for_package,
+    is_venv_resource_path,
     package_name_from_spec,
     remove_stale_venv_resources,
     reuse_resource_dir_scans,
@@ -803,3 +804,39 @@ def test_copied_static_app_named_like_another_venvs_legacy_name_survives(
     assert not run_pipx_cli(command)
 
     assert (CTX.bin_dir / "runb.2").read_text(encoding="utf-8") == "echo static\n"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        pytest.param("alias/venv/bin/tool", True, id="home-alias"),
+        pytest.param("home/venv/bin/tool", True, id="cache-linked-file"),
+        pytest.param("other/venv/bin/tool", False, id="different-home"),
+    ],
+)
+def test_venv_resource_path_checks_resolved_parent(tmp_path: Path, entry: str, expected: bool) -> None:
+    (bin_dir := tmp_path / "home" / "venv" / "bin").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(tmp_path / "home", target_is_directory=True)
+    (cache_file := tmp_path / "cache-file").touch()
+    (bin_dir / "tool").symlink_to(cache_file)
+
+    assert is_venv_resource_path(tmp_path / entry, bin_dir, bin_dir.parent) is expected
+
+
+def test_venv_resource_path_requires_absolute_entry(tmp_path: Path) -> None:
+    assert not is_venv_resource_path(Path("tool"), tmp_path, tmp_path.parent)
+
+
+def test_venv_resource_path_handles_resolution_error(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(Path, "resolve", autospec=True, side_effect=OSError("resolution failed"))
+
+    assert not is_venv_resource_path(tmp_path / "tool", tmp_path, tmp_path.parent)
+
+
+def test_venv_resource_directory_must_belong_to_environment(tmp_path: Path) -> None:
+    (venv_root := tmp_path / "venv").mkdir()
+    (outside := tmp_path / "other").mkdir()
+    (outside / "resource").touch()
+
+    assert not is_venv_resource_path(outside / "resource", outside, venv_root)
