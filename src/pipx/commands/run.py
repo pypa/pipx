@@ -239,6 +239,16 @@ def _run_script(
             raise PipxError(msg)
         requirements = [*metadata.dependencies, *options.dependencies]
 
+    cooldown_days: Final[int | None] = options.cooldown.days
+    uses_uv_script: Final[bool] = (
+        resolved_backend == UV and metadata is not None and not options.interpreter.python_args
+    )
+    # Resolve --with packages together with the script dependencies instead of in uv's separate layer.
+    native_script: Final[Path | None] = script_source if uses_uv_script and not options.dependencies else None
+    if native_script is not None and cooldown_days and metadata is not None and metadata.has_uv_cutoff_overrides:
+        msg = "Inline uv package or index upload cutoffs conflict with a pipx cooldown. Remove those cutoffs."
+        raise PipxError(msg)
+
     # uv treats the --python pipx hands it as an explicit request and runs a script on it even when requires-python
     # rules it out, so pipx settles the interpreter for both backends
     python: Final[str] = (
@@ -251,43 +261,37 @@ def _run_script(
             python_flag_passed=options.interpreter.python_flag_passed,
         )
     )
-    cooldown_days: Final[int | None] = options.cooldown.days
-
-    if resolved_backend == UV and requirements is not None and not options.interpreter.python_args:
-        # uv stacks --with packages as a separate layer over the script's own dependencies, so a --with pin would
-        # not constrain the script's resolution; with --with given, resolve both lists together below instead
-        if script_source is not None and not options.dependencies:
-            # uv keys its own script environment on the path alone and reuses it while it satisfies the script, so a
-            # changed index or cooldown, or --refresh, would keep running what an earlier request installed
-            script_venv_dir: Final[Path] = _get_temporary_venv_path(
-                ["--script", str(script_source.resolve())],
-                python,
-                options.pip_args,
-                options.venv_args,
-                UV,
-                cooldown_days=cooldown_days,
+    if native_script is not None:
+        # uv keys the environment on the path alone, so changed options need a different environment.
+        script_venv_dir: Final[Path] = _get_temporary_venv_path(
+            ["--script", str(native_script.resolve())],
+            python,
+            options.pip_args,
+            options.venv_args,
+            UV,
+            cooldown_days=cooldown_days,
+        )
+        with _running_script_venv(
+            script_venv_dir, use_cache=options.use_cache, refresh=options.refresh
+        ) as run_venv_dir:
+            run_script_via_uv_run(
+                native_script,
+                run_venv_dir,
+                replace(options, interpreter=replace(options.interpreter, python=python)),
             )
-            with _running_script_venv(
-                script_venv_dir, use_cache=options.use_cache, refresh=options.refresh
-            ) as run_venv_dir:
-                run_script_via_uv_run(
-                    script_source,
-                    run_venv_dir,
-                    replace(options, interpreter=replace(options.interpreter, python=python)),
-                )
-        # URL and named-pipe content has no path on disk to hand to ``uv run --script``
-        if script_source is None:
-            _LOGGER.warning(
-                pipx_wrap(
-                    f"""
-                    {HAZARD}  Script content is not a local file; building a
-                    pipx-managed venv via the uv backend instead of `uv run
-                    --script`. The uv cache and uv-managed Python features
-                    will not apply to this run.
-                    """,
-                    subsequent_indent=" " * 4,
-                )
+    # URL and named-pipe content has no path on disk to hand to ``uv run --script``
+    if uses_uv_script and script_source is None:
+        _LOGGER.warning(
+            pipx_wrap(
+                f"""
+                {HAZARD}  Script content is not a local file; building a
+                pipx-managed venv via the uv backend instead of `uv run
+                --script`. The uv cache and uv-managed Python features
+                will not apply to this run.
+                """,
+                subsequent_indent=" " * 4,
             )
+        )
 
     if not requirements:
         _exec_script(Path(python), content, options.app_args, options.interpreter.python_args)
