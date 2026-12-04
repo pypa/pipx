@@ -18,10 +18,85 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.wrap import pipx_wrap
 
+from harness import write_wheel  # isort: skip
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest_mock import MockerFixture, MockType
+
+
+def test_install_all_keeps_the_version_of_a_pinned_injection(
+    tmp_path: Path, package_cache_dir: Path, make_snapshot: Callable[[list[list[str]]], Path]
+) -> None:
+    main_index: Final[Path] = tmp_path / "main"
+    plugin_index: Final[Path] = tmp_path / "injections"
+    write_wheel(main_index, "plugin", "2.0")
+    write_wheel(plugin_index, "plugin", "1.0")
+    for wheel in package_cache_dir.glob("pip-*.whl"):
+        shutil.copy(wheel, main_index)
+    app: Final[Path] = write_wheel(main_index, "mytool", "1.0", requires=("plugin>=1",))
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{plugin_index}"'
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", str(app), f'--pip-args=--no-index --find-links="{main_index}"'],
+        ["inject", "mytool", "plugin>=1", "--force", pip_args],
+        ["pin", "mytool", "--injected-only"],
+    ])
+    write_wheel(plugin_index, "plugin", "2.0")
+    write_wheel(plugin_index, "plugin", "1.0+local")
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    pinned = PipxMetadata(CTX.venvs / "mytool").injected_packages["plugin"]
+    assert (pinned.pinned, pinned.package_version, pinned.package_or_url, pinned.pip_args) == (
+        True,
+        "1.0",
+        "plugin>=1",
+        ["--no-index", f"--find-links={plugin_index.resolve()}"],
+    )
+
+
+def test_install_all_can_retry_after_a_pinned_injection_fails(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path]
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    app: Final[Path] = write_wheel(tmp_path, "mytool", "1.0")
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", str(app)],
+        ["inject", "mytool", "plugin>=1", f'--pip-args=--no-index --find-links="{tmp_path}"'],
+        ["pin", "mytool", "--injected-only"],
+    ])
+    wheel.unlink()
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+    assert not (CTX.venvs / "mytool").exists()
+
+    write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    assert PipxMetadata(CTX.venvs / "mytool").injected_packages["plugin"].pinned
+
+
+def test_install_all_refuses_a_direct_injection_with_a_different_version(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    app: Final[Path] = write_wheel(tmp_path, "mytool", "1.0")
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", str(app)],
+        ["inject", "mytool", str(plugin)],
+        ["pin", "mytool", "--injected-only"],
+    ])
+    recorded = json.loads(snapshot.read_text(encoding="utf-8"))
+    recorded["venvs"]["mytool"]["metadata"]["injected_packages"]["plugin"]["package_version"] = "2.0"
+    snapshot.write_text(json.dumps(recorded), encoding="utf-8")
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+
+    assert (
+        "requires 2.0" in capsys.readouterr().err,
+        (CTX.venvs / "mytool").exists(),
+    ) == (True, False)
 
 
 @pytest.mark.parametrize(

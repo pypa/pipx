@@ -145,6 +145,7 @@ class InstallOptions:
     :param record: what overrides the state the environment recorded.
     :param cooldown: the cooldown applied to the new releases.
     :param emit_output: whether to emit output messages.
+    :param replay_constraints: temporary version constraints to apply without recording the path.
     """
 
     local_bin_dir: Path
@@ -158,6 +159,7 @@ class InstallOptions:
     record: RecordOptions = DEFAULT_RECORD_OPTIONS
     cooldown: CooldownOptions = DEFAULT_COOLDOWN_OPTIONS
     emit_output: bool = True
+    replay_constraints: Path | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

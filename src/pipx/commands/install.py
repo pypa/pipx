@@ -18,6 +18,7 @@ __lazy_modules__ = [
     "pipx.paths",
     "pipx.pipx_metadata_file",
     "pipx.redact",
+    "pipx.replay_constraints",
     "pipx.requires_python",
     "pipx.script",
     "pipx.trash",
@@ -74,6 +75,7 @@ from pipx.package_specifier import (
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata, load_spec_file
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import pinned_constraints, publish_pinned_snapshot, verify_replayed_pins
 from pipx.requires_python import IncompatiblePythonError, interpreter_for
 from pipx.result import (
     OperationData,
@@ -183,7 +185,7 @@ def _install_spec_venv(
         else _get_python_interpreter(venv_metadata.source_interpreter) or options.environment.python
     )
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
-    try:
+    try:  # ruff:ignore[too-many-statements-in-try-clause]  # report setup and installer failures for this snapshot entry
         package_pip_args: Final[list[list[str]]] = (
             [
                 with_recorded_index(options.pip_args, package.pip_args, venv_dir, venv_metadata.backend)
@@ -192,7 +194,15 @@ def _install_spec_venv(
             if options.backend.cli in {None, venv_metadata.backend}
             else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli, options.pip_args)
         )
-        with locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock:
+        with (
+            locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock,
+            pinned_constraints((main_package,) if main_package.lock_file is None else ()) as main_constraints,
+            publish_pinned_snapshot(
+                venv_dir,
+                enabled=any(package.pinned for package in packages),
+                replacing=options.existing.force,
+            ) as deferred_messages,
+        ):
             package_cooldown: Final[int | None] = _resolve_cooldown(
                 main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
@@ -211,6 +221,7 @@ def _install_spec_venv(
                     ),
                     existing=ExistingOptions(force=options.existing.force),
                     pip_args=package_pip_args[0],
+                    replay_constraints=main_constraints,
                     verbose=options.verbose,
                     exposure=ExposureOptions(
                         include_dependencies=main_package.exposure.include_dependencies,
@@ -232,28 +243,36 @@ def _install_spec_venv(
                 venv_lock=venv_lock,
             )
             # install left an existing environment alone, so its injected packages must not change it either
+            replayed: Final[list[PackageInfo]] = [main_package]
             for inject_package, inject_pip_args in (
                 () if installed.data.skipped else zip(packages[1:], package_pip_args[1:], strict=True)
             ):
-                inject(
-                    venv_dir,
-                    [_generate_package_spec(inject_package)],
-                    [],
-                    InjectOptions(
-                        pip_args=inject_pip_args,
-                        verbose=options.verbose,
-                        include_apps=inject_package.exposure.include_apps,
-                        include_dependencies=inject_package.exposure.include_dependencies,
-                        include_resources_from=inject_package.exposure.include_resources_from,
-                        force=options.existing.force,
-                        with_suffix=inject_package.exposure.suffix == main_package.exposure.suffix,
-                        cooldown_days=_first_cooldown(options.cooldown.days, inject_package.cooldown_days),
-                        pinned=inject_package.pinned,
-                    ),
-                )
+                with pinned_constraints((*replayed, inject_package)) as replay_constraints:
+                    inject(
+                        venv_dir,
+                        [_generate_package_spec(inject_package)],
+                        [],
+                        InjectOptions(
+                            pip_args=inject_pip_args,
+                            verbose=options.verbose,
+                            include_apps=inject_package.exposure.include_apps,
+                            include_dependencies=inject_package.exposure.include_dependencies,
+                            include_resources_from=inject_package.exposure.include_resources_from,
+                            force=options.existing.force,
+                            with_suffix=inject_package.exposure.suffix == main_package.exposure.suffix,
+                            cooldown_days=_first_cooldown(options.cooldown.days, inject_package.cooldown_days),
+                            pinned=inject_package.pinned,
+                        ),
+                        replay_constraints=replay_constraints,
+                    )
+                replayed.append(inject_package)
+            if deferred_messages is not None and not installed.data.skipped:
+                verify_replayed_pins(Venv(venv_dir), packages)
     except PipxError as error:
         print(error, file=sys.stderr)  # ruff:ignore[print]  # user-facing CLI output
         return venv_dir.name, False
+    if deferred_messages:
+        render_messages(tuple(deferred_messages), quiet=0)
     return venv_dir.name, True
 
 
@@ -635,6 +654,7 @@ def _install_into_venv(
                     preinstall_packages=options.environment.preinstall_packages,
                 ),
                 pip_args=options.pip_args,
+                replay_constraints=options.replay_constraints,
                 package_name=package_name,
                 package_spec=package_spec,
                 force_reinstall=options.existing.force and exists,
@@ -689,6 +709,7 @@ def _install_into_venv(
 class _EnvironmentBuild:
     creation: _VenvCreation
     pip_args: list[str]
+    replay_constraints: Path | None
     package_name: str
     package_spec: str
     force_reinstall: bool
@@ -712,6 +733,7 @@ class _EnvironmentBuild:
                 package_name=self.package_name,
                 package_or_url=self.package_spec,
                 pip_args=self.pip_args,
+                replay_constraints=self.replay_constraints,
                 install_only_pip_args=["--force-reinstall"] if self.force_reinstall else None,
                 exposure=self.exposure,
                 is_main_package=True,

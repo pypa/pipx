@@ -56,12 +56,14 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
-def inspect_venv(
+def inspect_venv(  # ruff:ignore[too-many-arguments]  # pin checking shares the resource traversal
     root_package_name: str,
     root_package_extras: set[str],
     venv_bin_path: Path,
     venv_python_path: Path,
     venv_man_path: Path,
+    *,
+    pin_versions: Mapping[str, str] | None = None,
 ) -> VenvMetadata:
     """Inspect a virtual environment for the apps, man pages and dependencies of its package.
 
@@ -70,6 +72,7 @@ def inspect_venv(
     :param venv_bin_path: the bin directory of the environment.
     :param venv_python_path: the interpreter of the environment.
     :param venv_man_path: the man directory of the environment.
+    :param pin_versions: restored pins whose versions must satisfy dependency requirements.
     :returns: the metadata found.
     :raises PipxError: when the environment has no metadata for its package or cannot be inspected.
     """
@@ -82,6 +85,7 @@ def inspect_venv(
         man_path=venv_man_path,
         env=venv_env,
         distributions=get_distributions_by_name(venv_sys_path),
+        pin_versions=pin_versions,
     )
 
     if (root_dist := venv_inspect_info.distributions.get(canonicalize_name(root_req.name))) is None:
@@ -222,6 +226,7 @@ class _VenvInspectInformation:
     env: dict[str, str]
     bin_path: Path
     man_path: Path
+    pin_versions: Mapping[str, str] | None = None
 
 
 def get_distributions_by_name(paths: list[str]) -> dict[str, metadata.Distribution]:
@@ -264,6 +269,13 @@ def _dfs_package_resources(
     share_path: Final[Path] = venv_inspect_info.man_path.parent
     for dep_req in _get_package_dependencies(dist, package_req.extras, venv_inspect_info.env):
         dep_name = canonicalize_name(dep_req.name)
+        if (
+            venv_inspect_info.pin_versions is not None
+            and (version := venv_inspect_info.pin_versions.get(dep_name)) is not None
+            and not dep_req.specifier.contains(version, prereleases=True)
+        ):
+            msg = f"Cannot pin {dep_name} at {version}: {package_req.name} requires {dep_req.specifier}."
+            raise PipxError(msg)
         if dep_name in dep_visited and dep_req.extras <= dep_visited[dep_name]:
             # revisiting a dependency with no new extras would recurse forever and repeat its resources
             continue
