@@ -2,6 +2,7 @@ from __future__ import annotations
 
 __lazy_modules__ = [
     "locale",
+    "packaging.utils",
     "packaging.version",
     "pathlib",
     "pipx.fanout",
@@ -12,6 +13,8 @@ __lazy_modules__ = [
     "pipx.subprocess_runner",
     "pipx.util",
     "threading",
+    "urllib.parse",
+    "urllib.request",
 ]
 
 import datetime as dt
@@ -24,7 +27,10 @@ from pathlib import Path
 from threading import RLock
 from time import time
 from typing import TYPE_CHECKING, Final
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
 from pipx.animate import animate
@@ -32,7 +38,12 @@ from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.emojis import strtobool
 from pipx.fanout import in_turn
 from pipx.interpreter import get_default_python, read_pyvenv_cfg
-from pipx.package_specifier import absolute_path_pip_args, without_requirements
+from pipx.package_specifier import (
+    absolute_path_pip_args,
+    changeable_by_others,
+    find_links_locations,
+    without_requirements,
+)
 from pipx.paths import CTX
 from pipx.requires_python import unsatisfied_by_interpreter
 from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
@@ -42,6 +53,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from contextvars import Token
     from subprocess import CompletedProcess
+    from urllib.parse import SplitResult
 
     from filelock import BaseFileLock
 
@@ -153,7 +165,7 @@ class _SharedLibs:
             if not self.python_path.is_file():
                 self._is_valid = None
             if self.is_valid:
-                self._repair_pip_floor()
+                self._repair_pip_floor(pip_args)
             self._create(pip_args, verbose=verbose)
 
     def _maintenance_lock(self) -> BaseFileLock:
@@ -203,17 +215,20 @@ class _SharedLibs:
             return False
         return True
 
-    def _repair_pip_floor(self) -> None:
+    def _repair_pip_floor(self, pip_args: list[str]) -> None:
         if self._pip_below_floor():
             if not self._pip_imports():
                 self._is_valid = False
                 return
-            # Only use ensurepip's offline upgrade when the bundled version can repair the shared environment.
-            probe = run_subprocess([self.python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
-            with suppress(InvalidVersion, PipxError):
-                if not probe.returncode and Version(probe.stdout.removeprefix("pip ").strip()) >= Version(_PIP_FLOOR):
-                    self._bootstrap_pip()
-                    self._remove_setuptools()
+            if not self._install_floor_wheel(pip_args):
+                # Only use ensurepip's offline upgrade when the bundled version can repair the shared environment.
+                probe = run_subprocess([self.python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
+                with suppress(InvalidVersion, PipxError):
+                    if not probe.returncode and Version(probe.stdout.removeprefix("pip ").strip()) >= Version(
+                        _PIP_FLOOR
+                    ):
+                        self._bootstrap_pip()
+                        self._remove_setuptools()
             self._require_pip_floor()
 
     def _pip_imports(self) -> bool:
@@ -226,6 +241,29 @@ class _SharedLibs:
                 log_stderr=False,
             ).returncode
         )
+
+    def _install_floor_wheel(self, pip_args: list[str]) -> bool:
+        if (wheel := _local_floor_wheel(pip_args)) is None:
+            return False
+        subprocess_post_check(
+            run_subprocess(
+                [
+                    self.python_path,
+                    "-I",
+                    "-m",
+                    "pip",
+                    "--isolated",
+                    "--disable-pip-version-check",
+                    "install",
+                    "--no-index",
+                    "--no-deps",
+                    "--only-binary=:all:",
+                    wheel,
+                ],
+                env_overrides={"PIP_CONFIG_FILE": os.devnull},
+            )
+        )
+        return True
 
     def _bootstrap_pip(self) -> None:
         subprocess_post_check(run_subprocess([self.python_path, "-m", "ensurepip", "--upgrade", "--default-pip"]))
@@ -292,6 +330,8 @@ class _SharedLibs:
                     self._install_pip(pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True)
                 else:
                     _LOGGER.info("Skipping the shared pip reinstall because maintenance is disabled")
+                    if self._pip_below_floor():
+                        self._install_floor_wheel(pip_args)
 
             # Remove setuptools before the .pth file exposes shared libraries to apps. Python <3.12 ensurepip installs
             # a copy that fails under 3.12+ because the standard library no longer includes distutils.
@@ -390,7 +430,7 @@ class _SharedLibs:
         if not self.python_path.is_file():
             self._is_valid = None
         if self.is_valid:
-            self._repair_pip_floor()
+            self._repair_pip_floor(pip_args)
         if not self.is_valid:
             self._create(verbose=verbose, pip_args=pip_args, reinstall_pip=True)
             return
@@ -432,6 +472,41 @@ class _SharedLibs:
 
 #: The shared libraries that pipx's environments use.
 SHARED_LIBS: Final[_SharedLibs] = _SharedLibs()
+
+
+def _local_floor_wheel(pip_args: list[str]) -> Path | None:
+    candidates: Final[list[tuple[Version, Path]]] = []
+    floor: Final[Version] = Version(_PIP_FLOOR)
+    for source in find_links_locations(pip_args):
+        if (path := _local_find_links_path(source)) is None or changeable_by_others(path) is not None:
+            continue
+        for wheel in path.glob("pip-*.whl") if path.is_dir() else (path,):
+            if wheel.is_file() and not wheel.is_symlink() and changeable_by_others(wheel) is None:
+                with suppress(InvalidWheelFilename):
+                    name, version, _, tags = parse_wheel_filename(wheel.name)
+                    if name == "pip" and version >= floor and any(str(tag) == "py3-none-any" for tag in tags):
+                        candidates.append((version, wheel))
+    return min(candidates)[1] if candidates else None
+
+
+def _local_find_links_path(source: str) -> Path | None:
+    path = Path(source)
+    if not path.is_absolute():
+        try:
+            url: Final[SplitResult] = urlsplit(source)
+            if url.scheme == "file" and url.netloc in {"", "localhost"} and not (url.query or url.fragment):
+                path = Path(url2pathname(url.path))
+            elif url.scheme:
+                return None
+        except (OSError, ValueError):
+            return None
+    if path.drive.startswith("\\\\"):
+        return None
+    try:
+        resolved: Final[Path] = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None if resolved.drive.startswith("\\\\") else resolved
 
 
 def write_shared_pth(venv_root: Path, purelib: Path) -> None:

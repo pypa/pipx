@@ -481,9 +481,10 @@ def test_shared_libs_will_not_use_an_outdated_pip_to_repair_itself(action: str, 
     (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-24.0.dist-info").mkdir()
     (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n", encoding="utf-8")
 
-    with pytest.raises(PipxError, match=r"must be at least version 26\.2\.2"):
+    with pytest.raises(PipxError) as error:
         getattr(shared_libs.SHARED_LIBS, action)(pip_args=[], verbose=False)
 
+    assert "must be at least version 26.2.2." in error.value.raw_message
     assert [call.args[0][1:] for call in upgrade_subprocess.call_args_list] == [
         ["-c", "from pip._internal.cli.main import main"],
         ["-I", "-m", "ensurepip", "--version"],
