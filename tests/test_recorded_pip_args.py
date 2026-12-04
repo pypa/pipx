@@ -98,6 +98,7 @@ def test_recordable_pip_args_drops_trailing_one_shot_option() -> None:
         pytest.param(["--requirem", "/shared/req.txt"], [], id="ambiguous-requirement"),
         pytest.param(["--requiremen=/shared/req.txt"], [], id="ambiguous-requirement-equals"),
         pytest.param(["--ro", "/shared/root"], [], id="ambiguous-root"),
+        pytest.param(["--user"], [], id="user-install"),
     ],
 )
 def test_recordable_pip_args_drops_one_shot_spelling(pip_args: list[str], expected: list[str]) -> None:
@@ -181,6 +182,7 @@ def test_extract_index_options_reads_spelling(pip_args: list[str], expected: lis
         pytest.param(["-r", "requirements.txt", "--no-compile"], ["--no-compile"], id="separated"),
         pytest.param(["-qr", "requirements.txt"], ["-q"], id="clustered"),
         pytest.param(["--requirem", "requirements.txt", "--no-compile"], ["--no-compile"], id="ambiguous-prefix"),
+        pytest.param(["--user", "--no-compile"], ["--no-compile"], id="user-install"),
     ],
 )
 def test_replayable_pip_args_drops_one_shot_option(tmp_path: Path, pip_args: list[str], expected: list[str]) -> None:
