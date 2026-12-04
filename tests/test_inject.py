@@ -423,12 +423,33 @@ def test_inject_include_apps_summary_lists_only_the_injected_package(capsys: pyt
     assert (
         f"- {app_name('black')}" in listed,
         f"- {app_name('pycowsay')}" in listed,
-        "- man6/pycowsay.6" in listed,
+        f"- {Path('man6', 'pycowsay.6')}" in listed,
     ) == (
         True,
         False,
         False,
     )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_summary_reports_a_retained_launcher_as_unavailable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    primary: Final[Path] = write_wheel(tmp_path, "tool", "1.0")
+    injected: Final[Path] = write_wheel(tmp_path, "tool_x", "1.0")
+    assert not run_pipx_cli(["install", str(primary), "--suffix=_x"])
+    output_path: Final[Path] = CTX.bin_dir / app_name("tool_x")
+    original: Final[bytes] = output_path.read_bytes()
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["inject", "tool_x", str(injected), "--include-apps"])
+
+    listed: Final[set[str]] = {line.strip() for line in capsys.readouterr().out.splitlines()}
+    assert (
+        output_path.read_bytes(),
+        f"- {app_name('tool_x')}" in listed,
+        f"- {app_name('tool_x')} (symlink missing or pointing to unexpected location)" in listed,
+    ) == (original, False, True)
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "capsys")
