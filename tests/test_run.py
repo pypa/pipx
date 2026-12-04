@@ -966,6 +966,35 @@ def test_run_with_refuses_to_discard_script_uv_settings(
 
 
 @pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param('# [tool.uv.exclude-newer-package]\n# example = "2025-01-01"\n', id="package"),
+        pytest.param(
+            '# [[tool.uv.index]]\n# url = "https://example.invalid/simple"\n# exclude-newer = false\n', id="index"
+        ),
+        pytest.param(
+            '# [[tool.uv.index]]\n# url = "https://example.invalid/simple"\n'
+            '# exclude-newer-package = { example = "2025-01-01" }\n',
+            id="index-package",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_script_refuses_scoped_cutoffs_with_cooldown(
+    settings: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (script := tmp_path / "demo.py").write_text(
+        f'# /// script\n# dependencies = []\n{settings}# ///\nprint("ran")\n',
+        encoding="utf-8",
+    )
+
+    assert run_pipx_cli(["run", "--backend", "uv", "--cooldown", "7", str(script)]) == 1
+
+    output = capsys.readouterr()
+    assert ("upload cutoffs conflict with a pipx cooldown" in output.err, output.out) == (True, "")
+
+
+@pytest.mark.parametrize(
     "extra",
     [
         pytest.param("./{wheel}", id="wheel-path"),

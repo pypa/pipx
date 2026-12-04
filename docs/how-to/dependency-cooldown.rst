@@ -19,6 +19,9 @@ afford to lag the newest version.
 pipx translates one policy for both backends: `pip <https://pip.pypa.io/>`__ receives ``--uploaded-prior-to P7D`` and
 `uv <https://github.com/astral-sh/uv>`__ receives ``--exclude-newer P7D``.
 
+When uv runs a local script, pipx requires the script's inline settings to leave package and index upload cutoffs
+unset. Remove those cutoffs to use a positive pipx cooldown.
+
 Under the pip backend the cooldown also covers the shared pip that pipx installs or refreshes during the command. A new
 shared environment starts from the oldest pip pipx supports, then upgrades only to a release older than the cooldown;
 when none is, or the index publishes no upload times, pipx keeps that oldest pip. The metadata value in the table below
