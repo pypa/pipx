@@ -14,7 +14,6 @@ __lazy_modules__ = [
     "pipx.util",
     "threading",
     "urllib.parse",
-    "urllib.request",
 ]
 
 import datetime as dt
@@ -28,7 +27,6 @@ from threading import RLock
 from time import time
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
-from urllib.request import url2pathname
 
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
@@ -495,6 +493,8 @@ def _local_find_links_path(source: str) -> Path | None:
         try:
             url: Final[SplitResult] = urlsplit(source)
             if url.scheme == "file" and url.netloc in {"", "localhost"} and not (url.query or url.fragment):
+                from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # imports HTTP clients
+
                 path = Path(url2pathname(url.path))
             elif url.scheme:
                 return None
