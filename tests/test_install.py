@@ -26,6 +26,7 @@ from harness import (
     pipx_subprocess_env,
     run_pipx_cli,
     unwrap_log_text,
+    write_wheel,
 )
 from package_info import PKG
 from pipx import main, shared_libs
@@ -1844,6 +1845,33 @@ def test_install_multiple_packages_preserves_editable_for_local_package(empty_pr
 def test_preinstall(caplog: pytest.LogCaptureFixture) -> None:
     assert not run_pipx_cli(["install", "--preinstall", "black", "nox"])
     assert "black" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_preinstall_uses_relative_find_links(
+    package_cache_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    write_wheel(tmp_path / "preinstall-wheels", "offline_preinstall", "1.0")
+    monkeypatch.chdir(tmp_path)
+
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        "--preinstall",
+        "offline-preinstall",
+        f"--pip-args=--no-index --find-links='{package_cache_dir}' --find-links=preinstall-wheels",
+        "pycowsay",
+    ])
+
+    assert Venv(CTX.venvs / "pycowsay").has_package("offline-preinstall")
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

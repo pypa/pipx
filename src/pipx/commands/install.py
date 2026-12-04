@@ -7,6 +7,7 @@ __lazy_modules__ = [
     "functools",
     "json",
     "packaging.utils",
+    "pathlib",
     "pipx.backends",
     "pipx.commands.common",
     "pipx.commands.inject",
@@ -32,6 +33,7 @@ import re
 import sys
 from dataclasses import dataclass, replace
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from packaging.utils import canonicalize_name
@@ -63,6 +65,7 @@ from pipx.options import (
     RecordOptions,
 )
 from pipx.package_specifier import (
+    absolute_path_pip_args,
     changeable_by_others,
     kept_recorded_pip_args,
     package_spec_satisfied,
@@ -93,7 +96,6 @@ from pipx.wrap import escape_control_chars, pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
-    from pathlib import Path
 
     from filelock import BaseFileLock
     from packaging.specifiers import SpecifierSet
@@ -705,8 +707,10 @@ class _EnvironmentBuild:
         venv.pipx_metadata.environment = venv.root.name
         # pipx writes the record last; a kill before it must not leave what looks like a pre-0.15 environment
         with marked_unfinished(venv.root):
-            for dependency in self.creation.preinstall_packages or []:
-                venv.upgrade_package_no_metadata(dependency, self.pip_args, cooldown_days=self.cooldown_days)
+            if self.creation.preinstall_packages:
+                pip_args: Final[list[str]] = absolute_path_pip_args(self.pip_args, Path.cwd())
+                for dependency in self.creation.preinstall_packages:
+                    venv.upgrade_package_no_metadata(dependency, pip_args, cooldown_days=self.cooldown_days)
             return venv.install_package(
                 package_name=self.package_name,
                 package_or_url=self.package_spec,
