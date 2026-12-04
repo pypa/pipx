@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
+from pipx.backends import PIP
 from pipx.package_specifier import (
     add_extras,
     extract_index_connection_options,
@@ -21,6 +22,7 @@ from pipx.package_specifier import (
     replace_index_options,
     source_without_extras,
     static_project_name,
+    translate_pip_args,
     valid_pypi_name,
     wheel_project_name,
     with_installer_options,
@@ -125,6 +127,15 @@ def test_extract_index_options(pip_args: list[str], expected: list[str]) -> None
 )
 def test_extract_index_connection_options(pip_args: list[str], expected: list[str]) -> None:
     assert extract_index_connection_options(pip_args) == expected
+
+
+def test_extract_index_connection_options_keeps_uv_directory() -> None:
+    assert extract_index_connection_options(["--no-cache-dir", "--directory=project"]) == ["--directory=project"]
+
+
+def test_cannot_translate_recorded_uv_directory_to_pip() -> None:
+    with pytest.raises(PipxError, match="--directory project has no pip equivalent"):
+        translate_pip_args(["--directory", "project"], PIP, "demo")
 
 
 @pytest.mark.parametrize("option", ["--proxy", "--cert", "--client-cert", "--timeout", "--retries", "--index-url"])

@@ -7,7 +7,6 @@ __lazy_modules__ = [
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
-    "pipx.backends",
     "pipx.redact",
     "pipx.util",
     "pipx.wrap",
@@ -31,7 +30,7 @@ from typing import TYPE_CHECKING, Final, TypeAlias
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
-from pipx.backends import PIP
+from pipx.backends import PIP, UV
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
 from pipx.wrap import pipx_wrap
@@ -235,7 +234,9 @@ _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = Mapping
     **dict.fromkeys(("--find-links", "-f"), ("--find-links", "--find-links")),
     **dict.fromkeys(("--constraints", "--constraint", "-c"), ("--constraints", "--constraint")),
     **dict.fromkeys(("--allow-insecure-host", "--trusted-host"), ("--allow-insecure-host", "--trusted-host")),
-    **{option: (option, option) for option in ("--keyring-provider", "--index-strategy", "--prerelease")},
+    **{
+        option: (option, option) for option in ("--directory", "--keyring-provider", "--index-strategy", "--prerelease")
+    },
 })
 
 
@@ -762,7 +763,7 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
                 translated.extend([flag, value])
             case "--index-strategy" if value == "unsafe-best-match":
                 pass  # pip always picks the best match across its indexes
-            case "--allow-insecure-host" | "--keyring-provider" | "--index-strategy":
+            case "--allow-insecure-host" | "--directory" | "--keyring-provider" | "--index-strategy":
                 msg = (
                     f"Cannot install {environment} with the {backend} backend: its recorded index option {flag} "
                     f"{redact_url_credentials(value)} has no {backend} equivalent, and dropping it could install from "
@@ -1102,6 +1103,8 @@ def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | Non
 def _changeable_source(argument: _PipArgument, base: Path) -> Path | None:
     if argument.value is None:
         return None
+    if argument.name == "--directory":
+        return _changeable_uv_configuration(base / Path(argument.value).expanduser())
     if _may_name(argument, _PIP_SOURCE_PATH_OPTIONS):
         # uv splits a --find-links value on commas, pip takes it whole
         values: set[str] = {argument.value, *argument.value.split(",")}
@@ -1118,18 +1121,28 @@ def _changeable_source(argument: _PipArgument, base: Path) -> Path | None:
     return next(filter(None, (_changeable_by_others(value, base) for value in sorted(values))), None)
 
 
-def _changeable_by_others(value: str, base: Path) -> Path | None:
-    url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(value)
-    if url.scheme not in {"", "file"}:
+def _changeable_uv_configuration(directory: Path) -> Path | None:
+    if sys.platform == "win32":
         return None
-    # the installer runs in the venv root, where a relative index directory resolves
-    return changeable_by_others(base / (urllib.parse.unquote(url.path) if url.scheme else value))
+    # A sticky parent can protect the directory while allowing someone else to add configuration above it.
+    if (location := changeable_by_others(directory, allow_sticky_ancestors=False)) is not None:
+        return location
+    directory = directory.resolve()
+    if (location := changeable_by_others(directory, allow_sticky_ancestors=False)) is not None:
+        return location
+    for ancestor in (directory, *directory.parents):
+        for filename in ("uv.toml", "pyproject.toml"):
+            config = ancestor / filename
+            if config.is_file() and (location := changeable_by_others(config.resolve())) is not None:
+                return location
+    return None
 
 
-def changeable_by_others(path: Path) -> Path | None:
+def changeable_by_others(path: Path, *, allow_sticky_ancestors: bool = True) -> Path | None:
     """Return the first directory on the path of a location that another account can change.
 
     :param path: the location to check.
+    :param allow_sticky_ancestors: whether sticky parents may be trusted when they cannot replace the path.
     :returns: the changeable directory, or None when none on the path is changeable or on Windows.
     """
     if sys.platform == "win32":
@@ -1143,12 +1156,19 @@ def changeable_by_others(path: Path) -> Path | None:
         except OSError:
             continue
         writable_by_others = status.st_mode & (stat.S_IWOTH | stat.S_IWGRP)
-        if status.st_uid not in trusted or (
-            writable_by_others and not (has_existing_child and status.st_mode & stat.S_ISVTX)
-        ):
+        sticky_protects_path = allow_sticky_ancestors and has_existing_child and status.st_mode & stat.S_ISVTX
+        if status.st_uid not in trusted or (writable_by_others and not sticky_protects_path):
             return location
         has_existing_child = True
     return None
+
+
+def _changeable_by_others(value: str, base: Path) -> Path | None:
+    url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(value)
+    if url.scheme not in {"", "file"}:
+        return None
+    # the installer runs in the venv root, where a relative index directory resolves
+    return changeable_by_others(base / (urllib.parse.unquote(url.path) if url.scheme else value))
 
 
 def kept_recorded_pip_args(
@@ -1188,17 +1208,19 @@ def _index_option(argument: _PipArgument) -> str:
 def _recorded_index_arguments(pip_args: list[str], backend: str) -> list[_PipArgument]:
     # pip accepts prefixes such as --index for --index-url; uv gives --index a different meaning
     expanded = [_expand_pip_abbreviation(argument) if backend == PIP else argument for argument in pip_args]
-    return _parse_pip_args(extract_index_options(expanded))
+    return _parse_pip_args(extract_index_options(expanded, backend=backend))
 
 
-def extract_index_options(pip_args: list[str], *, split_short_equals: bool = True) -> list[str]:
+def extract_index_options(pip_args: list[str], *, backend: str = PIP, split_short_equals: bool = True) -> list[str]:
     """Return the index options of pip arguments.
 
     :param pip_args: the pip arguments.
+    :param backend: the package installer whose options are accepted.
     :param split_short_equals: treat the equals sign in ``-f=PATH`` as a separator.
     :returns: the index options.
     """
-    return _split_index_options(pip_args, split_short_equals=split_short_equals)[0]
+    directory_options: Final[frozenset[str]] = frozenset({"--directory"}) if backend == UV else frozenset()
+    return _split_index_options(pip_args, directory_options, split_short_equals=split_short_equals)[0]
 
 
 def _split_index_options(
@@ -1256,6 +1278,7 @@ def extract_index_connection_options(pip_args: list[str]) -> list[str]:
         "--cert",
         "--client-cert",
         "--default-timeout",
+        "--directory",
         "--isolated",
         "--no-proxy-env",
         "--proxy",
