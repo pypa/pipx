@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import importlib
 import json
 import os
@@ -8,6 +9,7 @@ import signal
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -34,7 +36,6 @@ from pipx.util import get_venv_paths
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
 
@@ -721,3 +722,32 @@ def test_reinstall_injected_package_without_source_hides_url_credentials(capsys:
 
     err: Final[str] = " ".join(capsys.readouterr().err.split())
     assert (redact_url_credentials(index) in err, "s3cr3ttok" in err) == (True, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_backup_moves_across_filesystems(mocker: MockerFixture) -> None:
+    (venv_dir := CTX.venvs / "demo").mkdir(parents=True)
+    (venv_dir / "marker").write_text("v1", encoding="utf-8")
+    real_rename = Path.rename
+
+    def rename(source: Path, target: Path) -> Path:
+        # the trash and venvs on different filesystems refuse a rename between them
+        if source.parent != target.parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(source, target)
+
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=rename)
+
+    create_backup = reinstall_module._create_reinstall_backup  # ruff:ignore[private-member-access]  # helper under test
+    restore_backup = reinstall_module._restore_reinstall_backup  # ruff:ignore[private-member-access]  # helper under test
+    backup_dir: Final[Path] = create_backup(venv_dir)
+    moved: Final[tuple[bool, str]] = (venv_dir.exists(), (backup_dir / "marker").read_text(encoding="utf-8"))
+    venv_dir.mkdir()
+    (venv_dir / "marker").write_text("v2", encoding="utf-8")
+    restore_backup(venv_dir, venv_dir, backup_dir)
+
+    assert (moved, (venv_dir / "marker").read_text(encoding="utf-8"), list(CTX.trash.iterdir())) == (
+        (False, "v1"),
+        "v1",
+        [],
+    )

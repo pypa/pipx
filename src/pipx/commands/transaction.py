@@ -11,6 +11,8 @@ __lazy_modules__ = [
     "tempfile",
 ]
 
+import errno
+import logging
 import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -33,10 +35,12 @@ if TYPE_CHECKING:
 _UNFINISHED_MARKER: Final[str] = "pipx_unfinished"
 _IN_USE_LOCK: Final[str] = "pipx_in_use.lock"
 _BACKUP_SUFFIX: Final[str] = "-pipx-backup"
+_UNRESTORED_SUFFIX: Final[str] = "-pipx-unrestored"
 #: Suffix of the backup directory that holds an environment while it is rebuilt.
 REINSTALL_BACKUP_SUFFIX: Final[str] = "-pipx-reinstall"
 # filelock releases a lock it garbage collects, so the locks on copies the running pipx imports from live here
 _HELD_COPIES: Final[dict[Path, BaseFileLock]] = {}
+_LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -92,7 +96,7 @@ class VenvBackup:
 
     def _new_backup_dir(self) -> Path:
         # the backup lives in the trash, not beside the venv, so a concurrent list or reinstall-all does not enumerate
-        # it as a broken environment; the trash shares the home's filesystem, so restoring it is an atomic rename
+        # it as a broken environment; when venvs is on another filesystem, moving it there and back copies it
         CTX.trash.mkdir(parents=True, exist_ok=True)
         backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{self._venv_dir.name}-", suffix=_BACKUP_SUFFIX, dir=CTX.trash))
         backup_dir.rmdir()
@@ -105,7 +109,7 @@ class VenvBackup:
             backup_dir: Final[Path] = self._new_backup_dir()
             # a signal between the rename and recording the backup would leave restore unaware of the moved venv
             with uninterrupted():
-                rename_once_released(self._venv_dir, backup_dir)
+                move_dir(self._venv_dir, backup_dir)
                 self._backup_dir = backup_dir
         else:
             rmdir(self._venv_dir)
@@ -113,11 +117,9 @@ class VenvBackup:
     def restore(self) -> None:
         """Put the backed up environment back in place, replacing the rebuilt one."""
         if self._backup_dir is not None:
-            # a signal between the two steps would leave the venv deleted and its only copy in the trash
+            # a signal between the steps would leave the venv deleted and its only copy in the trash
             with uninterrupted():
-                rmdir(self._venv_dir)
-                release_copy(self._backup_dir)
-                self._backup_dir.rename(self._venv_dir)
+                restore_backup(self._backup_dir, self._venv_dir, self._venv_dir)
                 if self._holds_imports:
                     repoint_imports(self._backup_dir, Path(sys.prefix))
 
@@ -145,6 +147,27 @@ def import_from_copy(copy_dir: Path) -> bool:
     return True
 
 
+def move_dir(source: Path, target: Path) -> None:
+    """Move a directory, copying it when the target is on another filesystem.
+
+    :param source: the directory to move.
+    :param target: the new path of the directory.
+    :raises OSError: when the directory can be neither renamed nor copied; the source then stays in place.
+    """
+    try:
+        rename_once_released(source, target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        # venvs may be a mount or a link to another disk than the trash; the source goes only once the copy is whole
+        try:
+            copytree(source, target, symlinks=True)
+        except BaseException:
+            rmdir(target)
+            raise
+        rmdir(source)
+
+
 def rename_once_released(source: Path, target: Path) -> None:
     """Rename a directory, retrying while Windows keeps it busy.
 
@@ -162,6 +185,37 @@ def rename_once_released(source: Path, target: Path) -> None:
         else:
             return
     source.rename(target)
+
+
+def restore_backup(backup_dir: Path, venv_dir: Path, restore_dir: Path) -> None:
+    """Put a backup in place of an environment, copying it when the environment is on another filesystem.
+
+    :param backup_dir: the backup of the environment.
+    :param venv_dir: the environment the backup replaces.
+    :param restore_dir: the path the backup is restored to.
+    :raises OSError: when the backup cannot be copied; it then stays in the trash until the environment is back.
+    """
+    release_copy(backup_dir)
+    rmdir(venv_dir)
+    try:
+        backup_dir.rename(restore_dir)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    else:
+        return
+    # venvs may be a mount or a link to another disk than the trash; the trash sweep keeps an unrestored backup for as
+    # long as its environment is missing, so a failed copy loses nothing
+    unrestored: Final[Path] = Path(mkdtemp(prefix=f"{restore_dir.name}-", suffix=_UNRESTORED_SUFFIX, dir=CTX.trash))
+    unrestored.rmdir()
+    backup_dir.rename(unrestored)
+    try:
+        copytree(unrestored, restore_dir, symlinks=True)
+    except BaseException:
+        rmdir(restore_dir)
+        _LOGGER.warning("Could not restore %s; its backup is kept at %s", restore_dir.name, unrestored)
+        raise
+    rmdir(unrestored)
 
 
 def release_copy(copy_dir: Path) -> None:
@@ -257,13 +311,20 @@ def _is_backup_in_use(entry: Path) -> bool:
     # a command keeps its environment's lock for as long as it may restore that environment from its backup, and a
     # pipx that changed its own environment keeps the copy's lock for as long as it imports from it
     suffix: Final[str | None] = next(
-        (candidate for candidate in (_BACKUP_SUFFIX, REINSTALL_BACKUP_SUFFIX) if entry.name.endswith(candidate)), None
+        (
+            candidate
+            for candidate in (_BACKUP_SUFFIX, REINSTALL_BACKUP_SUFFIX, _UNRESTORED_SUFFIX)
+            if entry.name.endswith(candidate)
+        ),
+        None,
     )
     if suffix is None:
         return False
     from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     venv_name: Final[str] = entry.name.removesuffix(suffix).rpartition("-")[0]
+    if suffix == _UNRESTORED_SUFFIX and not (CTX.venvs / venv_name).exists():
+        return True
     if _is_held(VenvContainer(CTX.venvs).venv_lock(CTX.venvs / venv_name)):
         return True
     # only a copy some pipx imported from has the lock file, and acquiring a missing one would create it
@@ -288,9 +349,11 @@ __all__ = [
     "import_from_copy",
     "is_unfinished",
     "marked_unfinished",
+    "move_dir",
     "preserve_venv",
     "release_copy",
     "rename_once_released",
     "repoint_imports",
+    "restore_backup",
     "runs_from_venv",
 ]

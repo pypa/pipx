@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import importlib
 import signal
 from contextlib import contextmanager
@@ -76,6 +77,75 @@ def test_preserve_venv_without_upfront_copy_discards_the_removed_venv_on_success
         venv_dir.mkdir()
 
     assert (list(venv_dir.iterdir()), [path for path in CTX.trash.iterdir() if path.is_dir()]) == ([], [])
+
+
+def test_preserve_venv_restores_the_backup_across_filesystems(venv_dir: Path, mocker: MockerFixture) -> None:
+    _rename_within_directories_only(mocker)
+
+    with pytest.raises(PipxError, match="boom"), preserve_venv(venv_dir, enabled=True):
+        _corrupt_then_fail(venv_dir)
+
+    assert ((venv_dir / "marker").read_text(encoding="utf-8"), _trash_contents(), sorted(CTX.venvs.iterdir())) == (
+        "v1",
+        [],
+        [venv_dir],
+    )
+
+
+def _rename_within_directories_only(mocker: MockerFixture) -> None:
+    real_rename = Path.rename
+
+    def rename(source: Path, target: Path) -> Path:
+        # the trash and venvs on different filesystems refuse a rename between them
+        if source.parent != target.parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(source, target)
+
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=rename)
+
+
+def _trash_contents() -> list[str]:
+    return [(path / "marker").read_text(encoding="utf-8") for path in CTX.trash.iterdir() if path.is_dir()]
+
+
+def test_preserve_venv_keeps_the_backup_through_a_sweep_when_the_restore_copy_fails(
+    venv_dir: Path, mocker: MockerFixture
+) -> None:
+    _rename_within_directories_only(mocker)
+
+    def corrupt_then_fail_copies(venv_dir: Path) -> None:
+        mocker.patch.object(transaction, "copytree", autospec=True, side_effect=OSError(errno.ENOSPC, "disk full"))
+        _corrupt_then_fail(venv_dir)
+
+    with pytest.raises(OSError, match="disk full"), preserve_venv(venv_dir, enabled=True):
+        corrupt_then_fail_copies(venv_dir)
+    run_pipx_cli(["list"])
+    kept: Final[tuple[bool, list[str]]] = (venv_dir.exists(), _trash_contents())
+    venv_dir.mkdir()  # the user installed the package again
+    run_pipx_cli(["list"])
+
+    assert (kept, _trash_contents()) == ((False, ["v1"]), [])
+
+
+def test_remove_venv_moves_the_venv_across_filesystems(venv_dir: Path, mocker: MockerFixture) -> None:
+    _rename_within_directories_only(mocker)
+
+    moved: Final[list[tuple[bool, list[str]]]] = []
+
+    def remove_then_fail(backup: VenvBackup) -> None:
+        backup.remove_venv()
+        moved.append((venv_dir.exists(), _trash_contents()))
+        venv_dir.mkdir()
+        _corrupt_then_fail(venv_dir)
+
+    with pytest.raises(PipxError, match="boom"), preserve_venv(venv_dir, enabled=True, copy_upfront=False) as backup:
+        remove_then_fail(backup)
+
+    assert (moved, (venv_dir / "marker").read_text(encoding="utf-8"), _trash_contents()) == (
+        [(False, ["v1"])],
+        "v1",
+        [],
+    )
 
 
 @pytest.mark.usefixtures("signal_handlers")

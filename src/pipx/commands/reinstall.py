@@ -58,9 +58,9 @@ from pipx.commands.transaction import (
     REINSTALL_BACKUP_SUFFIX,
     import_from_copy,
     is_unfinished,
-    release_copy,
-    rename_once_released,
+    move_dir,
     repoint_imports,
+    restore_backup,
     runs_from_venv,
 )
 from pipx.fanout import fan_out, locked_in_order, uninterrupted
@@ -382,12 +382,12 @@ def _unrecorded_package_spec(venv: Venv) -> str:
 
 
 def _create_reinstall_backup(venv_dir: Path) -> Path:
-    # keep the backup in the trash rather than beside the venv, so it is not enumerated as a broken environment; the
-    # trash shares the home's filesystem, so moving the venv there and back stays an atomic rename
+    # keep the backup in the trash rather than beside the venv, so it is not enumerated as a broken environment; when
+    # venvs is on another filesystem, moving the venv there and back copies it
     CTX.trash.mkdir(parents=True, exist_ok=True)
     backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{venv_dir.name}-", suffix=REINSTALL_BACKUP_SUFFIX, dir=CTX.trash))
     backup_dir.rmdir()
-    rename_once_released(venv_dir, backup_dir)
+    move_dir(venv_dir, backup_dir)
     return backup_dir
 
 
@@ -483,11 +483,9 @@ def _remove_stale_reinstall_resources(resource_paths: set[Path]) -> None:
 
 
 def _restore_reinstall_backup(venv_dir: Path, restore_venv_dir: Path, backup_dir: Path) -> None:
-    # a signal between the two steps would leave the venv deleted and its only copy in the trash
+    # a signal between the steps would leave the venv deleted and its only copy in the trash
     with uninterrupted():
-        rmdir(venv_dir)
-        release_copy(backup_dir)
-        backup_dir.rename(restore_venv_dir)
+        restore_backup(backup_dir, venv_dir, restore_venv_dir)
         repoint_imports(backup_dir, restore_venv_dir)
 
 
