@@ -307,16 +307,17 @@ def test_run_with_isolates_cache_by_dependency() -> None:
 
 
 @pytest.fixture
-def script_interpreters(mocker: MockerFixture) -> None:
-    # each searched minor 3.X resolves to /py/3.X, and the default Python reports 3.14.0
+def script_interpreters(mocker: MockerFixture, tmp_path: Path) -> None:
+    # The default Python reports 3.14.0 and searched interpreters are under the test directory.
+    root: Final[Path] = tmp_path / "py"
     mocker.patch(
-        "pipx.requires_python.find_python_interpreter", autospec=True, side_effect=lambda minor, _: f"/py/{minor}"
+        "pipx.requires_python.find_python_interpreter", autospec=True, side_effect=lambda minor, _: str(root / minor)
     )
     mocker.patch(
         "pipx.requires_python.run_subprocess",
         autospec=True,
         side_effect=lambda cmd, **_: subprocess.CompletedProcess(
-            cmd, 0, stdout=f"{cmd[0].removeprefix('/py/')}.0" if cmd[0].startswith("/py/") else "3.14.0"
+            cmd, 0, stdout=f"{Path(cmd[0]).name}.0" if Path(cmd[0]).parent == root else "3.14.0"
         ),
     )
 
@@ -326,7 +327,7 @@ def script_interpreters(mocker: MockerFixture) -> None:
     ("requires_python", "searched"),
     [
         pytest.param(">=3.10", set(), id="default-satisfies"),
-        pytest.param("<3.13", {"/py/3.12"}, id="default-fails"),
+        pytest.param("<3.13", {"3.12"}, id="default-fails"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env", "script_interpreters")
@@ -343,9 +344,9 @@ def test_run_script_searches_python_only_when_default_fails_requires_python(
 
     run_pipx_cli_exit(["run", "--backend", backend, str(script)], assert_exit=0)
 
-    assert {Path(arg) for arg in exec_mock.call_args.args[0]} & {Path("/py/3.12"), Path("/py/3.15")} == {
-        Path(path) for path in searched
-    }
+    assert {
+        path.name for arg in exec_mock.call_args.args[0] if (path := Path(arg)).parent == tmp_path / "py"
+    } == searched
 
 
 @pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
