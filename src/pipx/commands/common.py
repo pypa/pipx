@@ -759,11 +759,12 @@ def _symlink_package_resource(
         if exists and symlink_path.samefile(path):
             _LOGGER.info("Same path %s and %s", symlink_path, path)
             return None
+        target: Final[Path] = symlink_path.resolve() if exists else symlink_path.readlink()
         _LOGGER.warning(
             pipx_wrap(
                 f"""
                 {HAZARD}  File exists at {symlink_path!s} and points
-                to {symlink_path.resolve()}{"" if exists else ", which is missing"}. pipx leaves it in
+                to {escape_control_chars(str(target))}{"" if exists else ", which is missing"}. pipx leaves it in
                 place instead of linking it to {path!s}.
                 """,
                 subsequent_indent=" " * 4,
@@ -797,6 +798,9 @@ def _force_replaces(path: Path) -> bool:
 
 
 def _links_into_another_venv(symlink_path: Path, path: Path) -> bool:
+    with suppress(FileNotFoundError):
+        if not WINDOWS and symlink_path.lstat().st_uid != os.geteuid():
+            return True
     # an installer removes a package's old files before it writes the new ones, and another task of a fan-out or another
     # pipx run can expose meanwhile, so a dangling link into a venv that still exists is that venv's, not a left-over
     venvs: Final[Path] = CTX.venvs.resolve()
