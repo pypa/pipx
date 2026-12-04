@@ -11,6 +11,7 @@ import json
 import operator
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -169,6 +170,31 @@ def test_download_standalone_python_supports_early_python_311(
     python_path: Final[str] = standalone_python.download_python_build_standalone(_TARGET_PYTHON_VERSION)
 
     assert Path(python_path).is_file()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("archive_mode", "expected_mode"),
+    [pytest.param(0o777, 0o755, id="executable"), pytest.param(0o076, 0o644, id="non-executable")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_early_python_311_applies_data_filter_file_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+    published_darwin_release: tuple[Path, Callable[[bytes], MockType]],
+    archive_mode: int,
+    expected_mode: int,
+) -> None:
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    archive: Final[io.BytesIO] = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as python_tar:
+        member: Final[tarfile.TarInfo] = tarfile.TarInfo("python/bin/python3")
+        member.mode = archive_mode
+        python_tar.addfile(member, io.BytesIO())
+    published_darwin_release[1](archive.getvalue())
+
+    interpreter: Final[Path] = Path(standalone_python.download_python_build_standalone("3.99"))
+
+    assert stat.S_IMODE(interpreter.stat().st_mode) == expected_mode
 
 
 @pytest.mark.parametrize(
