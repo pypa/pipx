@@ -358,10 +358,20 @@ def test_upgrade_skips_pylock(
 )
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_repairs_locked_venv_with_cooldown(
-    make_pylock: Callable[[str, str], Path], monkeypatch: pytest.MonkeyPatch, command: list[str]
+    make_pylock: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    package_cache_dir: Path,
+    command: list[str],
 ) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
-    assert not run_pipx_cli(["install", "--lock", str(lock_file), "pycowsay"])
+    assert not run_pipx_cli([
+        "install",
+        "--cooldown",
+        "3",
+        f"--pip-args=--no-index --find-links={package_cache_dir}",
+        "pycowsay",
+    ])
+    assert not run_pipx_cli(["install", "--force", "--lock", str(lock_file), "pycowsay"])
     venv_dir: Final[Path] = CTX.venvs / "pycowsay"
     marker: Final[Path] = venv_dir / "pipx_unfinished"
     marker.touch()
@@ -374,7 +384,7 @@ def test_upgrade_repairs_locked_venv_with_cooldown(
         False,
         lock_file.resolve(),
         "0.0.0.2",
-        None,
+        3,
     )
 
 

@@ -114,6 +114,7 @@ class RecordOptions:
     :param replace_lock: whether to replace the lock file.
     :param exposure_enabled: whether exposure is enabled, or None to keep the recorded state.
     :param pinned: whether the environment is pinned, or None to keep the recorded state.
+    :param cooldown_days: the cooldown restored from a saved environment, or None to keep the recorded value.
     """
 
     expected_apps: Sequence[str] = ()
@@ -122,6 +123,7 @@ class RecordOptions:
     replace_lock: bool = False
     exposure_enabled: bool | None = None
     pinned: bool | None = None
+    cooldown_days: int | None = None
 
 
 #: the record options of an install that keeps everything the environment recorded.

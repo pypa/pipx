@@ -43,7 +43,8 @@ def test_install_all(
     pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
     spec_file: Final[Path] = make_snapshot([
-        ["install", "--app", "pycowsay", "--lock", str(lock_file), "pycowsay"],
+        ["install", "--cooldown", "7", pip_args, "pycowsay"],
+        ["install", "--force", "--app", "pycowsay", "--lock", str(lock_file), "pycowsay"],
         ["install", "--cooldown", "7", pip_args, PKG["black"]["spec"]],
         ["inject", "black", pip_args, "pycowsay"],
     ])
@@ -60,6 +61,7 @@ def test_install_all(
         sorted(black_metadata.injected_packages),
         pycowsay_metadata.main_package.expected_apps,
         pycowsay_metadata.main_package.lock_file,
+        pycowsay_metadata.main_package.cooldown_days,
         black_metadata.main_package.cooldown_days,
         black_metadata.injected_packages["pycowsay"].cooldown_days,
     ) == (
@@ -67,6 +69,7 @@ def test_install_all(
         ["pycowsay"],
         ["pycowsay"],
         lock_file.resolve(),
+        7,
         expected_cooldown,
         expected_cooldown,
     )

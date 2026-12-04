@@ -318,12 +318,9 @@ def _rebuild_venv(
                         expected_apps=venv.pipx_metadata.main_package.expected_apps,
                         lock_file=venv.pipx_metadata.main_package.lock_file,
                         exposure_enabled=venv.pipx_metadata.exposure_enabled,
+                        cooldown_days=main_package.cooldown_days,
                     ),
-                    cooldown=CooldownOptions(
-                        cli_days=cooldown
-                        if cooldown is not None and main_package.lock_file is None
-                        else main_package.cooldown_days,
-                    ),
+                    cooldown=options.cooldown if main_package.lock_file is None else CooldownOptions(),
                     backend=(
                         recorded_backend := replace(
                             options.backend, cli=options.backend.cli or venv.pipx_metadata.backend

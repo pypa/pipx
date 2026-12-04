@@ -518,7 +518,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                     msg = f"Error installing {full_package_description(package_name, package_or_url)}."
                     raise PipxError(msg, backend_output=self._as_displayed(process.stderr or process.stdout or ""))
             else:
-                self._install_locked_package(package_name, install_spec, lock_file, install_pip_args)
+                self._install_locked_package(
+                    package_name, install_spec, lock_file, [*(install_only_pip_args or []), *pip_args]
+                )
 
         if (
             local_source is not None
