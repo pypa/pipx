@@ -680,6 +680,25 @@ def test_force_inject_keeps_injected_pin() -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_keeps_pin_when_package_spelling_changes(tmp_path: Path) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "My_Plugin", "1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(tmp_path, "mytool", "1.0"))])
+    assert not run_pipx_cli(["inject", "mytool", str(wheel)])
+    assert not run_pipx_cli(["pin", "mytool", "--injected-only"])
+
+    assert not run_pipx_cli([
+        "inject",
+        "mytool",
+        "my-plugin==1.0",
+        "--force",
+        f"--pip-args=--no-index --find-links={tmp_path}",
+    ])
+
+    packages = PipxMetadata(CTX.venvs / "mytool").injected_packages
+    assert {name: package.pinned for name, package in packages.items()} == {"My_Plugin": True}
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_force_inject_reinstalls_without_storing_force(caplog: pytest.LogCaptureFixture) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], "--pip-args=--no-cache-dir"])

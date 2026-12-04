@@ -225,6 +225,15 @@ def inject_dep(
             cooldown_days=cooldown_days,
         )
 
+    normalized_name: Final[str] = canonicalize_name(package_name)
+    is_main_package: Final[bool] = normalized_name == canonicalize_name(venv.main_package_name)
+    if not is_main_package and package_name not in venv.pipx_metadata.injected_packages:
+        # Local wheels can be recorded under their declared name, unlike named requirements.
+        package_name = next(
+            (name for name in venv.pipx_metadata.injected_packages if canonicalize_name(name) == normalized_name),
+            package_name,
+        )
+
     if (
         inherit_cooldown
         and options.cooldown_days is None
@@ -233,9 +242,8 @@ def inject_dep(
         cooldown_days = recorded_package.cooldown_days
 
     # as at install: pip in a uv venv works for `pipx run` but breaks anyone reaching for the venv's missing pip
-    assert_not_pip_under_uv(canonicalize_name(package_name), venv.backend_name)
+    assert_not_pip_under_uv(normalized_name, venv.backend_name)
 
-    is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
     already_installed: Final[bool] = not options.force and venv.has_package(package_name)
     main_spec: Final[str | None] = (
         _main_spec_with_extras(venv, package_spec) if already_installed and is_main_package else None
