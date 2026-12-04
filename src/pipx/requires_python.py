@@ -102,7 +102,7 @@ def unsatisfied_by_interpreter(requires_python: str | None, interpreter: str) ->
 
 def _interpreter_version(interpreter: str) -> str | None:
     process: Final[CompletedProcess[str]] = run_subprocess(
-        [interpreter, "-c", "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))"],
+        [interpreter, "-I", "-S", "-c", "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))"],
         capture_stderr=False,
         log_stdout=False,
     )

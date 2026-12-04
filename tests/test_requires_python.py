@@ -17,14 +17,19 @@ from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
-from pipx.requires_python import interpreter_for, rejected_constraint, unsatisfied_constraint
+from pipx.requires_python import (
+    interpreter_for,
+    rejected_constraint,
+    unsatisfied_by_interpreter,
+    unsatisfied_constraint,
+)
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from pytest_mock import MockerFixture
+    from pytest_mock import MockerFixture, MockType
 
     _FakeInterpreters: TypeAlias = Callable[[dict[str, str], dict[str, str]], None]
 
@@ -98,6 +103,16 @@ def test_unsatisfied_constraint_reports_only_a_mismatch(
     expected: SpecifierSet | None,
 ) -> None:
     assert unsatisfied_constraint(requires_python, python_version) == expected
+
+
+def test_python_version_probe_skips_import_settings(mocker: MockerFixture) -> None:
+    probe: Final[MockType] = mocker.patch(
+        "pipx.requires_python.run_subprocess", autospec=True, return_value=CompletedProcess([], 0, stdout="3.14.0\n")
+    )
+
+    assert unsatisfied_by_interpreter("<3.14", "python") == SpecifierSet("<3.14")
+
+    assert probe.call_args.args[0][:4] == ["python", "-I", "-S", "-c"]
 
 
 def test_interpreter_for_takes_the_newest_installed_match(
