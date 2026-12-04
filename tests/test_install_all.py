@@ -426,6 +426,9 @@ def credentialed_index_url(pipx_temp_env: None) -> str:  # ruff:ignore[unused-fu
             id="pip-resolver-options",
         ),
         pytest.param("uv", "--default-index {url}", "--index-url {url}", id="uv-default-index"),
+        pytest.param(
+            "uv", "--allow-insecure-host= --default-index {url}", "--index-url {url}", id="uv-empty-insecure-host"
+        ),
         pytest.param("uv", "--index=private={url}", "--extra-index-url {url}", id="uv-named-index"),
         pytest.param(
             "uv",

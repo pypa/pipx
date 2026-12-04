@@ -551,6 +551,20 @@ def _short_options(argument: str, arguments: Iterator[str], *, split_short_equal
     return [_PipArgument(name=argument)]
 
 
+def with_installer_options(pip_args: list[str], options: list[str]) -> list[str]:
+    """Add installer options without separating an editable flag from its package operand.
+
+    :param pip_args: the installer arguments that precede the package operand.
+    :param options: additional installer options to apply.
+    :returns: the combined arguments.
+    """
+    if options and pip_args:
+        last: Final[_PipArgument] = _parse_pip_args(pip_args)[-1]
+        if last.name in {"-e", "--editable"} and last.value is None:
+            return [*pip_args[:-1], *options, pip_args[-1]]
+    return [*pip_args, *options]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Pep508:
     requirement: Requirement
@@ -709,7 +723,8 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
             case "--default-index" | "--constraints":
                 translated.extend([spelling[to_pip], value])
             case "--allow-insecure-host" if "://" not in value:
-                translated.extend([spelling[to_pip], value])
+                # An empty uv host grants no exception, and pip rejects it.
+                translated.extend((spelling[to_pip], value) if value else ())
             case "--keyring-provider" if value in {"disabled", "subprocess"}:
                 translated.extend([flag, value])
             case "--index-strategy" if value == "unsafe-best-match":
@@ -727,10 +742,11 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
 
 
 def _split_option(argument: str, arguments: Iterator[str]) -> tuple[str, str]:
-    flag, _, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
+    flag, separator, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
     if flag not in _VALUE_OPTION_SPELLINGS:
         return argument, ""
-    return flag, value or next(arguments, "")
+    # an empty --flag= value is still the value: reading the next argument would swallow the option after it
+    return flag, value if separator or value else next(arguments, "")
 
 
 def _expand_pip_abbreviation(argument: str) -> str:
@@ -1165,6 +1181,19 @@ def _split_index_options(
     return index_args, other_args
 
 
+def find_links_locations(pip_args: list[str]) -> list[str]:
+    """Return the locations supplied by ``--find-links`` before the option terminator.
+
+    :param pip_args: arguments for pip.
+    :returns: the supplied locations in command-line order.
+    """
+    return [
+        argument.value
+        for argument in takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
+        if argument.name in {"-f", "--find-links"} and argument.value
+    ]
+
+
 def extract_index_connection_options(pip_args: list[str]) -> list[str]:
     """Select index and connection options for an update check.
 
@@ -1232,6 +1261,7 @@ __all__ = [
     "changeable_recorded_source",
     "extract_index_connection_options",
     "extract_index_options",
+    "find_links_locations",
     "fix_package_name",
     "get_extras",
     "install_specs",
@@ -1252,6 +1282,7 @@ __all__ = [
     "trusted_recorded_pip_args",
     "valid_pypi_name",
     "wheel_project_name",
+    "with_installer_options",
     "with_recorded_index",
     "without_requirements",
 ]

@@ -28,6 +28,10 @@ cannot install the required ``pip`` version. Rebuilding uses the default Python 
 ``.pth`` references are refreshed before their next installer operation. When a ``pip`` command fails because ``pip``
 no longer imports, pipx rebuilds it and retries the command once.
 
+Before reusing a shared ``pip`` below the minimum version, pipx tries a suitable local wheel from ``--find-links`` or
+the interpreter's ``ensurepip`` bundle. For an offline install, put an up-to-date ``pip`` wheel in your wheelhouse along
+with the app's wheels. When neither source can repair shared ``pip``, you can select the uv backend.
+
 After installing the package, pipx exposes the application's resources so you can reach them from any directory. It
 handles three kinds:
 

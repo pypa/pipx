@@ -149,12 +149,58 @@ class PipBackend(Backend):
             venv_process: Final[CompletedProcess[str]] = run_subprocess(cmd, run_dir=str(root))
         subprocess_post_check(venv_process)
 
-        SHARED_LIBS.create(verbose=verbose, pip_args=without_requirements(pip_args))
         if not include_pip:
+            SHARED_LIBS.create(verbose=verbose, pip_args=without_requirements(pip_args))
             _, python_path, _ = get_venv_paths(root)
             purelib: Final[Path] = get_site_packages(python_path)[0]
             purelib.mkdir(parents=True, exist_ok=True)
             write_shared_pth(root, purelib)
+
+    def install_lock(
+        self,
+        *,
+        venv_root: Path,
+        venv_python: Path,
+        lock_file: Path,
+        pip_args: list[str],
+        verbose: bool,
+    ) -> CompletedProcess[str]:
+        """Install the packages of a lock file with pip, which needs pip 26.1 or newer.
+
+        :param venv_root: the directory of the environment.
+        :param venv_python: the interpreter of the environment.
+        :param lock_file: the lock file to install from.
+        :param pip_args: extra arguments for pip.
+        :param verbose: show the output of pip.
+        :returns: the completed pip process.
+        :raises PipxError: when pip is missing or older than 26.1.
+        """
+        process: Final[CompletedProcess[str]] = SHARED_LIBS.run_repairing_pip(
+            lambda: run_subprocess([str(venv_python), "-m", "pip", "--version"], run_dir=str(venv_root)),
+            pip_args=pip_args,
+            verbose=verbose,
+        )
+        try:
+            version: Version | None = Version(process.stdout.split()[1])
+        except (IndexError, InvalidVersion):
+            version = None
+        # older pip reads `--requirement pylock.toml` as a requirements file, applying its lines as options
+        min_version: Final[str] = "26.1"
+        if version is None or version < Version(min_version):
+            msg = (
+                f"Installing from {lock_file.name} needs pip>={min_version}, but this environment runs "
+                f"pip {version or 'of an unknown version'}.\n"
+                "Upgrade it with `pipx upgrade-shared`, or run with `--backend uv`."
+            )
+            raise PipxError(msg)
+        return self.install(
+            venv_root=venv_root,
+            venv_python=venv_python,
+            requirements=["--requirement", str(lock_file)],
+            pip_args=pip_args,
+            no_deps=True,
+            verbose=verbose,
+        )
 
     def install(  # ruff:ignore[too-many-arguments]  # Backend interface method mapping flags to pip options
         self,
@@ -203,47 +249,6 @@ class PipBackend(Backend):
         if log_pip_errors:
             subprocess_post_check_handle_pip_error(process, streamed=verbose)
         return process
-
-    def install_lock(
-        self,
-        *,
-        venv_root: Path,
-        venv_python: Path,
-        lock_file: Path,
-        pip_args: list[str],
-        verbose: bool,
-    ) -> CompletedProcess[str]:
-        """Install the packages of a lock file with pip, which needs pip 26.1 or newer.
-
-        :param venv_root: the directory of the environment.
-        :param venv_python: the interpreter of the environment.
-        :param lock_file: the lock file to install from.
-        :param pip_args: extra arguments for pip.
-        :param verbose: show the output of pip.
-        :returns: the completed pip process.
-        :raises PipxError: when pip is missing or older than 26.1.
-        """
-        process: Final[CompletedProcess[str]] = SHARED_LIBS.run_repairing_pip(
-            lambda: run_subprocess([str(venv_python), "-m", "pip", "--version"], run_dir=str(venv_root)),
-            pip_args=pip_args,
-            verbose=verbose,
-        )
-        try:
-            version: Version | None = Version(process.stdout.split()[1])
-        except (IndexError, InvalidVersion):
-            version = None
-        # older pip reads `--requirement pylock.toml` as a requirements file, applying its lines as options
-        min_version: Final[str] = "26.1"
-        if version is None or version < Version(min_version):
-            msg = (
-                f"Installing from {lock_file.name} needs pip>={min_version}, but this environment runs "
-                f"pip {version or 'of an unknown version'}.\n"
-                "Upgrade it with `pipx upgrade-shared`, or run with `--backend uv`."
-            )
-            raise PipxError(msg)
-        return super().install_lock(
-            venv_root=venv_root, venv_python=venv_python, lock_file=lock_file, pip_args=pip_args, verbose=verbose
-        )
 
     @staticmethod
     def cooldown_args(cooldown_days: int | None) -> list[str]:

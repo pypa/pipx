@@ -65,6 +65,7 @@ from pipx.package_specifier import (
     recordable_pip_args,
     source_without_extras,
     valid_pypi_name,
+    with_installer_options,
     without_requirements,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
@@ -75,7 +76,6 @@ from pipx.shared_libs import (
     DISABLE_SHARED_LIBS_AUTO_UPGRADE,
     SHARED_LIBS,
     shared_libs_auto_upgrade_disabled,
-    write_shared_pth,
 )
 from pipx.subprocess_runner import exec_app, get_site_packages, subprocess_post_check
 from pipx.trash import rmdir
@@ -94,6 +94,8 @@ _BACKEND_METADATA_VERSION: Final[Version] = Version("0.6")
 # keyed on the full path so a global and a user venv of one name stay apart; kept for the session because
 # `upgrade-all --backend uv` over many pip-backed venvs would otherwise repeat the multi-line warning for each
 _BACKEND_OVERRIDE_WARNED: Final[set[str]] = set()
+#: Prefix reserved for backups staged on the environment filesystem.
+RESTORE_STAGE_PREFIX: Final[str] = ".pipx-restore-"
 
 
 def reset_backend_override_warnings() -> None:
@@ -123,7 +125,11 @@ class VenvContainer:
         :yields: the environment directories, empty when the root does not exist.
         """
         if self._root.is_dir():
-            yield from (entry for entry in self._root.iterdir() if entry.is_dir())
+            yield from (
+                entry
+                for entry in self._root.iterdir()
+                if not entry.name.startswith(RESTORE_STAGE_PREFIX) and entry.is_dir()
+            )
 
     def get_venv_dir(self, package_name: str) -> Path:
         """Return the directory of the environment of a package.
@@ -393,9 +399,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 f"To fix, execute: pipx reinstall {self.root.name}"
             )
             raise PipxError(msg, wrap_message=False)
-        # rebuilding shared pip with another Python minor moves its site-packages on POSIX
-        if self.uses_shared_libs and SHARED_LIBS.is_valid and (self.site_packages[0] / PIPX_SHARED_PTH).is_file():
-            write_shared_pth(self.root, self.site_packages[0])
+        if self.uses_shared_libs:
+            SHARED_LIBS.refresh_pth(self.root, self.site_packages[0])
         return self.python_path
 
     @property
@@ -542,7 +547,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return venv_metadata
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
-        return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
+        return with_installer_options(pip_args, self.backend.cooldown_args(cooldown_days))
 
     def _local_source_records(self) -> dict[Path, tuple[int, int, int, int]]:
         records: Final[dict[Path, tuple[int, int, int, int]]] = {}
@@ -1110,6 +1115,7 @@ class _ChosenBackend:
 
 
 __all__ = [
+    "RESTORE_STAGE_PREFIX",
     "Venv",
     "VenvContainer",
     "reset_backend_override_warnings",

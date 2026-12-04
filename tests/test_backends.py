@@ -656,7 +656,7 @@ def test_pip_backend_install_lock_refuses_pip_without_lock_support(
     ) == (True, 1)
 
 
-def test_pip_backend_install_lock_passes_lock_to_pip_with_lock_support(tmp_path: Path, mocker: MockerFixture) -> None:
+def test_pip_backend_install_lock_disables_dependency_resolution(tmp_path: Path, mocker: MockerFixture) -> None:
     run: Final[MockType] = mocker.patch(
         "pipx.backends.pip.run_subprocess",
         autospec=True,
@@ -677,6 +677,7 @@ def test_pip_backend_install_lock_passes_lock_to_pip_with_lock_support(tmp_path:
         "pip",
         "--no-input",
         "install",
+        "--no-dependencies",
         "--requirement",
         str(tmp_path / "pylock.toml"),
     ]

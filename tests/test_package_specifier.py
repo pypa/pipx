@@ -22,6 +22,7 @@ from pipx.package_specifier import (
     static_project_name,
     valid_pypi_name,
     wheel_project_name,
+    with_installer_options,
 )
 from pipx.util import PipxError
 
@@ -58,6 +59,23 @@ def test_absolute_pip_indexes_preserve_option_values_and_positional_arguments(tm
         "--pypi-url",
         "literal",
     ]
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "options", "expected"),
+    [
+        pytest.param(["--editable"], ["--pre"], ["--pre", "--editable"], id="editable-operand"),
+        pytest.param(["-e"], ["--pre"], ["--pre", "-e"], id="short-editable-operand"),
+        pytest.param(["-qe"], ["--pre"], ["--pre", "-qe"], id="combined-editable-operand"),
+        pytest.param(["--cert", "--editable"], ["--pre"], ["--cert", "--editable", "--pre"], id="option-value"),
+        pytest.param(["--editable", "./project"], ["--pre"], ["--editable", "./project", "--pre"], id="bound-editable"),
+        pytest.param(["--editable"], [], ["--editable"], id="no-options"),
+    ],
+)
+def test_with_installer_options_preserves_editable_operand(
+    pip_args: list[str], options: list[str], expected: list[str]
+) -> None:
+    assert with_installer_options(pip_args, options) == expected
 
 
 @pytest.mark.parametrize(

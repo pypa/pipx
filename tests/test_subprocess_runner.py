@@ -433,19 +433,44 @@ def terminal_stdout(mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize(
-    ("site_dirs", "expected"),
+    ("platform", "site_dirs", "expected"),
     [
-        pytest.param(["lib/python3.99/site-packages"], ["lib/python3.99/site-packages"], id="posix"),
-        pytest.param(["lib/python3.99t/site-packages"], ["lib/python3.99t/site-packages"], id="free-threaded"),
-        pytest.param(["Lib/site-packages"], ["Lib/site-packages"], id="windows"),
         pytest.param(
+            (False, False),
+            ["lib/python3.99/site-packages", "Lib/site-packages"],
+            ["lib/python3.99/site-packages"],
+            id="posix",
+        ),
+        pytest.param(
+            (False, False), ["lib/python3.99t/site-packages"], ["lib/python3.99t/site-packages"], id="free-threaded"
+        ),
+        pytest.param(
+            (True, False), ["Lib/site-packages", "lib/python3.99/site-packages"], ["Lib/site-packages"], id="windows"
+        ),
+        pytest.param(
+            (True, True),
+            ["Lib/site-packages", "lib/python3.99/site-packages"],
+            ["lib/python3.99/site-packages"],
+            id="mingw",
+        ),
+        pytest.param(
+            (False, False),
             ["lib/python3.99/site-packages", "lib64/python3.99/site-packages"],
             ["lib/python3.99/site-packages", "lib64/python3.99/site-packages"],
             id="separate-lib64",
         ),
     ],
 )
-def test_get_site_packages_reads_the_venv_layout(tmp_path: Path, site_dirs: list[str], expected: list[str]) -> None:
+def test_get_site_packages_reads_the_venv_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: tuple[bool, bool],
+    site_dirs: list[str],
+    expected: list[str],
+) -> None:
+    windows, mingw = platform
+    monkeypatch.setattr("pipx.subprocess_runner.WINDOWS", windows)
+    monkeypatch.setattr("pipx.subprocess_runner.MINGW", mingw)
     for site_dir in site_dirs:
         (tmp_path / site_dir).mkdir(parents=True)
 
