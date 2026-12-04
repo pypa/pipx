@@ -85,7 +85,8 @@ directory.
 
 pipx downloads a script with Python's ``urllib``, which cannot send credentials embedded in an HTTP URL. ``pipx run``
 and ``pipx install`` therefore refuse an ``http`` or ``https`` script URL with a ``user@`` or ``user:password@`` part.
-Otherwise you can run ``.py`` files hosted anywhere:
+The same check applies to redirect targets. An HTTPS download can redirect only to HTTPS. An HTTP download can
+redirect to HTTP or HTTPS.
 
 .. code-block:: console
 
