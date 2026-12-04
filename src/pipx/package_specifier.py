@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "itertools",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
@@ -22,6 +23,7 @@ import sys
 import tomllib
 import urllib.parse
 from dataclasses import dataclass, replace
+from itertools import takewhile
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
@@ -590,6 +592,29 @@ def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
     )
 
 
+def without_requirements(pip_args: list[str]) -> list[str]:
+    """Keep installer options for shared pip maintenance.
+
+    :param pip_args: the pip arguments.
+    :returns: the options that do not select an app requirement.
+    """
+    requirement_options: Final[frozenset[str]] = frozenset({
+        "-r",
+        "--requirement",
+        "--requirements",
+        "--requirements-from-script",
+        "--group",
+        "-e",
+        "--editable",
+    })
+    options = takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
+    return _render(
+        argument
+        for argument in options
+        if argument.name.startswith("-") and not _may_name(argument, requirement_options)
+    )
+
+
 def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     """Return the recorded pip arguments to replay, with relative paths resolved in the environment.
 
@@ -1144,4 +1169,5 @@ __all__ = [
     "valid_pypi_name",
     "wheel_project_name",
     "with_recorded_index",
+    "without_requirements",
 ]
