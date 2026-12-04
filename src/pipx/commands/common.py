@@ -603,7 +603,7 @@ def expose_resources_globally(
             )
             raise PipxError(msg)
         if resource_type == "app":
-            if _warn_if_shadowed_module(name, path, local_resource_dir):
+            if _refuses_app_name(name, path, local_resource_dir):
                 continue
             _add_ignore_environment_to_python_shebang(path)
         src = path.resolve()
@@ -615,7 +615,7 @@ def expose_resources_globally(
         if (
             resource_type == "app"
             and destination.name != name
-            and _warn_if_shadowed_module(destination.name, src, local_resource_dir)
+            and _refuses_app_name(destination.name, src, local_resource_dir)
         ):
             continue
         with _in_turn_if_shared(dest_dir / name):
@@ -636,9 +636,17 @@ def expose_resources_globally(
     return collisions
 
 
-def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool:
+def _refuses_app_name(name: str, path: Path, local_bin_dir: Path) -> bool:
     # Win32 trims the final component. Fold case for case-relaxed Windows import lookups.
     candidate: Final[str] = name.rstrip(". ").lower() if WINDOWS else name
+    if (folded := candidate.casefold()).endswith("._pth") or folded in {"pyvenv.cfg", "pybuilddir.txt", "lib"}:
+        _LOGGER.warning(
+            "%s  Not exposing %s: Python can use this name in %s to locate its configuration or standard library.",
+            HAZARD,
+            name,
+            local_bin_dir,
+        )
+        return True
     # Launchers can import modules from their own directory before pipx removes it from the import path.
     if path.is_dir():
         modules = [candidate]

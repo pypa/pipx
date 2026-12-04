@@ -44,6 +44,10 @@ pipx symlinks each resource into place. On Windows it copies the file instead wh
 support symlinks. As long as ``PIPX_BIN_DIR`` is on your ``PATH`` the commands are available globally, and on systems
 with ``man`` support the pages are too.
 
+pipx reserves ``pyvenv.cfg``, ``pybuilddir.txt``, ``lib``, and names ending in ``._pth`` when exposing apps. Rename an
+affected script or entry point in the package. If an earlier version of pipx exposed an affected app in
+``PIPX_BIN_DIR``, confirm it belongs to that package before removing the existing link or copy.
+
 On Windows, pipx recognizes copied launchers by comparing the interpreter directory in the launcher with the
 environment's path. This comparison works for environments on a network share as well as on a local drive.
 
