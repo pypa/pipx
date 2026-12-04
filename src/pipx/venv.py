@@ -930,7 +930,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 names.update(name for path in directory.glob(pattern) if (name := self._distribution_name(path)))
         return names
 
-    def run_app(
+    def run_app(  # ruff:ignore[too-many-arguments]  # The environment is optional for callers that inherit PATH.
         self,
         app: str,
         filename: str,
@@ -938,6 +938,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         *,
         python_args: list[str],
         app_inferred: bool = False,
+        env: dict[str, str] | None = None,
     ) -> NoReturn:
         """Run an app of the environment, replacing the current process.
 
@@ -946,6 +947,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param app_args: the arguments to pass to the app.
         :param python_args: the arguments to pass to the Python interpreter.
         :param app_inferred: whether the app name was inferred from the package rather than given by the user.
+        :param env: the environment to pass to the program, or None to inherit it.
         :raises PipxError: when Python arguments are given for an app that is not a Python entry point.
         """
         entry_point = self._find_entry_point(app, "pipx.run", app_inferred=app_inferred)
@@ -956,7 +958,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             if python_args:
                 msg = f"Cannot pass Python arguments because {app!r} is not a Python entry point."
                 raise PipxError(msg)
-            exec_app([str(self.bin_path / filename), *app_args])
+            exec_app([str(self.bin_path / filename), *app_args], env=env)
 
         _LOGGER.info("Using discovered entry point for 'pipx run'")
         code: Final[str] = (
@@ -965,7 +967,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             f"sys.exit(EntryPoint(name={entry_point.name!r}, value={entry_point.value!r}, "
             f"group={entry_point.group!r}).load()())\n"
         )
-        exec_app([str(self.python_path), "-P", *python_args, "-c", code, *app_args])
+        exec_app([str(self.python_path), "-P", *python_args, "-c", code, *app_args], env=env)
 
     def _find_entry_point(self, app: str, group: str, *, app_inferred: bool = False) -> EntryPoint | None:
         if not self.python_path.exists():

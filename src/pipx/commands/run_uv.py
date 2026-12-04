@@ -178,6 +178,10 @@ def translate_pip_args_for_uv(pip_args: list[str]) -> list[str]:
     :returns: the uv arguments.
     :raises PipxError: when an argument has no uv equivalent, such as ``--editable``.
     """
+    return _translate_pip_args(pip_args, pip_install=False)
+
+
+def _translate_pip_args(pip_args: list[str], *, pip_install: bool) -> list[str]:
     format_control: Final[dict[str, set[str]]] = {flag: set() for flag in _UV_FORMAT_CONTROL_FLAG_MAP}
     translated: Final[list[str]] = []
     iterator: Final[Iterator[str]] = iter(pip_args)
@@ -185,7 +189,9 @@ def translate_pip_args_for_uv(pip_args: list[str]) -> list[str]:
         _translate_one_pip_arg(arg, iterator, translated, format_control)
     for flag, packages in format_control.items():
         all_flag, package_flag = _UV_FORMAT_CONTROL_FLAG_MAP[flag]
-        if ":all:" in packages:
+        if pip_install and packages:
+            translated.extend((flag, ":all:" if ":all:" in packages else ",".join(sorted(packages))))
+        elif ":all:" in packages:
             translated.append(all_flag)
         else:
             for package in sorted(packages):
@@ -286,7 +292,19 @@ def run_script_via_uv_run(script_path: Path, venv_dir: Path, options: RunOptions
     exec_app(cmd, env={**os.environ, "VIRTUAL_ENV": str(venv_dir)})
 
 
+def prepare_uv_tool_fallback_args(options: RunOptions) -> list[str]:
+    """Preserve native uv tool option validation when pipx manages the environment.
+
+    :param options: the options of the run.
+    :returns: the equivalent arguments for ``uv pip install``.
+    :raises PipxError: when an argument is unsupported by ``uv tool run``.
+    """
+    _reject_venv_args(options.venv_args)
+    return _translate_pip_args(options.pip_args, pip_install=True)
+
+
 __all__ = [
+    "prepare_uv_tool_fallback_args",
     "run_script_via_uv_run",
     "run_via_uv_tool_run",
     "translate_pip_args_for_uv",
