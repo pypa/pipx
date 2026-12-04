@@ -1762,7 +1762,7 @@ def test_install_inline_script_by_bare_relative_name(inline_script: Path, monkey
 
 @pytest.mark.usefixtures("pipx_temp_env")
 @pytest.mark.parametrize(
-    "app_options", [pytest.param([], id="inferred"), pytest.param(["--app", "hello.py"], id="basename")]
+    "app_options", [pytest.param([], id="inferred"), pytest.param(["--app", "hello-py"], id="matching-package-name")]
 )
 def test_install_upgrade_accepts_an_explicit_relative_script(
     inline_script: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app_options: list[str]
