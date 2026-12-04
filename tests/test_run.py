@@ -42,6 +42,7 @@ from pipx.options import (
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.subprocess_runner import exec_app
+from pipx.util import PipxError
 from pipx.venv import VenvContainer
 
 
@@ -523,6 +524,41 @@ def test_run_script_from_named_pipe_with_byte_order_mark(tmp_path: Path, capfd: 
 
     writer.join()
     assert capfd.readouterr().out.splitlines() == ["ok"]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_reports_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"print('caf\xe9')\n")
+
+    assert run_pipx_cli(["run", str(script)]) == 1
+    assert f"Unable to read script {script}:" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions that bind the current user"
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_reports_unreadable_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "unreadable.py").write_text("print('ok')\n", encoding="utf-8")
+    script.chmod(0o000)
+    try:
+        assert run_pipx_cli(["run", str(script)]) == 1
+    finally:
+        script.chmod(0o600)
+    assert f"Unable to read script {script}:" in capsys.readouterr().err
+
+
+def test_run_script_reports_an_unreadable_named_pipe(tmp_path: Path, mocker: MockerFixture) -> None:
+    pipe: Final[Path] = tmp_path / "script"
+    mocker.patch.object(Path, "is_fifo", autospec=True, return_value=True)
+    read_error: Final[PermissionError] = PermissionError("permission denied")
+    reader = mocker.patch.object(Path, "read_text", autospec=True, side_effect=read_error)
+
+    with pytest.raises(PipxError, match=r"^Unable to read script ") as raised:
+        maybe_script_content(str(pipe), is_path=True)
+
+    assert raised.value.__cause__ is read_error
+    reader.assert_called_once_with(pipe, encoding="utf-8")
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "planted_json_cwd", "exec_via_subprocess")

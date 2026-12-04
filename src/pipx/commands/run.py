@@ -62,7 +62,7 @@ from pipx.package_specifier import absolute_path_pip_args, resolve_local_path
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
-from pipx.script import ScriptMetadata, download_script, local_script, read_script_metadata
+from pipx.script import ScriptMetadata, download_script, local_script, read_script_file, read_script_metadata
 from pipx.subprocess_runner import exec_app, run_pypackage_bin
 from pipx.trash import rmdir
 from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path, get_venv_paths
@@ -149,7 +149,7 @@ def maybe_script_content(app: str, *, is_path: bool) -> str | Path | None:
     :param app: the app name, a path or a URL.
     :param is_path: whether the app was given as a path.
     :returns: the script path, the script content for a named pipe, or None.
-    :raises PipxError: when a path does not exist, or a URL does not end with ``.py``.
+    :raises PipxError: when a path is missing, a pipe cannot be read, or a URL does not end with ``.py``.
     """
     app_path: Final[Path] = Path(app)
     if not is_path:
@@ -170,7 +170,7 @@ def maybe_script_content(app: str, *, is_path: bool) -> str | Path | None:
         return app_path
     # a named pipe yields its content once, so read it here for both the metadata check and the interpreter
     if local_path and app_path.is_fifo():
-        return app_path.read_text(encoding="utf-8-sig")
+        return read_script_file(app_path)
 
     if is_path:
         msg = f"The specified path {app} does not exist"

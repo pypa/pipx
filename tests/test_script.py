@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import os
+import sys
 import traceback
 from email.message import Message
 from http.client import HTTPResponse
@@ -10,6 +13,7 @@ from zipfile import ZipFile
 import pytest
 
 from harness import SKIP_IF_WINDOWS, run_pipx_cli
+from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.script import (
     ScriptMetadata,
@@ -23,6 +27,7 @@ from pipx.script import (
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
@@ -347,3 +352,85 @@ def test_run_ftp_script_url_passes_credentials_to_urllib(mocker: MockerFixture) 
     assert run_pipx_cli(["run", "ftp://alice:s3cr3t@localhost/tool.py"]) == 1
 
     assert urlopen.call_args.args[0] == "ftp://alice:s3cr3t@localhost/tool.py"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions that bind the current user"
+)
+def test_local_script_ignores_unreadable_file_without_suffix(tmp_path: Path) -> None:
+    (script := tmp_path / "unreadable").write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8")
+    script.chmod(0o000)
+    try:
+        assert local_script(str(script)) is None
+    finally:
+        script.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "cause"),
+    [
+        pytest.param(lambda _: None, FileNotFoundError, id="missing"),
+        # opening a directory raises IsADirectoryError on POSIX and PermissionError on Windows
+        pytest.param(lambda path: path.mkdir(), OSError, id="directory"),
+        pytest.param(lambda path: path.write_bytes(b"print('caf\xe9')\n"), UnicodeDecodeError, id="not-utf-8"),
+        pytest.param(lambda path: path.write_bytes(b"\xef\xbb"), UnicodeDecodeError, id="truncated-byte-order-mark"),
+    ],
+)
+def test_read_script_metadata_reports_unreadable_path(
+    tmp_path: Path, prepare: Callable[[Path], None], cause: type[Exception]
+) -> None:
+    prepare(script := tmp_path / "app.py")
+
+    with pytest.raises(PipxError, match=r"^Unable to read script ") as error:
+        read_script_metadata(script)
+    assert isinstance(error.value.__cause__, cause)
+
+
+def test_installable_script_reports_not_utf8_local_script(tmp_path: Path) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"# /// script\n# dependencies = []\n# ///\nprint('caf\xe9')\n")
+
+    with (
+        pytest.raises(PipxError, match=r"^Unable to read script ") as error,
+        installable_script("latin1", str(script), ()),
+    ):
+        pass
+    assert isinstance(error.value.__cause__, UnicodeDecodeError)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions that bind the current user"
+)
+def test_installable_script_reports_unreadable_local_script(tmp_path: Path) -> None:
+    (script := tmp_path / "unreadable.py").write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8")
+    script.chmod(0o000)
+    try:
+        with (
+            pytest.raises(PipxError, match=r"^Unable to read script ") as error,
+            installable_script("unreadable", str(script), ()),
+        ):
+            pass
+    finally:
+        script.chmod(0o600)
+    assert isinstance(error.value.__cause__, PermissionError)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_local_script_reports_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"# /// script\n# dependencies = []\n# ///\nprint('caf\xe9')\n")
+
+    assert run_pipx_cli(["install", str(script)]) == 1
+    assert f"Unable to read script {script.resolve()}:" in capsys.readouterr().err
+    assert not (CTX.venvs / "latin1").exists()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_local_script_json_reports_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"# /// script\n# dependencies = []\n# ///\nprint('caf\xe9')\n")
+
+    assert run_pipx_cli(["install", "--output", "json", str(script)]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert (
+        payload["status"],
+        payload["errors"][0]["code"],
+        f"Unable to read script {script.resolve()}:" in payload["errors"][0]["message"],
+    ) == ("error", "package_install_failed", True)
