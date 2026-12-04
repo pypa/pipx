@@ -1,0 +1,1 @@
+Require absolute uv configuration paths in installed-package snapshots.
