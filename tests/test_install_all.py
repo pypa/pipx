@@ -208,6 +208,8 @@ def test_install_all_refuses_to_replace_an_incompatible_recorded_interpreter(
         pyproject.read_text(encoding="utf-8").replace('requires-python = ">=3.10"', 'requires-python = ">=99"'),
         encoding="utf-8",
     )
+    # Homebrew's interpreter can sit in a group-writable Cellar on the CI runner.
+    mocker.patch("pipx.commands.install._distrusted_interpreter", autospec=True, return_value=None)
     fallback: Final[MockType] = mocker.patch("pipx.commands.install.interpreter_for", autospec=True)
 
     assert run_pipx_cli(["install-all", str(spec_file)]) == 1
