@@ -85,10 +85,11 @@ def stopping_children_on_signals() -> Generator[list[int], None, None]:
         _PENDING_INTERRUPTS.clear()
 
 
-def stop_process_group(process: _Child) -> None:
+def stop_process_group(process: _Child, *, force: bool = False) -> None:
     """Stop the process group of a child, or the child itself on Windows.
 
     :param process: the child to stop.
+    :param force: stop the group without waiting for its signal handlers on POSIX.
     """
     if WINDOWS:
         process.terminate()
@@ -96,7 +97,7 @@ def stop_process_group(process: _Child) -> None:
     # the group outlives its leader while a grandchild such as a build backend still runs; an empty group raises
     # ProcessLookupError, and macOS raises PermissionError for one holding only zombies
     with suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, signal.SIGTERM)
+        os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
 
 
 @contextmanager

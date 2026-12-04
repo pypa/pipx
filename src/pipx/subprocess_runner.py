@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from itertools import chain
@@ -41,7 +41,7 @@ from typing import (
 )
 
 from pipx.constants import WINDOWS
-from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt
+from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt, uninterrupted
 from pipx.redact import redact_command_line, redact_url_credentials
 from pipx.util import PipxError
 
@@ -280,17 +280,7 @@ def _run_streaming_subprocess(
     }
     try:
         with (
-            subprocess.Popen(
-                cmd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=channels["stdout"].child if capture_stdout else None,
-                stderr=channels["stderr"].child if capture_stderr else None,
-                cwd=cwd,
-                start_new_session=True,
-                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-            ) as process,
-            stopped_on_interrupt(process),
+            _start_streaming_process(cmd, env, cwd, channels) as process,
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             for channel in channels.values():
@@ -364,6 +354,39 @@ class _StreamChannel:
         if self.child != -1:
             os.close(self.child)
             self.child = -1
+
+
+@contextmanager
+def _start_streaming_process(
+    cmd: list[str], env: dict[str, str], cwd: str | None, channels: dict[str, _StreamChannel]
+) -> Generator[subprocess.Popen[bytes]]:
+    with ExitStack() as cleanup:
+        process: subprocess.Popen[bytes] | None = None
+        try:
+            # A fast child can signal pipx before Popen returns the handle we need to reap it.
+            with uninterrupted():
+                process = cleanup.enter_context(
+                    subprocess.Popen(
+                        cmd,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=channels["stdout"].child if "stdout" in channels else None,
+                        stderr=channels["stderr"].child if "stderr" in channels else None,
+                        cwd=cwd,
+                        start_new_session=True,
+                        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                    )
+                )
+                cleanup.enter_context(stopped_on_interrupt(process))
+        except KeyboardInterrupt:
+            if process is not None:
+                with uninterrupted():
+                    # The readers have not started, so a shutdown handler could block writing to the child channels.
+                    stop_process_group(process, force=True)
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(timeout=1)
+            raise
+        yield process
 
 
 def _tee_subprocess_output(source: int, destination: TextIO, chunks: list[str]) -> None:

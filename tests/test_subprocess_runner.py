@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import logging
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -15,7 +16,7 @@ from venv import EnvBuilder
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS
+from harness import SKIP_IF_WINDOWS, WIN
 from pipx.fanout import fan_out
 from pipx.redact import redact_url_credentials
 from pipx.subprocess_runner import exec_app, get_site_packages, run_subprocess, subprocess_post_check
@@ -358,6 +359,46 @@ def test_subprocess_stream_propagates_ctrl_c() -> None:
             )
     finally:
         gc.enable()
+
+
+@pytest.mark.parametrize(
+    ("setup", "exit_code"),
+    [
+        pytest.param("", 1 if WIN else -getattr(signal, "SIGKILL", signal.SIGTERM), id="terminates"),
+        pytest.param(
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); ",
+            -getattr(signal, "SIGKILL", signal.SIGTERM),
+            id="ignores-termination",
+            marks=SKIP_IF_WINDOWS,
+        ),
+    ],
+)
+def test_subprocess_stream_reaps_a_child_when_interrupted_during_start(
+    mocker: MockerFixture, setup: str, exit_code: int
+) -> None:
+    command: Final[list[str]] = [
+        sys.executable,
+        "-c",
+        f"import signal, time; {setup}print('ready', flush=True); time.sleep(30)",
+    ]
+    with subprocess.Popen(command, start_new_session=True, stdout=subprocess.PIPE) as child:
+
+        def start_then_interrupt(
+            _command: list[str], **_options: str | int | list[str] | dict[str, str] | None
+        ) -> subprocess.Popen[bytes]:
+            signal.raise_signal(signal.SIGINT)
+            return child
+
+        mocker.patch("pipx.subprocess_runner.subprocess.Popen", autospec=True, side_effect=start_then_interrupt)
+        try:
+            assert child.stdout is not None
+            assert child.stdout.readline().strip() == b"ready"
+            with pytest.raises(KeyboardInterrupt):
+                run_subprocess(command, stream_output=True)
+
+            assert child.returncode == exit_code
+        finally:
+            child.kill()
 
 
 class _Task(Protocol):
