@@ -1,0 +1,2 @@
+Refuse to expose Windows app names that would shadow a standard library module after Windows normalizes the name.
+Apply the check to the destination name used when copying the app into the bin directory.

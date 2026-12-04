@@ -85,6 +85,15 @@ def sync_manifest(
         venv_dir: Final[Path] = venv_container.get_venv_dir(tool.environment)
         with venv_container.venv_lock(venv_dir) as venv_lock:
             state: Final[_VenvState] = _read_venv_state(venv_dir)
+            if state.existed and state.recorded.main_package.pinned:
+                messages.append(
+                    OutputMessage(
+                        text=f"Skipping pinned environment {tool.environment}. Unpin it in this store to sync it.",
+                        stream=OutputStream.STDERR,
+                        notice=True,
+                    )
+                )
+                continue
             error_message: Final[str | None] = _install_tool(tool, options, venv_dir, venv_lock, state)
             if error_message is not None:
                 failures.append(_FailedTool(environment=tool.environment, error=error_message))

@@ -163,11 +163,13 @@ def test_reinstall_preserves_cooldowns(
     package_cache_dir: Path,
     empty_project_wheel: Path,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
     assert not run_pipx_cli(["install", "--cooldown", "7", pip_args, "pycowsay"])
     assert not run_pipx_cli(["inject", "--cooldown", "5", pip_args, "pycowsay", str(empty_project_wheel)])
     caplog.clear()
+    monkeypatch.setattr("pipx.main._COOLDOWN", 3)  # PIPX_COOLDOWN=3 must not replace the recorded cooldowns
 
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 

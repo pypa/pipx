@@ -1,0 +1,1 @@
+On Unix, pipx checks the environment directory name before using it as a self-managed installation.
