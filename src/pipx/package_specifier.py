@@ -392,7 +392,21 @@ def _is_implicit_editable(argument: _PipArgument) -> bool:
     return value is None or (value.startswith("--") and len(Path(value).parts) == 1)
 
 
-def _render(arguments: Iterable[_PipArgument]) -> list[str]:
+def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
+    """Make the local paths in pip arguments absolute, relative to a base directory.
+
+    :param pip_args: the pip arguments.
+    :param base: the directory that relative paths are resolved against.
+    :returns: the pip arguments with absolute paths.
+    :raises PipxError: when a path option has an empty value.
+    """
+    arguments, operands = _parse_install_args(pip_args)
+    return [*_render(_absolute_paths(arguments, base, reject_empty=True)), *operands]
+
+
+def _render(  # simplint: ignore[definition-before-use]  # keep path normalization in place for #2666
+    arguments: Iterable[_PipArgument],
+) -> list[str]:
     return [token for argument in arguments for token in argument.tokens]
 
 
@@ -427,18 +441,6 @@ def _absolute_path_value(value: str, base: Path) -> str:
     if value == "-" or scheme:
         return value
     return str((base / Path(value).expanduser()).resolve())
-
-
-def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
-    """Make the local paths in pip arguments absolute, relative to a base directory.
-
-    :param pip_args: the pip arguments.
-    :param base: the directory that relative paths are resolved against.
-    :returns: the pip arguments with absolute paths.
-    :raises PipxError: when a path option has an empty value.
-    """
-    arguments, operands = _parse_install_args(pip_args)
-    return [*_render(_absolute_paths(arguments, base, reject_empty=True)), *operands]
 
 
 def _parse_pip_args(
@@ -620,16 +622,6 @@ def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
     return specs
 
 
-def _may_name(argument: _PipArgument, options: frozenset[str]) -> bool:
-    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
-    )
-
-
 def recordable_pip_args(pip_args: list[str]) -> list[str]:
     """Return the pip arguments to record for a package, without the options that only apply to one install.
 
@@ -748,21 +740,6 @@ def _split_editable_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
     return remaining, [*dropped, *operands]
 
 
-def _split_option(argument: str, arguments: Iterator[str]) -> tuple[str, str]:
-    flag, _, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
-    if flag not in _VALUE_OPTION_SPELLINGS:
-        return argument, ""
-    return flag, value or next(arguments, "")
-
-
-def _expand_pip_abbreviation(argument: str) -> str:
-    # pip accepts any unambiguous prefix of a long option: a pip recording can hold --index-u for --index-url
-    flag, separator, value = argument.partition("=")
-    if not flag.startswith("--") or (name := _pip_long_option_name(flag)) is None:
-        return argument
-    return f"{name}{separator}{value}"
-
-
 def without_editable_pip_args(pip_args: list[str]) -> list[str]:
     """Return the pip arguments without ``--editable`` options and their values.
 
@@ -774,6 +751,18 @@ def without_editable_pip_args(pip_args: list[str]) -> list[str]:
         argument for argument in arguments if not _may_name(argument, _PIP_EDITABLE_OPTIONS)
     )
     return [*options, *operands]
+
+
+def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
+    argument: _PipArgument, options: frozenset[str]
+) -> bool:
+    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
+    return argument.name in options or (
+        argument.value is not None
+        and argument.name.startswith("--")
+        and _long_option_name(argument.name) is None
+        and bool(_prefixed_options(argument.name, options))
+    )
 
 
 def with_editable_pip_args(pip_args: list[str]) -> list[str]:
@@ -789,6 +778,23 @@ def with_editable_pip_args(pip_args: list[str]) -> list[str]:
         *(cli_operand_path(Path(operand)) if operand.startswith("-") else operand for operand in operands[1:]),
         "--editable",
     ]
+
+
+def _split_option(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2668
+    argument: str, arguments: Iterator[str]
+) -> tuple[str, str]:
+    flag, _, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
+    if flag not in _VALUE_OPTION_SPELLINGS:
+        return argument, ""
+    return flag, value or next(arguments, "")
+
+
+def _expand_pip_abbreviation(argument: str) -> str:
+    # pip accepts any unambiguous prefix of a long option: a pip recording can hold --index-u for --index-url
+    flag, separator, value = argument.partition("=")
+    if not flag.startswith("--") or (name := _pip_long_option_name(flag)) is None:
+        return argument
+    return f"{name}{separator}{value}"
 
 
 def resolve_local_path(package_spec: str) -> str:
