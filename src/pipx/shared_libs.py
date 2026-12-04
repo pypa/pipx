@@ -147,10 +147,10 @@ class _SharedLibs:
             self._create(pip_args, verbose=verbose)
 
     def _maintenance_lock(self) -> BaseFileLock:
-        from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+        from pipx.util import owner_only_file_lock  # ruff:ignore[import-outside-top-level]  # shared setup only
 
         self.root.parent.mkdir(parents=True, exist_ok=True)
-        return FileLock(self.root.with_name(f".{self.root.name}.lock"))
+        return owner_only_file_lock(self.root.with_name(f".{self.root.name}.lock"))
 
     def _create(self, pip_args: list[str], *, verbose: bool, reinstall_pip: bool | None = None) -> None:
         if not self.is_valid:

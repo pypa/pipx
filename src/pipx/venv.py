@@ -84,6 +84,7 @@ from pipx.util import (
     PipxError,
     full_package_description,
     get_venv_paths,
+    owner_only_file_lock,
     read_pth_file,
 )
 from pipx.wrap import pipx_wrap
@@ -177,10 +178,8 @@ class VenvContainer:
         :param venv_dir: the directory of the environment.
         :returns: the lock, which is not yet held.
         """
-        from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
         self._root.mkdir(parents=True, exist_ok=True)
-        return FileLock(self._root / f".{canonicalize_name(venv_dir.name)}.lock")
+        return owner_only_file_lock(self._root / f".{canonicalize_name(venv_dir.name)}.lock")
 
 
 class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx-managed virtual environment; splitting would scatter its state
