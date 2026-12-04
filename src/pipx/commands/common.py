@@ -70,6 +70,8 @@ if TYPE_CHECKING:
     from pipx.options import BackendOptions
     from pipx.venv_inspect import VenvMetadata
 
+    _ResourceOwner = str | tuple[int, int]
+
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _SAFE_SUFFIX: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._@+-]*")
 # Cache cross-version module names for repeated exposure checks.
@@ -636,7 +638,24 @@ def expose_resources_globally(
 
 def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool:
     # Win32 trims the final component. Fold case for case-relaxed Windows import lookups.
-    if (module := _shadowed_module(name.rstrip(". ").lower() if WINDOWS else name, path)) is None:
+    candidate: Final[str] = name.rstrip(". ").lower() if WINDOWS else name
+    # Launchers can import modules from their own directory before pipx removes it from the import path.
+    if path.is_dir():
+        modules = [candidate]
+    else:
+        modules = [candidate.removesuffix(suffix) for suffix in all_suffixes() if candidate.endswith(suffix)]
+        if extension := _CPYTHON_EXTENSION_SUFFIX.search(candidate):
+            modules.append(candidate[: extension.start()])
+    if (
+        module := next(
+            (
+                module
+                for module in modules
+                if module in _SHADOWED_MODULE_NAMES or (module.startswith("_sysconfigdata_") and "." not in module)
+            ),
+            None,
+        )
+    ) is None:
         return False
     _LOGGER.warning(
         "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import "
@@ -647,29 +666,6 @@ def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool
         module,
     )
     return True
-
-
-def _shadowed_module(name: str, path: Path) -> str | None:
-    # a script started from the bin dir, such as pip's pipx launcher, searches that dir first, and the launcher imports
-    # re (and through it enum, functools and more) and then pipx itself before pipx can drop the entry from sys.path
-    if path.is_dir():
-        modules = [name]
-    else:
-        if WINDOWS:
-            # Windows import lookups fold suffix case and preserve module stem case.
-            stem, dot, suffix = name.partition(".")
-            name = f"{stem}{dot}{suffix.lower()}"
-        modules = [name.removesuffix(suffix) for suffix in all_suffixes() if name.endswith(suffix)]
-        if extension := _CPYTHON_EXTENSION_SUFFIX.search(name):
-            modules.append(name[: extension.start()])
-    return next(
-        (
-            module
-            for module in modules
-            if module in _SHADOWED_MODULE_NAMES or (module.startswith("_sysconfigdata_") and "." not in module)
-        ),
-        None,
-    )
 
 
 def _add_ignore_environment_to_python_shebang(path: Path) -> None:
@@ -815,7 +811,7 @@ def _copy_package_resource(src: Path, dest: Path, *, force: bool) -> Path | None
             return dest
         # a rebuilt launcher no longer matches its old copy (Windows .exe stubs embed their build time), but a copy
         # whose shebang names this venv is the one pipx exposed, so refreshing it needs no warning
-        if _directory_id_or_none(src.parent) in _launcher_owner_ids(dest):
+        if _launcher_owner_key(src.parent) in _launcher_owner_keys(dest):
             _LOGGER.info("Refreshing %s from %s", dest, src)
         else:
             _LOGGER.warning("%s  Overwriting file %s with %s", HAZARD, dest, src)
@@ -823,6 +819,21 @@ def _copy_package_resource(src: Path, dest: Path, *, force: bool) -> Path | None
     if src.exists():
         shutil.copy(src, dest)
     return None
+
+
+def _launcher_owner_key(directory: Path) -> _ResourceOwner | None:
+    if not WINDOWS:
+        return _directory_id_or_none(directory)
+    extended_prefix: Final[str] = "\\\\?\\"
+    drive: Final[str] = directory.drive.removeprefix(extended_prefix)
+    # uv omits the extended drive prefix for ordinary paths. Keep case for case-sensitive directories.
+    if (
+        drive != directory.drive
+        and drive[1:] == ":"
+        and not any(part.endswith((".", " ")) for part in directory.parts[1:])
+    ):
+        return str(directory).removeprefix(extended_prefix)
+    return str(directory)
 
 
 def _directory_id_or_none(path: Path) -> tuple[int, int] | None:
@@ -837,7 +848,7 @@ def _directory_id(path: Path) -> tuple[int, int]:
     return (stat := path.stat()).st_dev, stat.st_ino
 
 
-def _launcher_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
+def _launcher_owner_keys(resource_path: Path) -> list[_ResourceOwner]:
     # a copied launcher keeps a shebang to the venv interpreter it was built for, so a force reinstall that rewrites its
     # source (and Windows .exe stubs, which embed install-time timestamps) still leaves a stale copy recognisable, while
     # another venv's colliding copy is not
@@ -845,7 +856,7 @@ def _launcher_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
         data: Final[bytes] = resource_path.read_bytes()
     except OSError:
         return []
-    owner_ids: Final[list[tuple[int, int]]] = []
+    owners: Final[list[_ResourceOwner]] = []
     # the "#!<interpreter>" line is the first line on POSIX, and on Windows sits between the .exe launcher stub and the
     # appended zip
     start = 0
@@ -857,9 +868,12 @@ def _launcher_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
         # bytes: os.fsdecode rejects undecodable ones under the surrogatepass codec Windows uses, shlex unbalanced
         # quotes, and stat an embedded NUL; none makes the copy ours
         with suppress(OSError, ValueError):
-            if interpreter := _shebang_interpreter(data[start:end].strip(), data[end + 1 : next_end]):
-                owner_ids.append(_directory_id(Path(interpreter).parent))
-    return owner_ids
+            # Windows path lookup can contact a server, so compare the launcher's path with the known venv path.
+            if (interpreter := _shebang_interpreter(data[start:end].strip(), data[end + 1 : next_end])) and (
+                owner := _launcher_owner_key(Path(interpreter).parent)
+            ) is not None:
+                owners.append(owner)
+    return owners
 
 
 def _shebang_interpreter(line: bytes, next_line: bytes) -> str:
@@ -881,7 +895,8 @@ def _remove_resource_named_before_last_dot(dest_dir: Path, path: Path, suffix: s
         else:
             # a launcher rebuilt since then no longer matches byte for byte, but its shebang still names this venv
             owned = legacy.is_file() and (
-                filecmp.cmp(legacy, path, shallow=False) or _directory_id(path.parent) in _launcher_owner_ids(legacy)
+                filecmp.cmp(legacy, path, shallow=False)
+                or _launcher_owner_key(path.parent) in _launcher_owner_keys(legacy)
             )
         if owned and drop_copies_claimed_elsewhere({legacy}, path.parent):
             legacy.unlink()
@@ -912,9 +927,9 @@ def drop_copies_claimed_elsewhere(resource_paths: set[Path], venv_bin_path: Path
     """
     # a static script copies byte for byte, so the copy another venv exposes under a name this venv also answers to
     # (tool's run.cmd for tool@2) matches by content; unless its shebang names this venv, it belongs to the other one
-    own_id: Final[tuple[int, int] | None] = _directory_id_or_none(venv_bin_path)
+    owner: Final[_ResourceOwner | None] = _launcher_owner_key(venv_bin_path)
     copies: Final[set[Path]] = {
-        path for path in resource_paths if not path.is_symlink() and own_id not in _launcher_owner_ids(path)
+        path for path in resource_paths if not path.is_symlink() and owner not in _launcher_owner_keys(path)
     }
     if not copies:
         return resource_paths
@@ -1024,11 +1039,12 @@ def get_exposed_paths_for_package(
         return set()
 
     scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)
-    try:
-        exposed = set(scan.by_owner.get(_directory_id(venv_resource_path), ()))
-    except OSError:
-        exposed = set()
-    if can_symlink(local_resource_dir):
+    symlinks: Final[bool] = can_symlink(local_resource_dir)
+    owner: Final[_ResourceOwner | None] = (
+        _directory_id_or_none(venv_resource_path) if symlinks else _launcher_owner_key(venv_resource_path)
+    )
+    exposed: Final[set[Path]] = set() if owner is None else set(scan.by_owner.get(owner, ()))
+    if symlinks:
         return exposed
     # Man pages and completions carry no launcher shebang, so a copy can only match the venv's own file of the same
     # name or a recorded source; looking up those names avoids comparing every copy with every venv.
@@ -1053,15 +1069,15 @@ def _scan_resource_dir(local_resource_dir: Path) -> _ResourceDirScan:
 
 
 def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
-    owner_ids: Final[Callable[[Path], list[tuple[int, int]]]] = (
-        _symlink_owner_ids if can_symlink(local_resource_dir) else _launcher_owner_ids
+    owners: Final[Callable[[Path], Iterable[_ResourceOwner]]] = (
+        _symlink_owner_ids if can_symlink(local_resource_dir) else _launcher_owner_keys
     )
-    by_owner: Final[dict[tuple[int, int], set[Path]]] = {}
+    by_owner: Final[dict[_ResourceOwner, set[Path]]] = {}
     by_name: Final[dict[str, list[Path]]] = {}
     for resource_path in local_resource_dir.iterdir():
         by_name.setdefault(os.path.normcase(resource_path.name), []).append(resource_path)
-        for owner_id in owner_ids(resource_path):
-            by_owner.setdefault(owner_id, set()).add(resource_path)
+        for owner in owners(resource_path):
+            by_owner.setdefault(owner, set()).add(resource_path)
     return _ResourceDirScan(by_owner=by_owner, by_name=by_name)
 
 
@@ -1075,7 +1091,7 @@ def _symlink_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _ResourceDirScan:
-    by_owner: dict[tuple[int, int], set[Path]]
+    by_owner: dict[_ResourceOwner, set[Path]]
     by_name: dict[str, list[Path]]
 
 
