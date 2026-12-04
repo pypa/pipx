@@ -615,12 +615,27 @@ def test_install_cooldown_applies_to_new_shared_pip(package_cache_dir: Path, cap
     ]
 
 
-def test_shared_libs_upgrade_under_cooldown_filters_by_upload_time(upgrade_subprocess: MockType) -> None:
-    with shared_pip_cooldown(7):
-        shared_libs.SHARED_LIBS.upgrade(pip_args=[], verbose=True, raises=True)
+@pytest.mark.parametrize(
+    ("cooldown_days", "pip_args", "expected_args"),
+    [
+        pytest.param(7, [], ["--uploaded-prior-to", "P7D"], id="pipx-cooldown"),
+        pytest.param(7, ["--uploaded-prior-to=P30D"], ["--uploaded-prior-to", "P7D"], id="app-cutoff"),
+        pytest.param(
+            None,
+            ["--force-reinstall", "--uploaded-prior-to=P30D"],
+            ["--force-reinstall", "--uploaded-prior-to=P30D"],
+            id="explicit-shared-cutoff",
+        ),
+    ],
+)
+def test_shared_libs_upgrade_under_cooldown_filters_by_upload_time(
+    upgrade_subprocess: MockType, cooldown_days: int | None, pip_args: list[str], expected_args: list[str]
+) -> None:
+    with shared_pip_cooldown(cooldown_days):
+        shared_libs.SHARED_LIBS.upgrade(pip_args=pip_args, verbose=True, raises=True)
 
     assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
-        ["install", "--upgrade", "--uploaded-prior-to", "P7D", "pip >= 26.2.2"]
+        ["install", "--upgrade", *expected_args, "pip >= 26.2.2"]
     ]
 
 

@@ -1188,11 +1188,42 @@ def fix_package_name(package_or_url: str, package_name: str) -> str:
     return str(package_req)
 
 
+def check_pip_upload_cutoff(pip_args: list[str], cooldown_days: int | None) -> None:
+    """Reject an explicit pip upload cutoff when pipx will supply a cooldown.
+
+    :param pip_args: the installer arguments.
+    :param cooldown_days: the cooldown pipx would apply in days.
+    :raises PipxError: when both settings specify the upload cutoff.
+    """
+    if cooldown_days and split_pip_upload_cutoff(pip_args)[1]:
+        msg = "pip cannot use --uploaded-prior-to together with a pipx cooldown. Set --cooldown 0 or omit it."
+        raise PipxError(msg)
+
+
+def split_pip_upload_cutoff(pip_args: list[str]) -> tuple[list[str], bool]:
+    """Separate an explicit upload cutoff from shared pip's bootstrap arguments.
+
+    :param pip_args: the arguments for pip install.
+    :returns: the arguments without upload cutoffs and whether a cutoff was present.
+    """
+    remaining: Final[list[str]] = []
+    has_cutoff = False
+    positional = False
+    for argument in _parse_pip_args(pip_args):
+        if not positional and argument.name == "--uploaded-prior-to":
+            has_cutoff = True
+            continue
+        positional |= argument.name == "--"
+        remaining.extend(argument.tokens)
+    return remaining, has_cutoff
+
+
 __all__ = [
     "absolute_path_pip_args",
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",
+    "check_pip_upload_cutoff",
     "extract_index_connection_options",
     "extract_index_options",
     "fix_package_name",
@@ -1210,6 +1241,7 @@ __all__ = [
     "replayable_pip_args",
     "resolve_local_path",
     "source_without_extras",
+    "split_pip_upload_cutoff",
     "static_project_name",
     "translate_pip_args",
     "trusted_recorded_pip_args",

@@ -34,6 +34,8 @@ from pipx.fanout import in_turn
 from pipx.interpreter import get_default_python, read_pyvenv_cfg
 from pipx.package_specifier import absolute_path_pip_args, without_requirements
 from pipx.paths import CTX
+
+from pipx.package_specifier import split_pip_upload_cutoff  # isort: skip
 from pipx.requires_python import unsatisfied_by_interpreter
 from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
 from pipx.util import PipxError, get_venv_paths
@@ -250,21 +252,27 @@ class _SharedLibs:
 
     def _install_pip(self, *, pip_args: list[str], verbose: bool, raises: bool, pythonpath: str | None = None) -> None:
         cooldown_days: Final[int | None] = _COOLDOWN_DAYS.get()
+        floor_args, has_cutoff = split_pip_upload_cutoff(pip_args)
         # pip before 26.1 rejects --uploaded-prior-to, and a reinstall under a cooldown fails when no release is old
         # enough, so first lay down the oldest pip pipx accepts; the cooldown upgrade then keeps it as a candidate
-        if floor_first := bool(cooldown_days) and (
-            pythonpath is not None or "--force-reinstall" in pip_args or self._pip_below_floor()
+        if floor_first := (bool(cooldown_days) or has_cutoff) and (
+            pythonpath is not None
+            or (bool(cooldown_days) and "--force-reinstall" in pip_args)
+            or self._pip_below_floor()
         ):
             self._run_pip_install(
-                pip_args, f"pip == {_PIP_FLOOR}", verbose=verbose, raises=raises, pythonpath=pythonpath
+                floor_args, f"pip == {_PIP_FLOOR}", verbose=verbose, raises=raises, pythonpath=pythonpath
             )
             pip_args = [arg for arg in pip_args if arg != "--force-reinstall"]
+            floor_args = [arg for arg in floor_args if arg != "--force-reinstall"]
             pythonpath = None
+        if cooldown_days:
+            pip_args = [*floor_args, "--uploaded-prior-to", f"P{cooldown_days}D"]
         self._run_pip_install(
-            [*pip_args, *(["--uploaded-prior-to", f"P{cooldown_days}D"] if cooldown_days else [])],
+            pip_args,
             f"pip >= {_PIP_FLOOR}",
             verbose=verbose,
-            raises=raises and not floor_first,
+            raises=raises and not (floor_first and cooldown_days),
             pythonpath=pythonpath,
         )
 

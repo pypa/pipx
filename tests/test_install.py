@@ -688,6 +688,34 @@ def test_install_env_cooldown_ignored_for_pylock(
 
 
 @pytest.mark.parametrize(
+    "cutoff",
+    [
+        pytest.param("--uploaded-prior-to P30D", id="separate-value"),
+        pytest.param("--uploaded-prior-to=P30D", id="attached-value"),
+        pytest.param("--uploaded-prior=P30D", id="abbreviated-option"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_pip_install_refuses_two_upload_cutoffs(
+    cutoff: str, empty_project_wheel: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        "--cooldown",
+        "7",
+        f"--pip-args={cutoff}",
+        str(empty_project_wheel),
+    ])
+
+    assert (
+        "cannot use --uploaded-prior-to together with a pipx cooldown" in unwrap_log_text(capsys.readouterr().err),
+        (CTX.venvs / "empty-project").exists(),
+    ) == (True, False)
+
+
+@pytest.mark.parametrize(
     ("package_args", "created_name", "lock_name", "expected_error"),
     [
         pytest.param(

@@ -136,6 +136,31 @@ def test_upgrade_all_updates_current_cooldowns(
     assert (metadata.main_package.cooldown_days, metadata.injected_packages["black"].cooldown_days) == (0, 0)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_does_not_add_cooldown_to_current_package_with_upload_cutoff(
+    empty_project_wheel: Path, mocker: MockerFixture
+) -> None:
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        "--cooldown",
+        "0",
+        "--pip-args=--uploaded-prior-to=P30D",
+        str(empty_project_wheel),
+    ])
+    mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=["pip", "list"], returncode=0, stdout="[]", stderr=""),
+    )
+
+    assert run_pipx_cli(["upgrade-all", "--cooldown", "7"])
+
+    package = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert (package.cooldown_days, package.pip_args) == (0, ["--uploaded-prior-to=P30D"])
+
+
 @pytest.mark.parametrize(
     ("setup_commands", "flags"),
     [

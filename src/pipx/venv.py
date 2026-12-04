@@ -57,6 +57,7 @@ from pipx.interpreter import get_default_python, recordable_interpreter
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions, ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
+    check_pip_upload_cutoff,
     fix_package_name,
     get_extras,
     package_spec_satisfied,
@@ -474,6 +475,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :raises IncompatiblePythonError: when the package needs another Python than the environment's.
         :raises InstalledNameMismatchError: when the installed name differs from the one requested.
         """
+        recorded_cooldown_days: Final[int | None] = cooldown_days
+        if lock_file is not None:
+            cooldown_days = None
         # a script path can also read as a PyPI name (bare.py) or as extras (dir[1]/app.py), so pin it to the file
         if (script := local_script(package_or_url)) is not None:
             package_or_url = str(script)
@@ -527,6 +531,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             and (installed := self._name_installed_from(local_source, previous_records)) is not None
         ):
             raise InstalledNameMismatchError(installed)
+        cooldown_days = recorded_cooldown_days
         venv_metadata: Final[VenvMetadata] = self.update_package_metadata(
             package_name=package_name,
             package_or_url=package_or_url,
@@ -548,6 +553,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return venv_metadata
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
+        if self.backend_name == "pip":
+            check_pip_upload_cutoff(pip_args, cooldown_days)
         return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
 
     def _local_source_records(self) -> dict[Path, tuple[int, int, int, int]]:
@@ -800,6 +807,20 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         if (main_package := self.pipx_metadata.main_package).package is not None:
             packages[main_package.package] = main_package
         return packages
+
+    def check_upgrade_cutoffs(self, pip_args_by_package: dict[str, list[str]], cooldown_days: int | None) -> None:
+        """Validate the cutoffs before an upgrade can rewrite cooldown metadata.
+
+        :param pip_args_by_package: the arguments for each affected package.
+        :param cooldown_days: the requested cooldown or None to preserve each package's setting.
+        :raises PipxError: when a pip upgrade would combine both cutoff settings.
+        """
+        if self.backend_name != "pip":
+            return
+        for name, pip_args in pip_args_by_package.items():
+            package: Final[PackageInfo] = self.package_metadata[name]
+            if not package.pinned:
+                check_pip_upload_cutoff(pip_args, package.cooldown_days if cooldown_days is None else cooldown_days)
 
     def install_unmanaged_packages(
         self, requirements: list[str], pip_args: list[str], cooldown_days: int | None
