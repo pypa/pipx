@@ -18,7 +18,6 @@ __lazy_modules__ = [
     "pipx.options",
     "pipx.package_specifier",
     "pipx.paths",
-    "pipx.pipx_metadata_file",
     "pipx.redact",
     "pipx.script",
     "pipx.shared_libs",
@@ -49,7 +48,16 @@ from pipx.commands.common import (
 from pipx.commands.install import install as install_package
 from pipx.commands.outdated import inspect_outdated
 from pipx.commands.reinstall import reinstall
-from pipx.commands.transaction import is_unfinished, marked_unfinished, preserve_venv, runs_from_venv
+from pipx.commands.transaction import (
+    find_reinstall_backup,
+    is_unfinished,
+    marked_unfinished,
+    missing_reinstall_venvs,
+    preserve_venv,
+    recover_reinstall,
+    reinstall_metadata,
+    runs_from_venv,
+)
 from pipx.fanout import fan_out, locked_in_order
 from pipx.interpreter import get_default_python
 from pipx.options import (
@@ -62,7 +70,6 @@ from pipx.options import (
 )
 from pipx.package_specifier import parse_specifier_for_upgrade, valid_pypi_name, with_recorded_index
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.script import is_script_spec
@@ -122,7 +129,7 @@ def _upgrade_venv(
     venv_lock: BaseFileLock,
     messages: list[OutputMessage],
 ) -> tuple[_PackageUpgradeResult, ...]:
-    if not venv_dir.is_dir():
+    if not venv_dir.is_dir() and not is_unfinished(venv_dir):
         if options.install:
             installed: Final[OperationResult[InstallData]] = install_package(
                 None,
@@ -181,6 +188,7 @@ def _repaired_venv(
     venv_lock: BaseFileLock | None,
     messages: list[OutputMessage],
 ) -> Venv:
+    venv_dir = recover_reinstall(venv_dir)
     if is_unfinished(venv_dir):
         _LOGGER.warning("%s was left half changed by an interrupted pipx run; reinstalling it first.", venv_dir.name)
         # rebuild on the Python the environment runs on, which only the interpreter knows on Windows, where the
@@ -210,6 +218,7 @@ def _repaired_venv(
                 venv_lock=venv_lock,
             ).messages
         )
+        venv_dir = venv_dir.with_name(canonicalize_name(venv_dir.name))
     return Venv(venv_dir, verbose=options.verbose, backend=options.backend)
 
 
@@ -532,8 +541,10 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     for failure in outdated.failures:
         check_failures.setdefault(failure.environment, []).append(failure.error)
 
-    venv_dirs: Final[list[Path]] = list(venv_container.iter_venv_dirs())
-    with expose_shared_resources_in_order((PipxMetadata(venv_dir) for venv_dir in venv_dirs), CTX.bin_dir, CTX.man_dir):
+    venv_dirs: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
+    with expose_shared_resources_in_order(
+        (reinstall_metadata(venv_dir) for venv_dir in venv_dirs), CTX.bin_dir, CTX.man_dir
+    ):
         venv_upgrades: Final[list[_VenvUpgrade]] = fan_out(
             [
                 partial(
@@ -604,9 +615,10 @@ def _upgrade_listed_venv(
         return _VenvUpgrade(skipped=(_SkippedUpgrade(environment=venv_dir.name, reason="requested"),))
     with locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock:
         messages: Final[list[OutputMessage]] = []
-        # the check ran against the half changed environment that the repair replaces
-        checked: Final[bool] = not is_unfinished(venv_dir)
-        try:
+        try:  # ruff:ignore[too-many-statements-in-try-clause]  # inspection, recovery and upgrade report failures together
+            recovering: Final[bool] = find_reinstall_backup(venv_dir) is not None
+            # A recovered environment differs from the one the initial scan inspected.
+            checked: Final[bool] = not recovering and not is_unfinished(venv_dir)
             venv: Final[Venv] = _repaired_venv(
                 venv_dir,
                 options,
@@ -623,7 +635,9 @@ def _upgrade_listed_venv(
             package_results: Final[tuple[_PackageUpgradeResult, ...]] = _upgrade_venv_packages(
                 venv,
                 options,
-                packages_to_upgrade={
+                packages_to_upgrade=None
+                if recovering
+                else {
                     package_name
                     for package_name, package in venv.package_metadata.items()
                     if (package_name == venv.main_package_name or options.include_injected)

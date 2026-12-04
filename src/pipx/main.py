@@ -66,7 +66,7 @@ from pipx import constants, paths
 from pipx.backends import KNOWN_BACKENDS, UV
 from pipx.backends.registry import env_default_backend, get_backend, resolve_backend_name
 from pipx.commands.environment import ENVIRONMENT_VALUE_CHOICES, ENVIRONMENT_VARIABLES
-from pipx.commands.transaction import empty_trash
+from pipx.commands.transaction import empty_trash, find_reinstall_backup, missing_reinstall_venvs
 from pipx.constants import (
     EXIT_CODE_OK,
     EXIT_CODE_SPECIFIED_PYTHON_EXECUTABLE_NOT_FOUND,
@@ -1378,7 +1378,10 @@ def _add_list(
 
 
 def _cmd_list(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode | OperationResult[OutdatedData]:
-    venv_dirs: Final[tuple[Path, ...]] = _installed_venv_dirs(args, ctx)
+    installed: Final[tuple[Path, ...]] = _installed_venv_dirs(args, ctx)
+    venv_dirs: Final[tuple[Path, ...]] = (
+        installed if args.packages else (*installed, *sorted(missing_reinstall_venvs()))
+    )
     if args.outdated:
         if args.short or args.pinned:
             msg = "--outdated cannot be combined with --short or --pinned."
@@ -1407,7 +1410,7 @@ def _cmd_list(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode | Ope
 def _installed_venv_dirs(args: argparse.Namespace, ctx: _DispatchContext) -> tuple[Path, ...]:
     venv_dirs: Final[tuple[Path, ...]] = _selected_venv_dirs(args, ctx)
     for venv_dir in venv_dirs:
-        if not venv_dir.is_dir():
+        if not venv_dir.is_dir() and find_reinstall_backup(venv_dir) is None:
             name: Final[str] = venv_dir.name
             msg = f"pipx has no venv for {name!r}; run 'pipx list' to see the installed packages"
             raise PipxError(msg)

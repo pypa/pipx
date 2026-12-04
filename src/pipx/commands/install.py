@@ -49,7 +49,7 @@ from pipx.commands.common import (
     validate_suffix,
 )
 from pipx.commands.inject import inject
-from pipx.commands.transaction import VenvBackup, marked_unfinished, preserve_venv
+from pipx.commands.transaction import VenvBackup, marked_unfinished, preserve_venv, recover_reinstall
 from pipx.fanout import fan_out, locked_in_order
 from pipx.interpreter import get_default_python
 from pipx.options import (
@@ -611,6 +611,7 @@ def _install_into_venv(
 ) -> bool:
     options: Final[InstallOptions] = run.options
     with run.venv_lock or run.venv_container.venv_lock(venv_dir):
+        venv_dir = recover_reinstall(venv_dir, enabled=not options.existing.reinstall)
         exists: Final[bool] = venv_dir.exists() and any(venv_dir.iterdir())
         installs_pip: Final[bool] = canonicalize_name(package_name) == "pip"
         try:  # ruff:ignore[too-many-statements-in-try-clause]  # one PipxError handler must cover the whole existing-venv resolution

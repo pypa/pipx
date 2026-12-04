@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import importlib
 import json
 import os
@@ -8,6 +9,7 @@ import signal
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -24,8 +26,7 @@ from harness import (
 )
 from package_info import PKG
 from pipx import paths, venv_inspect
-from pipx.commands import common
-from pipx.commands import reinstall as reinstall_module
+from pipx.commands import common, transaction
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -34,7 +35,6 @@ from pipx.util import get_venv_paths
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
 
@@ -694,16 +694,19 @@ def test_reinstall_finishes_the_restore_through_a_second_signal(
     assert not run_pipx_cli(["install", "pycowsay"])
     metadata_before: Final[str] = (record := CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME).read_text()
     before_venv_subprocess(CTX.venvs / "pycowsay", lambda: os.kill(os.getpid(), signal.SIGTERM))
+    interrupted: Final[list[Path]] = []
 
     def rmdir_then_interrupt(path: Path, *, safe_rm: bool = True) -> None:
         rmdir(path, safe_rm=safe_rm)
-        signal.raise_signal(signal.SIGINT)
+        if path == record.parent:
+            interrupted.append(path)
+            signal.raise_signal(signal.SIGINT)
 
-    mocker.patch.object(reinstall_module, "rmdir", autospec=True, side_effect=rmdir_then_interrupt)
+    mocker.patch.object(transaction, "rmdir", autospec=True, side_effect=rmdir_then_interrupt)
 
     run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
-    assert record.read_text() == metadata_before
+    assert (interrupted, record.read_text()) == ([record.parent], metadata_before)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -723,15 +726,93 @@ def test_reinstall_injected_package_without_source_hides_url_credentials(capsys:
     assert (redact_url_credentials(index) in err, "s3cr3ttok" in err) == (True, False)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_leaves_the_venv_in_place_if_backup_cannot_start(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    record: Final[Path] = CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME
+    metadata_before: Final[str] = record.read_text()
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError(errno.EBUSY, "backup is busy"))
+
+    with pytest.raises(OSError, match="backup is busy"):
+        run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
+
+    assert (record.read_text(), list(CTX.trash.iterdir())) == (metadata_before, [])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_backup_moves_across_filesystems(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    version: Final[str | None] = PipxMetadata(venv_dir).main_package.package_version
+    parked: Final[list[Path]] = []
+    real_rename = Path.rename
+
+    def rename(source: Path, target: Path) -> Path:
+        if source.is_relative_to(CTX.trash) != target.is_relative_to(CTX.trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        moved: Final[Path] = real_rename(source, target)
+        if source == venv_dir:
+            parked.append(source)
+        return moved
+
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=rename)
+
+    assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
+
+    assert (PipxMetadata(venv_dir).main_package.package_version, parked, list(CTX.trash.iterdir())) == (
+        version,
+        [venv_dir],
+        [],
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env", "signal_handlers")
+def test_reinstall_restores_after_an_interrupt_while_the_old_venv_moves(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    record: Final[Path] = venv_dir / PIPX_INFO_FILENAME
+    metadata_before: Final[str] = record.read_text()
+    real_rename = Path.rename
+    interrupted: Final[list[Path]] = []
+
+    def rename(source: Path, target: Path) -> Path:
+        if source.is_relative_to(CTX.trash) != target.is_relative_to(CTX.trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        moved: Final[Path] = real_rename(source, target)
+        if source == venv_dir:
+            interrupted.append(source)
+            signal.raise_signal(signal.SIGINT)
+        return moved
+
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=rename)
+
+    assert (
+        run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"]),
+        record.read_text(),
+        interrupted,
+        list(CTX.trash.iterdir()),
+    ) == (1, metadata_before, [venv_dir], [])
+
+
 @pytest.mark.parametrize(
-    "kill_main",
-    [pytest.param("0", id="kill-during-reinject"), pytest.param("1", id="kill-during-main")],
+    ("phase", "recovery_command"),
+    [
+        pytest.param("injected", ("reinstall", "pycowsay"), id="during-reinject"),
+        pytest.param("main", ("reinstall", "pycowsay"), id="during-main"),
+        pytest.param("backup", ("reinstall", "pycowsay"), id="before-environment-exists"),
+        pytest.param("backup", ("reinstall-all",), id="reinstall-all-recovers-missing"),
+        pytest.param("backup", ("upgrade", "pycowsay"), id="upgrade-recovers-missing"),
+        pytest.param("backup", ("install", "pycowsay"), id="install-recovers-missing"),
+    ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_recovers_injected_packages_after_killed_reinstall(
     pipx_session_shared_dir: Path,
     root: Path,
-    kill_main: str,
+    tmp_path: Path,
+    phase: str,
+    recovery_command: tuple[str, ...],
 ) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     index_url: Final[str] = os.environ["PIP_INDEX_URL"]
@@ -751,10 +832,19 @@ def test_reinstall_recovers_injected_packages_after_killed_reinstall(
         "paths.OVERRIDE_PIPX_GLOBAL_SHARED_LIBS = Path(os.environ['PIPX_TEST_SHARED_LIBS'])\n"
         "paths.CTX.make_local()\n"
         "from pipx import main, venv as venv_module\n"
-        "kill_main = os.environ['PIPX_KILL_MAIN'] == '1'\n"
+        "from pipx.commands import reinstall\n"
+        "phase = os.environ['PIPX_TEST_REINSTALL_PHASE']\n"
+        "create_backup = reinstall._create_reinstall_backup\n"
+        "def kill_after_backup(venv_dir):\n"
+        "    backup = create_backup(venv_dir)\n"
+        "    if phase == 'backup':\n"
+        "        os._exit(1)\n"
+        "    return backup\n"
+        "reinstall._create_reinstall_backup = kill_after_backup\n"
         "real_install = venv_module.Venv.install_package\n"
         "def kill_in_install(self, package_name, *args, **kwargs):\n"
-        "    if kwargs.get('is_main_package', False) is kill_main:\n"
+        "    step = 'main' if kwargs.get('is_main_package', False) else 'injected'\n"
+        "    if step == phase:\n"
         "        os._exit(1)\n"
         "    return real_install(self, package_name, *args, **kwargs)\n"
         "venv_module.Venv.install_package = kill_in_install\n"
@@ -769,19 +859,61 @@ def test_reinstall_recovers_injected_packages_after_killed_reinstall(
         "PIPX_COMPLETION_DIR": str(CTX.completion_dir),
         "PIPX_DEFAULT_PYTHON": sys.executable,
         "PIPX_TEST_SHARED_LIBS": str(pipx_session_shared_dir),
-        "PIPX_KILL_MAIN": kill_main,
+        "PIPX_TEST_REINSTALL_PHASE": phase,
         "PYTHONPATH": str(root / "src"),
     }
-    killed: Final[subprocess.CompletedProcess[str]] = subprocess.run(
-        [sys.executable, "-c", child_script], env=child_env, check=False, capture_output=True, text=True
-    )
-    assert killed.returncode == 1, killed.stderr
+    error_log: Final[Path] = tmp_path / "interrupted-reinstall.log"
+    with error_log.open("wb") as stderr:
+        killed: Final[subprocess.CompletedProcess[bytes]] = subprocess.run(
+            [sys.executable, "-c", child_script], env=child_env, check=False, stdout=subprocess.DEVNULL, stderr=stderr
+        )
+    assert killed.returncode == 1, error_log.read_text(encoding="utf-8", errors="replace")
 
     assert run_pipx_cli(["list"]) == 1
-    assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
+    assert not run_pipx_cli(list(recovery_command))
 
     recovered: Final[dict[str, tuple[str | None, list[str], bool]]] = {
         name: (package.package_or_url, package.pip_args, package.pinned)
         for name, package in PipxMetadata(venv_dir).injected_packages.items()
     }
     assert (recovered, list(CTX.trash.iterdir())) == (recorded, [])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_after_recovering_a_missing_environment(
+    tmp_path: Path, package_cache_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_wheel(tmp_path, "recovery_demo", "1.0")
+    assert not run_pipx_cli([
+        "install",
+        f"--pip-args=--no-index --find-links='{tmp_path}' --find-links='{package_cache_dir}'",
+        "recovery-demo",
+    ])
+    venv_dir: Final[Path] = CTX.venvs / "recovery-demo"
+    CTX.trash.mkdir(exist_ok=True)
+    backup: Final[Path] = venv_dir.rename(CTX.trash / "recovery-demo-d9fca04d-pipx-recovery")
+    write_wheel(tmp_path, "recovery_demo", "2.0")
+    capsys.readouterr()
+
+    assert run_pipx_cli(["list", "recovery-demo", "--outdated"]) == 1
+    assert "Reinstall was interrupted" in capsys.readouterr().err
+    assert not run_pipx_cli(["upgrade-all"])
+
+    metadata: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (metadata.package_version, backup.exists()) == ("2.0", False)
+
+
+@pytest.mark.parametrize(
+    "command", [pytest.param(("uninstall", "pycowsay"), id="one"), pytest.param(("uninstall-all",), id="all")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninstall_consumes_a_pending_reinstall_backup(command: tuple[str, ...]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    CTX.trash.mkdir(exist_ok=True)
+    backup: Final[Path] = venv_dir.rename(CTX.trash / "pycowsay-d9fca04d-pipx-recovery")
+
+    assert not run_pipx_cli(list(command))
+    assert not run_pipx_cli(["reinstall-all"])
+
+    assert (venv_dir.exists(), backup.exists(), (CTX.bin_dir / app_name("pycowsay")).exists()) == (False, False, False)

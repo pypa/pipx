@@ -94,6 +94,8 @@ _BACKEND_METADATA_VERSION: Final[Version] = Version("0.6")
 # keyed on the full path so a global and a user venv of one name stay apart; kept for the session because
 # `upgrade-all --backend uv` over many pip-backed venvs would otherwise repeat the multi-line warning for each
 _BACKEND_OVERRIDE_WARNED: Final[set[str]] = set()
+#: Prefix reserved for backups staged on the environment filesystem.
+RESTORE_STAGE_PREFIX: Final[str] = ".pipx-restore-"
 
 
 def reset_backend_override_warnings() -> None:
@@ -123,7 +125,11 @@ class VenvContainer:
         :yields: the environment directories, empty when the root does not exist.
         """
         if self._root.is_dir():
-            yield from (entry for entry in self._root.iterdir() if entry.is_dir())
+            yield from (
+                entry
+                for entry in self._root.iterdir()
+                if not entry.name.startswith(RESTORE_STAGE_PREFIX) and entry.is_dir()
+            )
 
     def get_venv_dir(self, package_name: str) -> Path:
         """Return the directory of the environment of a package.
@@ -1110,6 +1116,7 @@ class _ChosenBackend:
 
 
 __all__ = [
+    "RESTORE_STAGE_PREFIX",
     "Venv",
     "VenvContainer",
     "reset_backend_override_warnings",

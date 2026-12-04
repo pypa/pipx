@@ -128,7 +128,7 @@ class _PathContext:
 
     @property
     def trash(self) -> Path:
-        # renaming into the trash has to stay on one filesystem, so it follows the venvs under the home
+        # Keeping the trash under the same home allows renames unless venvs is on a separate filesystem.
         return self.home / ".trash" if self._home_exists else self._default.trash
 
     @cached_property

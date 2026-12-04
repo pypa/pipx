@@ -11,6 +11,7 @@ __lazy_modules__ = [
     "pipx.commands.common",
     "pipx.commands.expose",
     "pipx.commands.install",
+    "pipx.commands.transaction",
     "pipx.commands.uninstall",
     "pipx.fanout",
     "pipx.options",
@@ -41,6 +42,7 @@ from packaging.utils import canonicalize_name
 from pipx.commands.common import force_replaces_only
 from pipx.commands.expose import expose, unexpose
 from pipx.commands.install import install
+from pipx.commands.transaction import recover_reinstall
 from pipx.commands.uninstall import uninstall
 from pipx.fanout import uninterrupted
 from pipx.options import EnvironmentOptions, ExistingOptions, ExposureOptions, InstallOptions, RecordOptions
@@ -82,8 +84,15 @@ def sync_manifest(
     messages: Final[list[OutputMessage]] = []
     synced: Final[list[str]] = []
     for tool in manifest.tools:
-        venv_dir: Final[Path] = venv_container.get_venv_dir(tool.environment)
-        with venv_container.venv_lock(venv_dir) as venv_lock:
+        requested: Final[Path] = venv_container.get_venv_dir(tool.environment)
+        with venv_container.venv_lock(requested) as venv_lock:
+            try:
+                venv_dir: Final[Path] = recover_reinstall(requested)
+            except PipxError as error:
+                message: Final[str] = str(error)
+                failures.append(_FailedTool(environment=tool.environment, error=message))
+                messages.append(OutputMessage(text=message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+                continue
             state: Final[_VenvState] = _read_venv_state(venv_dir)
             if state.existed and state.recorded.main_package.pinned:
                 messages.append(
@@ -350,6 +359,12 @@ class _Manifest:
     tools: tuple[_ManifestTool, ...]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedTool:
+    environment: str
+    error: str
+
+
 def _read_venv_state(venv_dir: Path) -> _VenvState:
     existed: Final[bool] = venv_dir.is_dir()
     recorded: Final[PipxMetadata] = PipxMetadata(venv_dir)
@@ -412,12 +427,6 @@ def _install_tool(
         raise
     # install returns a failed result rather than raising when it does not render, so check both
     return outcome.errors[0].message if outcome.errors else None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedTool:
-    environment: str
-    error: str
 
 
 def _prune_environments(

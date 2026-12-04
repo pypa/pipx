@@ -262,6 +262,23 @@ def test_sync_manifest_reapplies_lock(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_uses_recovered_environment_state(
+    write_manifest: Callable[[str], Path], make_pylock: Callable[[str, str], Path]
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    CTX.trash.mkdir(exist_ok=True)
+    backup: Final[Path] = venv_dir.rename(CTX.trash / "pycowsay-d9fca04d-pipx-recovery")
+    lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay>=0", "pycowsay", f'lock = "{lock_file.name}"\n'))
+
+    assert not run_pipx_cli(["manifest", "sync", str(manifest)])
+
+    metadata: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (metadata.lock_file, metadata.package_version, backup.exists()) == (lock_file.resolve(), "0.0.0.2", False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_sync_manifest_clears_app_and_lock_state(
     write_manifest: Callable[[str], Path],
     make_pylock: Callable[[str, str], Path],

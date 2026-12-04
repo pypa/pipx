@@ -9,7 +9,14 @@ from pipx.constants import (
 )
 from pipx.emojis import HAZARD, SLEEP, STARS
 
-__lazy_modules__ = ["pipx.commands.common", "pipx.paths", "pipx.trash", "pipx.venv", "shutil"]
+__lazy_modules__ = [
+    "pipx.commands.common",
+    "pipx.commands.transaction",
+    "pipx.paths",
+    "pipx.trash",
+    "pipx.venv",
+    "shutil",
+]
 
 import logging
 from dataclasses import dataclass
@@ -28,6 +35,7 @@ from pipx.commands.common import (
     get_venv_resource_paths,
     reuse_resource_dir_scans,
 )
+from pipx.commands.transaction import missing_reinstall_venvs, recover_reinstall
 from pipx.paths import CTX
 from pipx.result import OperationData, OperationError, OperationResult, OutputMessage
 from pipx.trash import rmdir_via_trash, safe_unlink
@@ -55,7 +63,7 @@ def uninstall_all(
     messages: Final[list[OutputMessage]] = []
     packages: Final[list[_UninstalledPackage]] = []
     with reuse_resource_dir_scans():
-        for venv_dir in venv_container.iter_venv_dirs():
+        for venv_dir in [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]:
             with venv_container.venv_lock(venv_dir):
                 result: Final[OperationResult[UninstallData]] = uninstall(
                     venv_dir, local_bin_dir, local_man_dir, verbose=verbose
@@ -91,6 +99,7 @@ def uninstall(
     :param verbose: show the progress of the uninstall.
     :returns: the result of the uninstall.
     """
+    venv_dir = recover_reinstall(venv_dir)
     if not venv_dir.exists():
         messages: Final[list[OutputMessage]] = [OutputMessage(text=f"Nothing to uninstall for {venv_dir.name} {SLEEP}")]
         if app := which(venv_dir.name):
