@@ -265,19 +265,43 @@ def test_sync_manifest_reapplies_lock(
 def test_sync_manifest_clears_app_and_lock_state(
     write_manifest: Callable[[str], Path],
     make_pylock: Callable[[str, str], Path],
+    package_cache_dir: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+    assert not run_pipx_cli([
+        "install",
+        "--cooldown",
+        "7",
+        f"--pip-args=--no-index --find-links={package_cache_dir}",
+        "pycowsay",
+    ])
     manifest: Final[Path] = write_manifest(
         _manifest("pycowsay", "pycowsay", f'apps = ["pycowsay"]\nlock = "{lock_file.name}"\n')
     )
+    caplog.clear()
     assert not run_pipx_cli(["manifest", "sync", str(manifest)])
-    (marker := CTX.venvs / "pycowsay" / "marker").touch()
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    locked: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (locked.lock_file, locked.cooldown_days, "--uploaded-prior-to" in caplog.text) == (
+        lock_file.resolve(),
+        7,
+        False,
+    )
+    (marker := venv_dir / "marker").touch()
     write_manifest(_manifest("pycowsay", "pycowsay"))
 
+    caplog.clear()
     assert not run_pipx_cli(["manifest", "sync", str(manifest)])
 
-    metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "pycowsay").main_package
-    assert (metadata.expected_apps, metadata.lock_file, marker.exists()) == ([], None, False)
+    metadata: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (
+        metadata.expected_apps,
+        metadata.lock_file,
+        metadata.cooldown_days,
+        marker.exists(),
+        "--uploaded-prior-to P7D" in caplog.text,
+    ) == ([], None, 7, False, True)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

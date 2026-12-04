@@ -61,8 +61,9 @@ Put the export in your shell profile to make it stick across sessions. pipx has 
       - ``cooldown_days`` in the environment's metadata
       - The value the environment's last install recorded. See :doc:`Metadata <../reference/metadata>`.
 
-A locked install ignores all three: ``pylock.toml`` already pins every version. Passing ``--cooldown`` together with
-``--lock`` errors, while ``PIPX_COOLDOWN`` yields and the install proceeds.
+While ``pylock.toml`` pins every version, the installer skips the cooldown. Passing ``--cooldown`` together with
+``--lock`` is an error. Locking an existing environment keeps its recorded cooldown so that it applies again if the
+lock is removed.
 
 **********
  Verify it
