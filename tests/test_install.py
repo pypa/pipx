@@ -26,6 +26,7 @@ from harness import (
     pipx_subprocess_env,
     run_pipx_cli,
     unwrap_log_text,
+    write_wheel,
 )
 from package_info import PKG
 from pipx import main, shared_libs
@@ -1045,6 +1046,53 @@ def test_install_upgrade_satisfied_spec_is_offline(capsys: pytest.CaptureFixture
     ) == (True, 0, 0)
 
 
+@pytest.mark.parametrize(
+    ("requirement", "exit_code", "message"),
+    [
+        pytest.param("mytool", EXIT_CODE_OK, "mytool 1.0 already satisfies mytool", id="already-satisfied"),
+        pytest.param("mytool==2.0", 1, "Use `pipx upgrade mytool` to keep its recorded source", id="source-change"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_upgrade_keeps_direct_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, requirement: str, exit_code: int, message: str
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "original", "mytool", "1.0")
+    write_wheel(tmp_path / "index", "mytool", "2.0")
+    assert not run_pipx_cli(["install", str(wheel)])
+    original: Final[str | None] = PipxMetadata(CTX.venvs / "mytool").main_package.package_or_url
+    capsys.readouterr()
+
+    assert (
+        run_pipx_cli([
+            "install",
+            "--upgrade",
+            f'--pip-args=--no-index --find-links="{tmp_path / "index"}"',
+            requirement,
+        ])
+        == exit_code
+    )
+
+    stdout, stderr = capsys.readouterr()
+    metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "mytool").main_package
+    assert (message in stdout + stderr, metadata.package_version, metadata.package_or_url) == (
+        True,
+        "1.0",
+        original,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_upgrade_satisfied_by_recorded_local_extra(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "mytool", "1.0", provides_extra=("tools",))
+    assert not run_pipx_cli(["install", f"{wheel}[tools]"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["install", "--upgrade", "mytool[tools]"])
+
+    assert "mytool 1.0 already satisfies mytool[tools]" in capsys.readouterr().out
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_upgrade_strategy_requires_upgrade(capsys: pytest.CaptureFixture[str]) -> None:
     assert (
@@ -1710,6 +1758,22 @@ def test_install_inline_script_by_bare_relative_name(inline_script: Path, monkey
         run_pipx_cli(["install", inline_script.name]),
         PipxMetadata(CTX.venvs / "hello").main_package.package_or_url,
     ) == (0, str(inline_script.resolve()))
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    "app_options", [pytest.param([], id="inferred"), pytest.param(["--app", "hello.py"], id="basename")]
+)
+def test_install_upgrade_accepts_an_explicit_relative_script(
+    inline_script: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app_options: list[str]
+) -> None:
+    monkeypatch.chdir(inline_script.parent)
+    assert not run_pipx_cli(["install", *app_options, inline_script.name])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["install", "--upgrade", *app_options, inline_script.name])
+
+    assert "upgraded package hello" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

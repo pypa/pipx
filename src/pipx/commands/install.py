@@ -69,6 +69,7 @@ from pipx.package_specifier import (
     translate_pip_args,
     trusted_recorded_pip_args,
     with_recorded_index,
+    would_replace_direct_source,
 )
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata, load_spec_file
@@ -798,11 +799,14 @@ class _ExistingInstall:
 def _upgrade_existing_venv(
     venv: Venv, build: _EnvironmentBuild, options: InstallOptions
 ) -> tuple[str | None, tuple[OutputMessage, ...]]:
+    from pipx.script import local_script  # ruff:ignore[import-outside-top-level]  # distinguishes local scripts from named upgrades
+
     package_metadata = venv.pipx_metadata.main_package
     installed_version: Final[str] = package_metadata.package_version
+    explicit_script: Final[bool] = local_script(build.package_spec) is not None
     if package_metadata.lock_file is not None:
         skip = ("locked", locked_package_message(venv.name))
-    elif package_spec_satisfied(
+    elif not explicit_script and package_spec_satisfied(
         build.package_spec,
         build.package_name,
         installed_version,
@@ -824,6 +828,10 @@ def _upgrade_existing_venv(
         _record_expected_apps(venv, build.expected_apps)
         reason, message = skip
         return reason, (OutputMessage(text=message),)
+
+    if not explicit_script and would_replace_direct_source(package_metadata.package_or_url, build.package_spec):
+        msg = f"Use `pipx upgrade {venv.name}` to keep its recorded source, or add `--force` to change sources."
+        raise PipxError(msg)
 
     with preserve_venv(venv.root, enabled=bool(build.expected_apps)):
         main_pip_args: Final[list[str]] = with_recorded_index(
