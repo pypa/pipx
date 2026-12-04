@@ -60,7 +60,12 @@ from pipx.options import (
     OutdatedOptions,
     ReinstallOptions,
 )
-from pipx.package_specifier import parse_specifier_for_upgrade, valid_pypi_name, with_recorded_index
+from pipx.package_specifier import (
+    installs_editable,
+    parse_specifier_for_upgrade,
+    valid_pypi_name,
+    with_recorded_index,
+)
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -613,7 +618,7 @@ def _upgrade_listed_venv(
                 venv_lock=venv_lock,
                 messages=messages,
             )
-            if "--editable" in venv.pipx_metadata.main_package.pip_args:
+            if installs_editable(venv.pipx_metadata.main_package.pip_args):
                 return _VenvUpgrade(
                     messages=tuple(messages),
                     skipped=(_SkippedUpgrade(environment=venv_dir.name, reason="editable"),),

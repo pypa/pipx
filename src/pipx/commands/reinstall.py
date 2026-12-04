@@ -73,7 +73,7 @@ from pipx.options import (
     InstallOptions,
     RecordOptions,
 )
-from pipx.package_specifier import with_recorded_index
+from pipx.package_specifier import installs_editable, with_recorded_index
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -210,7 +210,7 @@ def _outcome(environment: str, message: OutputMessage, *, exit_code: ExitCode) -
 def _repair_pip_args(venv: Venv, package: PackageInfo, given: list[str]) -> list[str]:
     pip_args: Final[list[str]] = with_recorded_index(given, package.pip_args, venv.root, venv.backend_name)
     # Editable mode belongs to the package spec, which the repair replays.
-    if "--editable" in package.pip_args and "--editable" not in pip_args:
+    if installs_editable(package.pip_args) and not installs_editable(pip_args):
         pip_args.append("--editable")
     return pip_args
 

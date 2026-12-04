@@ -579,6 +579,18 @@ def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
     return specs
 
 
+def installs_editable(pip_args: list[str]) -> bool:
+    """Return whether pip arguments install the package spec in editable mode.
+
+    :param pip_args: the pip arguments of the install.
+    :returns: whether a bare ``-e`` or ``--editable``, in any spelling pip takes, applies to the package spec.
+    """
+    # an editable option with a value names a spec of its own, as install_specs reads it
+    return any(
+        argument.name in {"-e", "--editable"} and argument.value is None for argument in _parse_pip_args(pip_args)
+    )
+
+
 def recordable_pip_args(pip_args: list[str]) -> list[str]:
     """Return the pip arguments to record for a package, without the options that only apply to one install.
 

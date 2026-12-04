@@ -12,6 +12,7 @@ from pipx.package_specifier import (
     extract_index_options,
     fix_package_name,
     get_extras,
+    installs_editable,
     package_spec_satisfied,
     parse_specifier_for_install,
     parse_specifier_for_metadata,
@@ -111,6 +112,23 @@ def test_extract_index_connection_options(pip_args: list[str], expected: list[st
 def test_extract_index_connection_options_missing_value(option: str) -> None:
     with pytest.raises(PipxError, match=re.escape(f"Missing value for {option!r} in --pip-args.")):
         extract_index_connection_options(["--no-cache-dir", option])
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(["--editable"], True, id="long"),
+        pytest.param(["-e"], True, id="short"),
+        pytest.param(["--no-cache-dir", "-qe"], True, id="grouped-short"),
+        pytest.param(["--edit"], True, id="abbreviated-long"),
+        pytest.param(["-e", "./other"], False, id="editable-spec-of-its-own"),
+        pytest.param(["--editable=./other"], False, id="editable-spec-with-equals"),
+        pytest.param(["--no-editable"], False, id="no-editable"),
+        pytest.param([], False, id="none"),
+    ],
+)
+def test_installs_editable(pip_args: list[str], expected: bool) -> None:
+    assert installs_editable(pip_args) is expected
 
 
 def test_extract_index_options_leaves_connection_options() -> None:

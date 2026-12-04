@@ -1,0 +1,1 @@
+Keep an environment installed with a raw ``-e`` in ``--pip-args`` editable when a repair reinstalls it, and skip it in ``pipx upgrade-all`` as one installed with ``--editable``.
