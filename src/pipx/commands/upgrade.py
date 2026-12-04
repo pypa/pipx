@@ -46,6 +46,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from pipx.commands.common import (
+    defer_post_install_actions,
     expose_package_resources,
     expose_shared_resources_in_order,
     get_expected_venv_resource_paths,
@@ -287,13 +288,13 @@ def _upgrade_venv_packages(
     if upgrading:
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
 
+    rollback: Final[bool] = upgrading and (
+        runs_from_venv(venv.root) or any(package.expected_apps for package in venv.package_metadata.values())
+    )
     with (
-        preserve_venv(
-            venv.root,
-            enabled=upgrading
-            and (runs_from_venv(venv.root) or any(package.expected_apps for package in venv.package_metadata.values())),
-        ),
+        preserve_venv(venv.root, enabled=rollback),
         marked_unfinished(venv.root),
+        defer_post_install_actions(enabled=rollback),
     ):
         return _upgrade_packages(
             venv, main_pip_args, options, packages_to_upgrade=packages_to_upgrade, main_specifier=main_specifier

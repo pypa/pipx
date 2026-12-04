@@ -723,6 +723,31 @@ def test_upgrade_removes_dropped_app(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_rollback_preserves_exposed_resources(tmp_path: Path, package_cache_dir: Path) -> None:
+    for wheel in package_cache_dir.glob("pip-*.whl"):
+        shutil.copy(wheel, tmp_path)
+    write_wheel(tmp_path, "oldtool", "1.0")
+    write_wheel(tmp_path, "mytool", "1.0", requires=("oldtool",))
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{tmp_path}"'
+    assert not run_pipx_cli(["install", "--backend", "pip", "--app", "mytool", "--include-deps", "mytool", pip_args])
+    assert not run_pipx_cli(["inject", "mytool", str(plugin)])
+    plugin.unlink()
+    write_wheel(tmp_path, "newtool", "1.0")
+    write_wheel(tmp_path, "mytool", "2.0", requires=("newtool",))
+
+    assert run_pipx_cli(["upgrade", "--include-injected", "mytool"])
+
+    new_app: Final[Path] = CTX.bin_dir / app_name("newtool")
+    assert (
+        PipxMetadata(CTX.venvs / "mytool").main_package.package_version,
+        (CTX.bin_dir / app_name("oldtool")).exists(),
+        new_app.exists(),
+        new_app.is_symlink(),
+    ) == ("1.0", True, False, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_include_injected_removes_dropped_app(
     two_app_project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -561,6 +561,10 @@ def expose_package_resources(
     :param force: replace resources that already exist.
     :returns: the paths pipx left in place because another file holds them.
     """
+    if _defer_resource_action(
+        lambda: expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force)
+    ):
+        return []
     collisions: Final[list[Path]] = []
     if app_paths := package_metadata.app_paths_to_expose:
         collisions.extend(
@@ -574,6 +578,18 @@ def expose_package_resources(
         # the script names the command it completes, so a suffix here would point the shell at a command that is gone
         collisions.extend(expose_resources_globally("completion", CTX.completion_dir, completion_paths, force=force))
     return collisions
+
+
+def _defer_resource_action(action: Callable[[], object]) -> bool:
+    if (actions := _POST_INSTALL_ACTIONS.get()) is None:
+        return False
+
+    def publish() -> tuple[OutputMessage, ...]:
+        action()
+        return ()
+
+    actions.append(publish)
+    return True
 
 
 def expose_resources_globally(
@@ -990,13 +1006,21 @@ def remove_stale_venv_resources(
     :param local_bin_dir: the directory the apps are exposed in.
     :param local_man_dir: the directory the man pages are exposed in.
     """
-    current_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, local_bin_dir, local_man_dir)
-    # only remove a dropped destination pipx still owns, so a replacement the user or another package put there stays
-    owned: Final[set[Path]] = _venv_owned_resource_paths(venv, local_bin_dir, local_man_dir)
-    for path in sorted(
-        drop_copies_claimed_elsewhere((previous_resource_paths - current_resource_paths) & owned, venv.bin_path)
-    ):
-        safe_unlink(path)
+    stale: Final[set[Path]] = previous_resource_paths - get_expected_venv_resource_paths(
+        venv, local_bin_dir, local_man_dir
+    )
+    if not stale:
+        return
+    packages: Final[tuple[PackageInfo, ...]] = tuple(venv.package_metadata.values())
+
+    def remove() -> None:
+        # Check ownership when publication reaches this change so another package's file stays in place.
+        owned: Final[set[Path]] = _venv_owned_resource_paths(venv, local_bin_dir, local_man_dir, packages)
+        for path in sorted(drop_copies_claimed_elsewhere(stale & owned, venv.bin_path)):
+            safe_unlink(path)
+
+    if not _defer_resource_action(remove):
+        remove()
 
 
 def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
@@ -1010,17 +1034,15 @@ def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_
     return _expected_resource_paths(venv.pipx_metadata, venv.package_metadata.values(), local_bin_dir, local_man_dir)
 
 
-def _venv_owned_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
-    owned: set[Path] = get_exposed_paths_for_package(
-        venv.bin_path, local_bin_dir, group_app_paths(venv.package_metadata.values())
-    )
-    man_paths: Final[list[Path]] = [
-        path for package in venv.package_metadata.values() for path in package.man_paths_to_expose
-    ]
+def _venv_owned_resource_paths(
+    venv: Venv, local_bin_dir: Path, local_man_dir: Path, packages: tuple[PackageInfo, ...]
+) -> set[Path]:
+    owned: set[Path] = get_exposed_paths_for_package(venv.bin_path, local_bin_dir, group_app_paths(packages))
+    man_paths: Final[list[Path]] = [path for package in packages for path in package.man_paths_to_expose]
     for man_section in MAN_SECTIONS:
         owned |= get_exposed_man_paths_for_package(venv.man_path / man_section, local_man_dir / man_section, man_paths)
     completion_paths: Final[dict[str, list[Path]]] = group_resource_paths(
-        (path.name, path) for package in venv.package_metadata.values() for path in package.completion_paths_to_expose
+        (path.name, path) for package in packages for path in package.completion_paths_to_expose
     )
     for completion_section in COMPLETION_SECTIONS:
         owned |= get_exposed_paths_for_package(
