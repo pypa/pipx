@@ -36,12 +36,16 @@ handles three kinds:
 -  manual pages, into ``PIPX_MAN_DIR`` (default ``~/.local/share/man/man[1-9]``);
 -  shell completion scripts, into ``PIPX_COMPLETION_DIR`` (default ``~/.local/share``).
 
-pipx skips app names that could shadow a standard-library module. It also skips ``pyvenv.cfg``, ``pybuilddir.txt``,
-``lib`` and names ending in ``._pth`` because CPython can use those names at startup.
-
 pipx symlinks each resource into place. On Windows it copies the file instead when the target directory does not
 support symlinks. As long as ``PIPX_BIN_DIR`` is on your ``PATH`` the commands are available globally, and on systems
 with ``man`` support the pages are too.
+
+pipx reserves ``pyvenv.cfg``, ``pybuilddir.txt``, ``lib``, and names ending in ``._pth`` when exposing apps. Rename an
+affected script or entry point in the package. If an earlier version of pipx exposed an affected app in
+``PIPX_BIN_DIR``, confirm it belongs to that package before removing the existing link or copy.
+
+On Windows, pipx recognizes copied launchers by comparing the interpreter directory in the launcher with the
+environment's path. This comparison works for environments on a network share as well as on a local drive.
 
 pipx records what it installed and exposed in a per-venv ``pipx_metadata.json`` file. Later commands (``upgrade``,
 ``reinstall``, ``expose``) read it to reproduce the same state. When an upgrade or reinstall changes the resources a

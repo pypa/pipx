@@ -214,6 +214,14 @@ def test_pipx_metadata_file_keeps_only_recordable_venv_args(
     assert read_payload(payload).venv_args == ["--system-site-packages"]
 
 
+def test_pipx_metadata_file_keeps_empty_recorded_path(
+    payload: dict[str, JsonValue], read_payload: Callable[[dict[str, JsonValue]], PipxMetadata]
+) -> None:
+    _main_package(payload)["pip_args"] = ["--find-links="]
+
+    assert read_payload(payload).main_package.pip_args == ["--find-links="]
+
+
 def test_pipx_metadata_file_warns_about_ignored_venv_args(
     payload: dict[str, JsonValue],
     read_payload: Callable[[dict[str, JsonValue]], PipxMetadata],

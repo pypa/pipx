@@ -29,6 +29,8 @@ from pipx.redact import redact_url_credentials
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pytest_mock import MockerFixture
+
 
 @pytest.mark.usefixtures("installed_pycowsay")
 def test_inject_json(capsys: pytest.CaptureFixture[str]) -> None:
@@ -420,6 +422,28 @@ def test_inject_include_apps_with_suffix() -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_path_recovers_built_name_from_the_direct_url_this_install_wrote(
+    mocker: MockerFixture, empty_project_wheel: Path, project_ignoring_project_table: Path
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project_wheel)])
+    mocker.patch("pipx.commands.inject.package_name_from_spec", autospec=True, return_value="not-the-built-name")
+
+    assert not run_pipx_cli([
+        "inject",
+        "--include-apps",
+        "--backend",
+        "pip",
+        "empty-project",
+        str(project_ignoring_project_table),
+    ])
+
+    assert (
+        list(PipxMetadata(CTX.venvs / "empty-project").injected_packages),
+        (CTX.bin_dir / app_name("realapp")).exists(),
+    ) == (["real-pkg"], True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_local_project_uses_built_name_when_backend_ignores_project_table(
     empty_project_wheel: Path, project_ignoring_project_table: Path
 ) -> None:
@@ -582,6 +606,67 @@ def test_inject_with_req_file(
         f"Injecting packages: {[spec for _, spec in packages]!r}" in caplog.text,
         set(_INJECTED_PACKAGE_PATTERN.findall(capsys.readouterr().out)),
     ) == (True, {pkg for pkg, _ in packages})
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_inject_req_file_with_byte_order_mark(tmp_path: Path) -> None:
+    (req_file := tmp_path / "inject-requirements.txt").write_text(f"{PKG['black']['spec']}\n", encoding="utf-8-sig")
+
+    assert not run_pipx_cli(["inject", "pycowsay", "--requirement", str(req_file)])
+
+    assert list(PipxMetadata(CTX.venvs / "pycowsay").injected_packages) == ["black"]
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        pytest.param(lambda _: None, id="missing"),
+        pytest.param(Path.mkdir, id="directory"),
+        pytest.param(lambda path: path.write_bytes(b"\xe9\n"), id="not-utf-8"),
+    ],
+)
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_inject_reports_unreadable_req_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], create: Callable[[Path], None]
+) -> None:
+    create(req_file := tmp_path / "inject-requirements.txt")
+
+    assert run_pipx_cli(["inject", "pycowsay", "--requirement", str(req_file)])
+
+    assert "Cannot read requirements file" in capsys.readouterr().err
+
+
+def test_inject_bad_requirements_leaves_packages_unchanged(
+    installed_pycowsay: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (valid := tmp_path / "valid.txt").write_text(f"{PKG['black']['spec']}\n", encoding="utf-8")
+    (invalid := tmp_path / "truncated requirements file.txt").write_bytes(b"\xef\xbb")
+    capsys.readouterr()
+
+    assert (
+        run_pipx_cli([
+            "inject",
+            installed_pycowsay.name,
+            "--output",
+            "json",
+            "--requirement",
+            str(valid),
+            "--requirement",
+            str(invalid),
+        ])
+        == 1
+    )
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert (
+        result["command"],
+        result["status"],
+        result["errors"][0]["code"],
+        result["errors"][0]["message"].startswith(f"Cannot read requirements file {invalid}:"),
+        captured.err,
+        PipxMetadata(installed_pycowsay).injected_packages,
+    ) == (["inject"], "error", "pipx_error", True, "", {})
 
 
 @pytest.mark.usefixtures("installed_pycowsay")

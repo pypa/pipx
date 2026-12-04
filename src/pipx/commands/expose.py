@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
-from pipx.commands.common import drop_copies_claimed_elsewhere, expose_package_resources, get_venv_resource_paths
+from pipx.commands.common import (
+    drop_copies_claimed_elsewhere,
+    expose_package_resources,
+    get_venv_resource_paths,
+    is_venv_resource_path,
+)
 from pipx.paths import CTX
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import safe_unlink
@@ -46,7 +51,16 @@ def _set_exposure(
 
     venv: Final[Venv] = Venv(venv_dir, verbose=verbose)
     if venv.pipx_metadata.main_package.package is None:
-        return _failure(command, venv.name, f"pipx cannot read metadata for package {venv.name}")
+        error = f"pipx cannot read metadata for package {venv.name}"
+    elif enabled and (outside := _outside_resource(venv)) is not None:
+        error = (
+            f"{venv.name}: recorded resource path is outside its environment directory: {str(outside)!r}. "
+            "Reinstall the package in this store to refresh its recorded paths."
+        )
+    else:
+        error = None
+    if error is not None:
+        return _failure(command, venv.name, error)
     if not enabled and not venv.pipx_metadata.exposure_enabled:
         return _success(command, venv.name, _ExposureStatus.UNEXPOSED, f"{venv.name}: already unexposed")
 
@@ -110,6 +124,20 @@ def _failure(command: tuple[str, ...], environment: str, error: str) -> Operatio
         exit_code=ExitCode(1),
         errors=(OperationError(code="environment_expose_failed", message=error, environment=environment),),
     )
+
+
+def _outside_resource(venv: Venv) -> Path | None:
+    completion_dirs = tuple(venv.man_path.parent / section for section in COMPLETION_SECTIONS)
+    for package in venv.package_metadata.values():
+        for paths, directories in (
+            (package.app_paths_to_expose, (venv.bin_path,)),
+            (package.man_paths_to_expose, (venv.man_path,)),
+            (package.completion_paths_to_expose, completion_dirs),
+        ):
+            for path in paths:
+                if not any(is_venv_resource_path(path, directory, venv.root) for directory in directories):
+                    return path
+    return None
 
 
 def _success(

@@ -101,7 +101,7 @@ from pipx.options import (
     UninjectOptions,
     UpgradeOptions,
 )
-from pipx.package_specifier import valid_pypi_name
+from pipx.package_specifier import reject_empty_path_options, valid_pypi_name
 from pipx.paths import (
     CTX,
     DEFAULT_PIPX_BIN_DIR,
@@ -2291,6 +2291,8 @@ def get_pip_args(args: argparse.Namespace) -> list[str]:
     if getattr(args, "editable", False):
         pip_args.append("--editable")
     reject_empty_index(pip_args)
+    if pip_args:
+        reject_empty_path_options(pip_args)
     return pip_args
 
 

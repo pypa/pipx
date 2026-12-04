@@ -101,6 +101,8 @@ A bare filename is ambiguous: pipx runs it as a local file when the file exists,
 A requirement with a version, extras, an environment marker or a direct URL always selects the package, even when the
 working directory contains a file with the same name. Use ``--path`` or an explicit relative path to run such a file.
 
+Prefix a relative script path that starts with a dash with ``./``, as in ``pipx run --path ./-helper.py``.
+
 Scripts can declare dependencies with :pep:`723` inline metadata; pipx installs them into the temporary environment. See
 :doc:`Run scripts <../how-to/run-scripts>`.
 
@@ -143,7 +145,10 @@ List installed packages and their apps:
        package pipx 1.4.3, installed using Python 3.12.0
         - pipx
 
-Narrow the output or change the format; the package filter works with every format:
+Text output displays non-printable characters in names and versions as escape sequences. The JSON snapshot stores the
+original values.
+
+Use the package filter with any output format:
 
 .. code-block:: bash
 
@@ -189,6 +194,7 @@ replace the recorded options.
 pipx skips the recorded interpreter, says why, and uses the default Python when that interpreter is gone, sits inside a
 virtual environment, or, on Unix, can be changed by another account through the file or a directory above it. Pass
 ``--python`` to pick one yourself.
+Group write permissions count here, as they do for :doc:`recorded installer options <metadata>`.
 
 Up to eight environments install at once, with their output printed in snapshot order:
 
