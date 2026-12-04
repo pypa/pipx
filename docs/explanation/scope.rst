@@ -76,6 +76,8 @@ checks and repairs belong in commands that the user invokes for those purposes.
 directory. This behavior predates the scope above and conflicts with the directory-discovery boundary. New features must
 not use it as a model; the project should deprecate and remove it in a separate change.
 
+Pipx adds the package's ``lib`` directory to the app's import path. The app runs from the caller's working directory.
+
 ********************
  Choose another tool
 ********************

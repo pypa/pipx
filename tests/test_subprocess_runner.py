@@ -18,7 +18,7 @@ import pytest
 from harness import SKIP_IF_WINDOWS
 from pipx.fanout import fan_out
 from pipx.redact import redact_url_credentials
-from pipx.subprocess_runner import exec_app, get_site_packages, run_subprocess, subprocess_post_check
+from pipx.subprocess_runner import exec_app, get_site_packages, run_pypackage_bin, run_subprocess, subprocess_post_check
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -59,6 +59,23 @@ def test_exec_app_preserves_stream_encoding_on_windows(mocker: MockerFixture, mo
         exec_app(["python"], dict(_STREAM_ENCODING))
 
     assert {name: run.call_args.kwargs["env"][name] for name in _STREAM_ENCODING} == _STREAM_ENCODING
+
+
+def test_pypackage_launcher_adds_only_its_library_to_the_import_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    bin_path: Final[Path] = Path("__pypackages__") / "3.14" / "lib" / "bin" / "demo"
+    bin_path.parent.mkdir(parents=True)
+    bin_path.touch()
+    launch: Final[MockType] = mocker.patch("pipx.subprocess_runner.exec_app", autospec=True, side_effect=RuntimeError)
+
+    with pytest.raises(RuntimeError):
+        run_pypackage_bin(bin_path, ["--help"])
+
+    launch.assert_called_once_with(
+        [str(bin_path.resolve()), "--help"], extra_python_paths=[str(bin_path.parent.parent)]
+    )
 
 
 def test_subprocess_keyring_provider_defaults_to_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
