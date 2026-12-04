@@ -16,6 +16,7 @@ from harness import (
     PIPX_METADATA_LEGACY_VERSIONS,
     SKIP_IF_WINDOWS,
     app_name,
+    drop_extra_app,
     mock_legacy_venv,
     module_version,
     run_pipx_cli,
@@ -484,6 +485,22 @@ def test_reinstall_removes_stale_apps_after_success(capsys: pytest.CaptureFixtur
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
     assert (stale_exposed_path.exists(), stale_exposed_path.is_symlink()) == (False, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_summary_omits_an_app_the_rebuild_dropped(
+    two_app_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    drop_extra_app(two_app_project)
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["reinstall", "empty-project"])
+
+    assert (
+        sorted(path.name for path in CTX.bin_dir.iterdir()),
+        "empty-project-extra" in capsys.readouterr().out,
+    ) == ([app_name("empty-project")], False)
 
 
 @pytest.mark.parametrize(

@@ -1341,9 +1341,14 @@ def _get_exposed_resource_names(
         if new_install
         else tuple(metadata for metadata in venv.package_metadata.values() if metadata.exposure.include_apps)
     )
+    # a symlink tells which environment it points into but not which package, and a reinstall clears the links of
+    # dropped apps only after its summary, so keep the names the packages expose
+    app_paths: Final[dict[str, list[Path]]] = group_app_paths(resource_packages)
+    app_names: Final[set[str]] = {os.path.normcase(name) for name in app_paths}
     exposed_binary_names: Final[list[str]] = sorted(
         path.name
-        for path in get_exposed_paths_for_package(venv.bin_path, CTX.bin_dir, group_app_paths(resource_packages))
+        for path in get_exposed_paths_for_package(venv.bin_path, CTX.bin_dir, app_paths)
+        if os.path.normcase(path.name) in app_names
     )
     unavailable_binary_names: Final[list[str]] = sorted({
         add_suffix(name, package_metadata.exposure.suffix)
@@ -1351,10 +1356,12 @@ def _get_exposed_resource_names(
         if not exposed_app_names(name, package_metadata.exposure.suffix) & set(exposed_binary_names)
     })
     man_paths: Final[list[Path]] = [path for metadata in resource_packages for path in metadata.man_paths_to_expose]
+    man_names: Final[set[str]] = {os.path.normcase(Path(path.parent.name) / path.name) for path in man_paths}
     exposed_man_pages: Final[list[str]] = sorted(
         str(Path(path.parent.name) / path.name)
         for man_section in MAN_SECTIONS
         for path in get_exposed_man_paths_for_package(venv.man_path / man_section, CTX.man_dir / man_section, man_paths)
+        if os.path.normcase(Path(path.parent.name) / path.name) in man_names
     )
     unavailable_man_pages: Final[list[str]] = sorted(set(package_metadata.resources.man_pages) - set(exposed_man_pages))
     return _ExposedResourceNames(

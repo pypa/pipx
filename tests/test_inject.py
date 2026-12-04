@@ -412,6 +412,25 @@ def test_inject_include_apps() -> None:
     assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], "--include-deps"])
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_include_apps_summary_lists_only_the_injected_package(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], "--include-apps"])
+
+    listed: Final[set[str]] = {line.strip() for line in capsys.readouterr().out.splitlines()}
+    assert (
+        f"- {app_name('black')}" in listed,
+        f"- {app_name('pycowsay')}" in listed,
+        "- man6/pycowsay.6" in listed,
+    ) == (
+        True,
+        False,
+        False,
+    )
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "capsys")
 def test_inject_include_apps_with_suffix() -> None:
     assert not run_pipx_cli(["install", "pycowsay", "--suffix=_x"])
