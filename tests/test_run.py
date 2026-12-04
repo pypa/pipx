@@ -1490,6 +1490,26 @@ def test_run_script_interrupted_venv_creation_expires_cache(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_rebuilds_venv_a_kill_left_unfinished(
+    inline_script: Path, mocker: MockerFixture, capfd: pytest.CaptureFixture[str]
+) -> None:
+    mocker.patch("os.execvpe", autospec=True, side_effect=execvpe_via_subprocess)
+    run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
+    [venv_dir] = [path for path in CTX.venv_cache.iterdir() if path.is_dir()]
+    # SIGKILL runs no handler, so the environment stays as the installer left it: unfinished, with a dependency missing
+    (venv_dir / "pipx_unfinished").touch()
+    for installed in venv_dir.rglob("pycowsay*"):
+        if installed.is_dir():
+            shutil.rmtree(installed)
+        else:
+            installed.unlink()
+
+    run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
+
+    assert capfd.readouterr().out.splitlines()[-1] == "installed"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_run_package_install_failure_expires_cache(package_cache_dir: Path) -> None:
     # the find links carry a current pip: when this test builds the session's shared libs, a bare --no-index would
     # fail their pip reinstall and leave the base interpreter's bundled pip for later tests on this worker

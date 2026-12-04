@@ -16,6 +16,7 @@ __lazy_modules__ = [
     "pipx.backends.registry",
     "pipx.commands.common",
     "pipx.commands.run_uv",
+    "pipx.commands.transaction",
     "pipx.options",
     "pipx.package_specifier",
     "pipx.paths",
@@ -57,6 +58,7 @@ from pipx.backends import UV
 from pipx.backends.registry import resolve_backend_name
 from pipx.commands.common import package_name_from_spec
 from pipx.commands.run_uv import run_script_via_uv_run, run_via_uv_tool_run
+from pipx.commands.transaction import is_unfinished, marked_unfinished
 from pipx.options import ExposureOptions
 from pipx.package_specifier import absolute_path_pip_args, resolve_local_path
 from pipx.paths import CTX
@@ -590,9 +592,13 @@ def _run_managed_script(
     )
 
     def install_dependencies(run_venv_dir: Path) -> None:
-        if run_venv_dir.exists():
+        if run_venv_dir.exists() and not is_unfinished(run_venv_dir):
             _LOGGER.info("Reusing cached venv %s", run_venv_dir)
             return
+        if run_venv_dir.exists():
+            # a build killed before it marked itself finished leaves a directory that looks usable
+            _LOGGER.info("Removing unfinished cached venv %s", run_venv_dir)
+            rmdir(run_venv_dir)
         venv: Final[Venv] = Venv(run_venv_dir, python=python, verbose=options.verbose, backend=options.backend)
         venv.check_upgrade_shared_libs(pip_args=pip_args, verbose=options.verbose)
         install_args = list(pip_args)
@@ -600,9 +606,12 @@ def _run_managed_script(
             install_args.append("--refresh")
         if resolved_backend == UV and not options.use_cache and "--no-cache" not in install_args:
             install_args.append("--no-cache")
+        run_venv_dir.mkdir(parents=True, exist_ok=True)
         try:
-            venv.create_venv(options.venv_args, pip_args)
-            venv.install_unmanaged_packages(script_requirements, install_args, cooldown_days=options.cooldown.days)
+            # a kill leaves the mark behind, so the next run rebuilds instead of running in a half-built venv
+            with marked_unfinished(run_venv_dir):
+                venv.create_venv(options.venv_args, pip_args)
+                venv.install_unmanaged_packages(script_requirements, install_args, cooldown_days=options.cooldown.days)
         except (OSError, PipxError, KeyboardInterrupt):
             # expire the cache so the next run reinstalls the requirements instead of reusing a broken venv
             (run_venv_dir / _VENV_EXPIRED_FILENAME).touch()
