@@ -90,7 +90,7 @@ class PipBackend(Backend):
         self._drop_site_config(venv_python.parent.parent)
         process: Final[CompletedProcess[str]] = run_subprocess(
             [str(venv_python), "-m", "pip", "--no-input", "install", "--upgrade", *pip_args, "pip"],
-            run_dir=str(venv_python.parent.parent),
+            run_dir=str(CTX.home),
         )
         subprocess_post_check(process)
 
@@ -184,7 +184,7 @@ class PipBackend(Backend):
                 cmd,
                 log_stdout=not log_pip_errors,
                 log_stderr=not log_pip_errors,
-                run_dir=str(venv_root),
+                run_dir=str(CTX.home),
                 stream_output=verbose,
             ),
             pip_args=pip_args,
@@ -339,7 +339,7 @@ class PipBackend(Backend):
                     *index_args,
                     *(f"--exclude={name}" for name in exclude),
                 ],
-                run_dir=str(venv_root),
+                run_dir=str(CTX.home),
             ),
             pip_args=index_args,
             verbose=False,
