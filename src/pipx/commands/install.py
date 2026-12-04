@@ -287,6 +287,22 @@ def _translate_recorded_pip_args(
     return [[*translated, *pip_args] for translated, _ in translations]
 
 
+def _resolve_cooldown(
+    lock_file: Path | None,
+    requested: CooldownOptions,
+    stored: int | None,
+    *,
+    modifies_existing: bool,
+) -> int | None:
+    if modifies_existing and lock_file is not None and requested.cli_days is not None:
+        msg = "--cooldown cannot modify a locked environment"
+        raise PipxError(msg)
+    if lock_file is not None:
+        return None
+    # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
+    return _first_cooldown(requested.cli_days, requested.env_days, stored)
+
+
 def _snapshot_interpreter(venv_dir: Path, metadata: PipxMetadata, options: InstallOptions) -> tuple[str | None, bool]:
     environment: Final[EnvironmentOptions] = options.environment
     recorded: Final[str | None] = (
@@ -333,22 +349,6 @@ def _distrusted_interpreter(python: Path) -> str | None:
     if (location := changeable_by_others(python) or changeable_by_others(resolved)) is not None:
         return f"another account can change {location}"
     return None
-
-
-def _resolve_cooldown(
-    lock_file: Path | None,
-    requested: CooldownOptions,
-    stored: int | None,
-    *,
-    modifies_existing: bool,
-) -> int | None:
-    if modifies_existing and lock_file is not None and requested.cli_days is not None:
-        msg = "--cooldown cannot modify a locked environment"
-        raise PipxError(msg)
-    if lock_file is not None:
-        return None
-    # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
-    return _first_cooldown(requested.cli_days, requested.env_days, stored)
 
 
 def install(
