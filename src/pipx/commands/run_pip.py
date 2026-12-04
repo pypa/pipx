@@ -56,14 +56,20 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
     with preserve_venv(venv_dir, enabled=runs_from_venv(venv_dir)):
         exit_code: Final[ExitCode] = venv.run_pip_get_exit_code(pip_args)
     if exit_code == 0:
-        _sync_main_package_metadata_after_runpip_install(venv, pip_args, index_args)
+        _sync_package_metadata_after_runpip_install(venv, pip_args, index_args)
     return exit_code
 
 
-def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str], index_args: list[str]) -> None:
+def _sync_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str], index_args: list[str]) -> None:
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     if main_package.package is None:
         return
+    # the main package and the injected ones each keep a record that upgrade and reinstall replay
+    recorded: Final[dict[str, tuple[str, PackageInfo, bool]]] = {
+        canonicalize_name(name): (name, package, False)
+        for name, package in venv.pipx_metadata.injected_packages.items()
+    }
+    recorded[canonicalize_name(main_package.package)] = (main_package.package, main_package, True)
 
     for package_spec, editable in install_specs(pip_args[1:]) if pip_args[:1] == ["install"] else []:
         package_name = package_name_from_spec(
@@ -73,21 +79,20 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
             verbose=venv.verbose,
             backend=BackendOptions(cli=venv.backend_name),
         )
-        if canonicalize_name(package_name) != canonicalize_name(main_package.package):
+        if (record := recorded.get(canonicalize_name(package_name))) is None:
             continue
-
+        name, package, is_main_package = record
         venv.update_package_metadata(
-            package_name=main_package.package,
+            package_name=name,
             package_or_url=package_spec,
-            pip_args=_updated_main_package_pip_args(main_package.pip_args, index_args, editable=editable),
-            exposure=main_package.exposure,
-            is_main_package=True,
-            pinned=main_package.pinned,
+            pip_args=_updated_pip_args(package.pip_args, index_args, editable=editable),
+            exposure=package.exposure,
+            is_main_package=is_main_package,
+            pinned=package.pinned,
         )
-        return
 
 
-def _updated_main_package_pip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
+def _updated_pip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
     pip_args = [arg for arg in existing_pip_args if arg not in {"-e", "--editable"}]
     # Upgrade and reinstall must use the same indexes as the latest install.
     if index_args:

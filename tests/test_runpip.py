@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, run_pipx_cli, write_wheel
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.venv import Venv
@@ -204,3 +204,21 @@ def test_runpip_relative_find_links_survive_reinstall(
     monkeypatch.chdir(CTX.home)
 
     assert not run_pipx_cli(["reinstall", "empty-project"])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_install_refreshes_injected_package_metadata(tmp_path: Path) -> None:
+    old_index: Final[Path] = tmp_path / "old"
+    new_index: Final[Path] = tmp_path / "new"
+    for name in ("tool", "plug"):
+        write_wheel(old_index, name, "1.0")
+        write_wheel(new_index, name, "2.0")
+    assert not run_pipx_cli(["install", str(old_index / "tool-1.0-py3-none-any.whl")])
+    assert not run_pipx_cli(["inject", f"--pip-args=--no-index --find-links {old_index}", "tool", "plug"])
+
+    new_args: Final[list[str]] = ["--no-index", "--find-links", str(new_index)]
+    assert not run_pipx_cli(["runpip", "tool", "install", "--upgrade", *new_args, "tool", "plug"])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    records: Final[list[PackageInfo]] = [metadata.main_package, metadata.injected_packages["plug"]]
+    assert [(record.package_version, record.pip_args) for record in records] == [("2.0", new_args)] * 2
