@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -639,6 +640,23 @@ def test_expose_app_refuses_win32_trailing_dot_shadow(
     expose_resources_globally("app", tmp_path / "bin", [app_path], force=False)
 
     assert any((tmp_path / "bin").glob("*")) is exposed
+
+
+_SIMPLINT: Final[str | None] = shutil.which("simplint")
+
+
+@pytest.mark.skipif(_SIMPLINT is None, reason="simplint is not installed")
+def test_common_module_passes_simplint(root: Path) -> None:
+    # the required hooks job runs simplint, so its findings must not accumulate in the module that owns the check
+    result: Final[subprocess.CompletedProcess[str]] = subprocess.run(
+        [_SIMPLINT or "simplint", "check", "src/pipx/commands/common.py"],
+        check=False,
+        capture_output=True,
+        cwd=root,
+        text=True,
+    )
+
+    assert (result.returncode, "single-caller-helper" in result.stdout) == (0, False), result.stdout
 
 
 @SKIP_IF_WINDOWS
