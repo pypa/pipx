@@ -1129,6 +1129,19 @@ def _split_index_options(
     return index_args, other_args
 
 
+def find_links_locations(pip_args: list[str]) -> list[str]:
+    """Return the locations supplied by ``--find-links`` before the option terminator.
+
+    :param pip_args: arguments for pip.
+    :returns: the supplied locations in command-line order.
+    """
+    return [
+        argument.value
+        for argument in takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
+        if argument.name in {"-f", "--find-links"} and argument.value
+    ]
+
+
 def extract_index_connection_options(pip_args: list[str]) -> list[str]:
     """Select index and connection options for an update check.
 
@@ -1195,6 +1208,7 @@ __all__ = [
     "changeable_recorded_source",
     "extract_index_connection_options",
     "extract_index_options",
+    "find_links_locations",
     "fix_package_name",
     "get_extras",
     "install_specs",

@@ -2306,6 +2306,7 @@ def test_install_skip_maintenance_without_index(
 ) -> None:
     (wheelhouse := tmp_path / "wheelhouse").mkdir()
     wheel: Final[str | Path] = shutil.copy2(next(package_cache_dir.glob("pycowsay-*.whl")), wheelhouse)
+    shutil.copy2(next(package_cache_dir.glob("pip-26.2.2-*.whl")), wheelhouse)
 
     assert not run_pipx_cli([
         "install",
