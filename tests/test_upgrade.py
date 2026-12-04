@@ -379,8 +379,14 @@ def test_upgrade_repairs_locked_venv_with_cooldown(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_all_repairs_then_skips_editable_venv(empty_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert not run_pipx_cli(["install", "--editable", str(empty_project)])
+@pytest.mark.parametrize(
+    "editable",
+    [pytest.param(["--editable"], id="pipx-flag"), pytest.param(["--pip-args=-e"], id="raw-short")],
+)
+def test_upgrade_all_repairs_then_skips_editable_venv(
+    empty_project: Path, capsys: pytest.CaptureFixture[str], editable: list[str]
+) -> None:
+    assert not run_pipx_cli(["install", *editable, str(empty_project)])
     venv_dir: Final[Path] = CTX.venvs / "empty-project"
     marker: Final[Path] = venv_dir / "pipx_unfinished"
     marker.touch()
