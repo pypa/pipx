@@ -225,12 +225,24 @@ def get_default_python() -> str:
     """Return the path of the default Python interpreter.
 
     :returns: the path of the interpreter.
+    :raises InterpreterResolutionError: when ``PIPX_DEFAULT_PYTHON`` does not select an available interpreter.
     """
     if not (python := get_environment_value("PIPX_DEFAULT_PYTHON")):
         if WINDOWS:
             return _find_default_windows_python()
         return str(Path(sys.executable).resolve())
-    return _resolve_python(python)
+    if _has_path_separator(python) and (path := Path(python)).is_file():
+        return str(path.resolve())
+    if found := _python_command(python):
+        return found
+    if not WINDOWS and (found := _find_unix_command_python(python)):
+        return found
+    try:
+        if found := find_py_launcher_python(python):
+            return found
+    except (subprocess.CalledProcessError, FileNotFoundError) as error:
+        raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python) from error
+    raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python)
 
 
 def _find_default_windows_python() -> str:
@@ -261,15 +273,6 @@ def has_venv() -> bool:
     :returns: whether the module is available.
     """
     return find_spec("venv") is not None
-
-
-def _resolve_python(python: str) -> str:
-    if _has_path_separator(python) and (path := Path(python)).is_file():
-        return str(path.resolve())
-    try:
-        return find_python_interpreter(python, FetchPythonOptions.NEVER)
-    except InterpreterResolutionError as error:
-        raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python) from error
 
 
 def recordable_interpreter(python: Path) -> Path | None:
