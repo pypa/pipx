@@ -6,9 +6,10 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, app_name, drop_extra_app, file_or_symlink, run_pipx_cli
+from pipx.commands import common
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PipxMetadata
+from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
@@ -31,6 +32,37 @@ if TYPE_CHECKING:
 def test_runpip(scope_args: list[str], pip_command: str) -> None:
     assert not run_pipx_cli(["install", *scope_args, "pycowsay"])
     assert not run_pipx_cli(["runpip", *scope_args, "pycowsay", pip_command])
+
+
+@pytest.mark.parametrize(
+    "pip_args",
+    [
+        pytest.param(["list"], id="list"),
+        pytest.param(["install", "--upgrade", "pycowsay"], id="same-exposed-apps"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_ignores_unavailable_man_section_when_apps_are_unchanged(
+    pip_args: list[str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capfd.readouterr()
+    (CTX.man_dir / "man1").touch()
+
+    assert not run_pipx_cli(["runpip", "pycowsay", *pip_args])
+
+    assert "pycowsay" in capfd.readouterr().out
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_install_keeps_launchers_without_metadata() -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    metadata: Final[Path] = CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME
+    metadata.unlink()
+
+    assert not run_pipx_cli(["runpip", "pycowsay", "install", "--upgrade", "pycowsay"])
+
+    assert (metadata.exists(), (CTX.bin_dir / app_name("pycowsay")).is_file()) == (False, True)
 
 
 @pytest.mark.parametrize(
@@ -96,6 +128,105 @@ def test_runpip_install_records_editable_spelling(
 
     main_package: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
     assert (main_package.package_or_url, main_package.pip_args) == (str(empty_project.resolve()), ["--editable"])
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_install_removes_dropped_app(two_app_project: Path, backend: str) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, str(two_app_project)])
+    assert (CTX.bin_dir / app_name("empty-project-extra")).is_file()
+    drop_extra_app(two_app_project)
+    (CTX.man_dir / "man1").touch()
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
+
+    main_package: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert (main_package.apps_to_expose, sorted(path.name for path in CTX.bin_dir.iterdir())) == (
+        [app_name("empty-project")],
+        [app_name("empty-project")],
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("app_names", "suffix", "exposed_names"),
+    [
+        pytest.param(
+            ("empty-project.py", "empty-project-extra.py"),
+            "@tag",
+            ("empty-project@tag.py", "empty-project-extra@tag.py"),
+            id="legacy-names",
+        ),
+        pytest.param(("tool.py2", "tool2.py"), "2", ("tool.py22", "tool2.py2"), id="legacy-name-collision"),
+        pytest.param(("tool2.py", "tool.py2"), "2", ("tool22.py", "tool2.py2"), id="current-name-collision"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_install_removes_only_dropped_suffixed_links(
+    two_app_project: Path, app_names: tuple[str, str], suffix: str, exposed_names: tuple[str, str]
+) -> None:
+    pyproject: Final[Path] = two_app_project / "pyproject.toml"
+    retained_app, dropped_app = app_names
+    extra_entry: Final[str] = f'scripts."{dropped_app}" = "empty_project.main:cli"\n'
+    pyproject.write_text(
+        pyproject
+        .read_text(encoding="utf-8")
+        .replace('scripts.empty-project-extra = "empty_project.main:cli"\n', extra_entry)
+        .replace("scripts.empty-project =", f'scripts."{retained_app}" ='),
+        encoding="utf-8",
+    )
+    assert not run_pipx_cli(["install", f"--suffix={suffix}", str(two_app_project)])
+    retained: Final[Path] = (CTX.bin_dir / f"{retained_app}{suffix}").rename(CTX.bin_dir / exposed_names[0])
+    dropped: Final[Path] = (CTX.bin_dir / f"{dropped_app}{suffix}").rename(CTX.bin_dir / exposed_names[1])
+    pyproject.write_text(
+        pyproject
+        .read_text(encoding="utf-8")
+        .replace('version = "0.1.0"', 'version = "0.2.0"')
+        .replace(extra_entry, ""),
+        encoding="utf-8",
+    )
+
+    assert not run_pipx_cli(["runpip", f"empty-project{suffix}", "install", "--upgrade", str(two_app_project)])
+
+    assert (retained.is_file(), file_or_symlink(dropped)) == (True, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_preserves_a_replaced_link_to_another_app_in_the_environment(two_app_project: Path) -> None:
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    replacement: Final[Path] = CTX.bin_dir / "empty-project-extra"
+    original: Final[Path] = (CTX.bin_dir / "empty-project").resolve()
+    replacement.unlink()
+    replacement.symlink_to(original)
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
+
+    assert replacement.readlink() == original
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_removes_a_dropped_static_launcher_copy(two_app_project: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    venv: Final[Venv] = Venv(CTX.venvs / "empty-project")
+    name: Final[str] = app_name("empty-project-extra")
+    source: Final[Path] = venv.bin_path / name
+    destination: Final[Path] = CTX.bin_dir / name
+    source.write_bytes(b"example launcher\n")
+    destination.write_bytes(source.read_bytes())
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
+
+    assert not file_or_symlink(destination)
 
 
 _NEW_INDEX: Final[tuple[str, ...]] = ("--no-index", "--find-links", "{new}")
