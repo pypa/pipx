@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS
+from harness import SKIP_IF_WINDOWS, run_pipx_cli, write_wheel
 from pipx.backends import PIP, UV
 from pipx.package_specifier import (
     absolute_path_pip_args,
@@ -20,6 +21,8 @@ from pipx.package_specifier import (
     trusted_recorded_pip_args,
     with_recorded_index,
 )
+from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -160,6 +163,57 @@ def test_absolute_path_pip_args_resolves_spelling(tmp_path: Path, pip_args: list
     base: Final[Path] = tmp_path.resolve()
 
     assert absolute_path_pip_args(pip_args, base) == [token.format(base=base, sep=os.sep) for token in expected]
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(["--index", "./simple"], ["--index", "{uri}/simple"], id="relative-path"),
+        pytest.param(["--index=repo=index/simple"], ["--index=repo={uri}/index/simple"], id="named-path"),
+        pytest.param(["--index=repo=simple"], ["--index=repo={uri}/simple"], id="named-single-component"),
+        pytest.param(
+            ["--index", "repo=./main configured ./extra"],
+            ["--index", "repo={uri}/main configured {uri}/extra"],
+            id="multiple-locations",
+        ),
+        pytest.param(
+            ["--index=repo=https://example.org/simple"], ["--index=repo=https://example.org/simple"], id="url"
+        ),
+        pytest.param(["--default-index", "configured"], ["--default-index", "configured"], id="configured-name"),
+        pytest.param(["--index-url", "./simple"], ["--index-url", "{uri}/simple"], id="pip-default-index"),
+        pytest.param(["--extra-index-url=./extra"], ["--extra-index-url={uri}/extra"], id="pip-extra-index"),
+        pytest.param(
+            ["--default-index=./simple", "--directory", "work"],
+            ["--default-index={uri}/simple", "--directory", "{base}{sep}work"],
+            id="explicit-directory",
+        ),
+    ],
+)
+def test_absolute_path_pip_args_keeps_uv_index_locations(
+    tmp_path: Path, pip_args: list[str], expected: list[str]
+) -> None:
+    base: Final[Path] = tmp_path.resolve() / "project folder"
+
+    assert absolute_path_pip_args(pip_args, base) == [
+        token.format(base=base, sep=os.sep, uri=base.as_uri()) for token in expected
+    ]
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_from_a_relative_uv_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "simple" / "mytool", "mytool", "1.0")
+    wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    assert not run_pipx_cli(["install", "--backend", "uv", "mytool", "--pip-args=--default-index=./simple"])
+
+    metadata = PipxMetadata(CTX.venvs / "mytool").main_package
+    assert (metadata.package_version, metadata.pip_args) == (
+        "1.0",
+        [f"--default-index={wheel.parent.parent.resolve().as_uri()}"],
+    )
 
 
 @pytest.mark.parametrize(
