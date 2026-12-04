@@ -58,8 +58,8 @@ one-at-a-time run. A failed environment does not stop the others. `pip <https://
 <https://github.com/astral-sh/uv>`__ cannot prompt for input, such as index credentials, during any pipx command other
 than ``pipx runpip``. Pass ``--verbose`` to upgrade them one at a time.
 
-Ctrl-C, ``SIGTERM`` or ``SIGHUP`` stops pipx from starting more upgrades, and pipx finishes the ones already in progress
-before it exits, since an upgrade cut short leaves an environment with a mix of old and new files. Press Ctrl-C again to
+Ctrl-C, ``SIGTERM``, ``SIGHUP`` or ``SIGQUIT`` stops pipx from starting more upgrades. pipx finishes those already in
+progress before it exits, since an interrupted upgrade can leave old and new files in the same environment. Press Ctrl-C again to
 stop those too. pipx then reports each environment it stopped mid-upgrade, ``pipx list`` flags it, and the next ``pipx
 upgrade-all``, ``pipx upgrade`` or ``pipx reinstall`` of it reinstalls it from its metadata. With ``--verbose`` the
 first Ctrl-C already stops the running upgrade.
@@ -143,8 +143,8 @@ until the ones before it finish, so it reads the same as a one-at-a-time run. Re
 expose, failed environments and credential prompts work as described for ``upgrade-all`` above. Pass ``--verbose`` to
 rebuild them one at a time and watch the pip or uv output as it happens.
 
-Ctrl-C, ``SIGTERM`` or ``SIGHUP`` stops the rebuilds in progress and restores each of those environments from its
-backup; the environments already rebuilt keep their new build.
+Ctrl-C, ``SIGTERM``, ``SIGHUP`` or ``SIGQUIT`` stops the rebuilds in progress and restores each of those environments from
+its backup. Environments that finished rebuilding keep their new build.
 
 Verify:
 
