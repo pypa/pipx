@@ -1,0 +1,1 @@
+``pipx reinstall-all`` refuses to rebuild an environment left under a non-canonical name by pipx 0.15.6.0 or earlier when an environment under the canonical name exists, instead of replacing that environment.

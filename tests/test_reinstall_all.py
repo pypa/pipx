@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -12,7 +13,7 @@ import time
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Any, Final, NoReturn
 
 import pytest
 
@@ -376,3 +377,32 @@ def test_reinstall_all_restores_running_venvs_on_sigint_to_pipx_alone(
     exit_code: Final[int] = run_pipx_cli(["reinstall-all"])
 
     assert (exit_code, [(venv_dir / "marker").exists() for venv_dir in venv_dirs]) == (1, [True] * len(venv_dirs))
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        pytest.param([], id="plain"),
+        pytest.param(["pin"], id="pinned"),
+        pytest.param(["skip"], id="skipped"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_all_refuses_legacy_name_of_another_venv(guard: list[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay", "--pip-args=--no-cache-dir"])
+    canonical_venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    legacy_venv_dir: Final[Path] = CTX.venvs / "PyCowsay"
+    if legacy_venv_dir.exists():
+        pytest.skip("the file system ignores case, so a legacy name cannot sit beside the canonical one")
+    shutil.copytree(canonical_venv_dir, legacy_venv_dir, symlinks=True)
+    legacy_record: Final[dict[str, Any]] = json.loads((legacy_venv_dir / PIPX_INFO_FILENAME).read_text())
+    legacy_record["main_package"]["pip_args"] = []
+    (legacy_venv_dir / PIPX_INFO_FILENAME).write_text(json.dumps(legacy_record))
+    if "pin" in guard:
+        assert not run_pipx_cli(["pin", "pycowsay"])
+    skip: Final[list[str]] = ["--skip", "pycowsay"] if "skip" in guard else []
+
+    assert run_pipx_cli(["reinstall-all", "--python", sys.executable, *skip])
+
+    assert json.loads((legacy_venv_dir / PIPX_INFO_FILENAME).read_text()) == legacy_record
+    assert PipxMetadata(canonical_venv_dir).main_package.pip_args == ["--no-cache-dir"]
