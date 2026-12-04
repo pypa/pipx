@@ -1,3 +1,2 @@
-The pip backend now runs ``pip install`` and ``pip list --outdated`` from the pipx home instead of the environment's
-root. pip looked up an index or requirement location as a relative path there first, so a data file a dependency had
-put in the environment could stand in for the index on a later ``upgrade``, ``inject`` or ``install --force``.
+Run pip's installs and outdated checks from the pipx home to avoid resolving sources against files installed in the
+environment. Relative index options passed as arguments continue to resolve from the environment directory.

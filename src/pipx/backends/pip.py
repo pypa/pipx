@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Final
 from packaging.version import InvalidVersion, Version
 
 from pipx.backends import PIP, Backend, OutdatedPackage
-from pipx.package_specifier import without_requirements
+from pipx.package_specifier import absolute_pip_index_paths, without_requirements
 from pipx.paths import CTX
 from pipx.redact import redact_command_line
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
@@ -87,9 +87,19 @@ class PipBackend(Backend):
         """
         # only venvs that ship their own pip (`pipx install pip`) reach this; shared-libs venvs upgrade through
         # shared_libs.upgrade
-        self._drop_site_config(venv_python.parent.parent)
+        venv_root: Final[Path] = venv_python.parent.parent
+        self._drop_site_config(venv_root)
         process: Final[CompletedProcess[str]] = run_subprocess(
-            [str(venv_python), "-m", "pip", "--no-input", "install", "--upgrade", *pip_args, "pip"],
+            [
+                str(venv_python),
+                "-m",
+                "pip",
+                "--no-input",
+                "install",
+                "--upgrade",
+                *absolute_pip_index_paths(pip_args, venv_root),
+                "pip",
+            ],
             run_dir=str(CTX.home),
         )
         subprocess_post_check(process)
@@ -177,7 +187,7 @@ class PipBackend(Backend):
             cmd.append("--no-dependencies")
         if verbose:
             cmd.append("--progress-bar=on")
-        cmd += [*pip_args, *requirements]
+        cmd += [*absolute_pip_index_paths(pip_args, venv_root), *requirements]
         self._drop_site_config(venv_root)
         process: Final[CompletedProcess[str]] = SHARED_LIBS.run_repairing_pip(
             lambda: run_subprocess(
@@ -336,7 +346,7 @@ class PipBackend(Backend):
                     "list",
                     "--outdated",
                     "--format=json",
-                    *index_args,
+                    *absolute_pip_index_paths(index_args, venv_root),
                     *(f"--exclude={name}" for name in exclude),
                 ],
                 run_dir=str(CTX.home),

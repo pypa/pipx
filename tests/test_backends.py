@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 import pytest
 
@@ -453,38 +453,44 @@ def test_uv_list_installed_not_required_uses_distribution_metadata(
 
 
 @pytest.mark.parametrize(
-    "run_pip",
+    ("run_pip", "work_dir"),
     [
         pytest.param(
             lambda _root, python: PipBackend().upgrade_packaging_libraries(python, []),
+            "home",
             id="upgrade-packaging-libraries",
         ),
         pytest.param(
             lambda root, python: PipBackend().install(
                 venv_root=root, venv_python=python, requirements=["demo"], pip_args=[], verbose=False
             ),
+            "home",
             id="install",
         ),
         pytest.param(
             lambda root, python: PipBackend().uninstall(
                 venv_root=root, venv_python=python, packages=["demo"], verbose=False
             ),
+            "venv",
             id="uninstall",
         ),
         pytest.param(
             lambda root, python: PipBackend().list_installed(venv_root=root, venv_python=python, not_required=False),
+            "caller",
             id="list-installed",
         ),
         pytest.param(
             lambda root, python: PipBackend().list_outdated(
                 venv_root=root, venv_python=python, index_args=[], exclude=[]
             ),
+            "home",
             id="list-outdated",
         ),
         pytest.param(
             lambda root, python: PipBackend().run_raw_pip(
                 venv_root=root, venv_python=python, args=["check"], verbose=False
             ),
+            "venv",
             id="run-raw-pip",
         ),
     ],
@@ -504,6 +510,8 @@ def test_pip_backend_starts_pip_without_site_config(
     tmp_path: Path,
     mocker: MockerFixture,
     caplog: pytest.LogCaptureFixture,
+    *,
+    work_dir: Literal["home", "venv", "caller"],
 ) -> None:
     (site_config := tmp_path / site_config_name).write_text("[install]\ntarget = ..\n", encoding="utf-8")
     seen_by_pip: Final[list[bool]] = []
@@ -514,11 +522,17 @@ def test_pip_backend_starts_pip_without_site_config(
         seen_by_pip.append(site_config.exists())
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr="")
 
-    mocker.patch("pipx.backends.pip.run_subprocess", autospec=True, side_effect=record)
+    run_subprocess: Final[MockType] = mocker.patch(
+        "pipx.backends.pip.run_subprocess", autospec=True, side_effect=record
+    )
 
     run_pip(tmp_path, tmp_path / "bin" / "python")
 
-    assert (seen_by_pip, f"Removing {site_config}" in caplog.text) == ([False], True)
+    assert (seen_by_pip, f"Removing {site_config}" in caplog.text, run_subprocess.call_args.kwargs.get("run_dir")) == (
+        [False],
+        True,
+        {"home": str(CTX.home), "venv": str(tmp_path), "caller": None}[work_dir],
+    )
 
 
 @pytest.fixture
@@ -538,7 +552,7 @@ def test_pip_backend_list_outdated_forwards_index_settings(
     result: Final[tuple[OutdatedPackage, ...]] = PipBackend().list_outdated(
         venv_root=tmp_path,
         venv_python=tmp_path / "bin" / "python",
-        index_args=["--index-url", "https://index.example/simple"],
+        index_args=["--index-url", "https://index.example/simple", "--extra-index-url=local-index"],
         exclude=["click", "pip"],
     )
 
@@ -553,6 +567,7 @@ def test_pip_backend_list_outdated_forwards_index_settings(
             "--format=json",
             "--index-url",
             "https://index.example/simple",
+            f"--extra-index-url={tmp_path.resolve() / 'local-index'}",
             "--exclude=click",
             "--exclude=pip",
         ],
