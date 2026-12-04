@@ -8,6 +8,7 @@ import pytest
 
 from pipx.package_specifier import (
     add_extras,
+    extract_index_connection_options,
     extract_index_options,
     fix_package_name,
     get_extras,
@@ -78,6 +79,45 @@ _ROOT: Final[Path] = Path(__file__).parents[1]
 )
 def test_extract_index_options(pip_args: list[str], expected: list[str]) -> None:
     assert extract_index_options(pip_args) == expected
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(
+            ["--no-cache-dir", "--proxy", "http://proxy.example:3128", "--cert", "/ca.pem", "--pre"],
+            ["--proxy", "http://proxy.example:3128", "--cert", "/ca.pem"],
+            id="separate-value",
+        ),
+        pytest.param(
+            ["--client-cert=/client.pem", "--timeout=30", "--default-timeout", "40", "--retries=2", "--prox=http://p"],
+            ["--client-cert=/client.pem", "--timeout=30", "--default-timeout", "40", "--retries=2", "--proxy=http://p"],
+            id="attached-value-and-prefix",
+        ),
+        pytest.param(
+            ["--index-url", "https://index.example/simple", "--trusted-host", "index.example", "--no-index", "-U"],
+            ["--index-url", "https://index.example/simple", "--trusted-host", "index.example", "--no-index"],
+            id="index-options",
+        ),
+        pytest.param(["--no-cache-dir", "--pre"], [], id="none"),
+        pytest.param(["--isolated", "--no-proxy-env", "--pre"], ["--isolated", "--no-proxy-env"], id="flags"),
+    ],
+)
+def test_extract_index_connection_options(pip_args: list[str], expected: list[str]) -> None:
+    assert extract_index_connection_options(pip_args) == expected
+
+
+@pytest.mark.parametrize("option", ["--proxy", "--cert", "--client-cert", "--timeout", "--retries", "--index-url"])
+def test_extract_index_connection_options_missing_value(option: str) -> None:
+    with pytest.raises(PipxError, match=re.escape(f"Missing value for {option!r} in --pip-args.")):
+        extract_index_connection_options(["--no-cache-dir", option])
+
+
+def test_extract_index_options_leaves_connection_options() -> None:
+    assert extract_index_options(["--proxy", "http://proxy.example:3128", "-i", "https://index.example"]) == [
+        "-i",
+        "https://index.example",
+    ]
 
 
 @pytest.mark.parametrize(

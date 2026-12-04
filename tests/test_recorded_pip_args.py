@@ -191,6 +191,26 @@ def test_replayable_pip_args_resolves_relative_path_against_venv(tmp_path: Path,
     assert replayable_pip_args([option, "file"], tmp_path) == [option, str((tmp_path / "file").resolve())]
 
 
+@pytest.mark.parametrize(
+    "pip_args",
+    [
+        pytest.param(["--find-links="], id="find-links-equals"),
+        pytest.param(["--find-links", ""], id="find-links-separate"),
+        pytest.param(["-f", ""], id="find-links-short"),
+        pytest.param(["--project="], id="uv-project"),
+        pytest.param(["--requirement", "  "], id="requirement-blank"),
+    ],
+)
+def test_absolute_path_pip_args_rejects_empty_path(tmp_path: Path, pip_args: list[str]) -> None:
+    with pytest.raises(PipxError, match=r"is empty\. Pass a path or leave the option out\."):
+        absolute_path_pip_args(pip_args, tmp_path)
+
+
+def test_trusted_recorded_pip_args_rejects_empty_path(tmp_path: Path) -> None:
+    with pytest.raises(PipxError, match=r"--find-links is empty\."):
+        trusted_recorded_pip_args(["--find-links="], tmp_path)
+
+
 def test_absolute_path_pip_args_keeps_group_name(tmp_path: Path) -> None:
     assert absolute_path_pip_args(["--group", "dev"], tmp_path) == ["--group", "dev"]
 
@@ -285,6 +305,29 @@ def test_trusted_recorded_pip_args_refuses_local_index_others_can_change(shared_
 def test_trusted_recorded_pip_args_refuses_sticky_dir(sticky_dir: Path, tmp_path: Path, pip_args: list[str]) -> None:
     with pytest.raises(PipxError, match=re.escape(f"another account can change {sticky_dir},")):
         trusted_recorded_pip_args([argument.format(sticky=sticky_dir) for argument in pip_args], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("mode", [pytest.param(0o770, id="group-only"), pytest.param(0o775, id="public-read")])
+def test_trusted_recorded_pip_args_refuses_group_writable_directory(tmp_path: Path, mode: int) -> None:
+    wheels: Final[Path] = tmp_path.resolve() / "wheels"
+    wheels.mkdir()
+    wheels.chmod(mode)
+
+    with pytest.raises(PipxError, match=re.escape(f"another account can change {wheels},")):
+        trusted_recorded_pip_args(["--find-links", str(wheels)], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+def test_trusted_recorded_pip_args_refuses_group_writable_parent(tmp_path: Path) -> None:
+    directory: Final[Path] = tmp_path.resolve() / "group"
+    directory.mkdir()
+    directory.chmod(0o775)
+    constraints: Final[Path] = directory / "constraints.txt"
+    constraints.touch()
+
+    with pytest.raises(PipxError, match=re.escape(f"another account can change {directory},")):
+        trusted_recorded_pip_args(["--constraint", str(constraints)], tmp_path)
 
 
 @SKIP_IF_WINDOWS

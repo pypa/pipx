@@ -11,13 +11,12 @@ each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uni
 pipx-owned; pipx rewrites it atomically and may change its shape between versions. pipx puts the file back after each
 installer run, including ``pipx runpip``, so a wheel's data file of the same name cannot replace it.
 
-pipx masks passwords and tokens in URLs it prints or logs, but keeps ``package_or_url``, ``pip_args``, and
-``preinstall_packages`` here as given, since ``reinstall`` and ``upgrade`` need them. Those credentials stay in plain
-text in this file and in the ``pipx list --json`` snapshot, so prefer a keyring or a ``.netrc`` file over credentials
-embedded in a URL. pipx writes the file readable by its owner only, whatever the umask; for a ``--global`` environment
-that owner is root.
+pipx masks passwords and tokens in URLs it prints or logs, but keeps ``package_or_url`` and ``pip_args`` here as given,
+since ``reinstall`` and ``upgrade`` need them. Those credentials stay in plain text in this file and in the ``pipx list
+--json`` snapshot, so prefer a keyring or a ``.netrc`` file over credentials embedded in a URL. pipx writes the file
+readable by its owner only, whatever the umask; for a ``--global`` environment that owner is root.
 
-The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrates older files forward on read.
+The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrates older files forward on read.
 
 ******************
  Top-level fields
@@ -30,7 +29,7 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
     - - Field
       - Meaning
     - - ``pipx_metadata_version``
-      - Schema version string, currently ``"0.13"``.
+      - Schema version string, currently ``"0.12"``.
     - - ``environment``
       - The environment (venv) name, or ``null``.
     - - ``main_package``
@@ -90,9 +89,10 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         ``-c``/``--constraint``, ``--build-constraint``, ``--cert``, ``--client-cert``, `uv
         <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
         ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
-        path another account could change, because it or a directory above it is writable by others or owned by another
-        user. The record stays as it is; passing the options again with ``--pip-args`` uses them for that run. ``pipx
-        list --outdated`` reports such an environment as failed rather than checking it against that path.
+        path that another account can change. pipx checks the path and its parents for group or world write permission
+        and ownership by someone other than you or root. A sticky directory can protect an existing entry you or root
+        own. Commands that accept ``--pip-args`` can take those options again for a single run. ``pipx list --outdated``
+        reports the environment as failed when a recorded source fails these checks.
     - - ``preinstall_packages``
       - Specs given to ``pipx install --preinstall``, in the order given. pipx stores each one the way it stores
         ``package_or_url``, so a local path is absolute. It installs them again before the main package when

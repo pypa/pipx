@@ -104,12 +104,14 @@ def inspect_venv(
     ]
     if WINDOWS:
         for dep, dep_paths in resources_of_dependencies.app_paths.items():
-            resources_of_dependencies.app_paths[dep] = _windows_extra_app_paths(dep_paths)
+            resources_of_dependencies.app_paths[dep] = _windows_extra_app_paths(
+                venv_inspect_info.distributions[dep], dep_paths
+            )
 
     return VenvMetadata(
         resources=PackageResources(
             apps=apps,
-            app_paths=_windows_extra_app_paths(app_paths) if WINDOWS else app_paths,
+            app_paths=_windows_extra_app_paths(root_dist, app_paths) if WINDOWS else app_paths,
             apps_of_dependencies=apps_of_dependencies,
             app_paths_of_dependencies=resources_of_dependencies.app_paths,
             man_pages=man_pages,
@@ -386,6 +388,8 @@ def _get_resources_from_inst_files(dist: metadata.Distribution, bin_path: Path, 
     for line in inst_files.splitlines():
         # Path.resolve() raises RuntimeError on a symlink loop before Python 3.13, os.path.realpath() does not
         inst_file_path: Final[Path] = Path(os.path.realpath(str(dist.locate_file(line.split(",")[0]))))
+        if not is_file_name(inst_file_path.name):
+            continue
         try:
             if inst_file_path.parent.samefile(bin_path):
                 app_names.add(inst_file_path.name)
@@ -417,7 +421,11 @@ def _get_man_pages_from_editable_project(dist: metadata.Distribution, man_path: 
         for source_path in source_paths:
             source: Final[Path] = project_root / source_path
             # a wheel can ship its own direct_url.json, so only files inside the project count as its man pages
-            if not (resolved := Path(os.path.realpath(source))).is_relative_to(project_root) or not resolved.is_file():
+            if (
+                not is_file_name(source.name)
+                or not (resolved := Path(os.path.realpath(source))).is_relative_to(project_root)
+                or not resolved.is_file()
+            ):
                 continue
             dest: Final[Path] = man_path / man_section / source.name
             try:
@@ -462,7 +470,7 @@ def _iter_pyproject_data_files(project_root: Path) -> Iterator[tuple[str, list[s
     try:
         with (project_root / "pyproject.toml").open("rb") as file:
             pyproject_data = tomllib.load(file)
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return
 
     yield from _iter_normalized_data_files(pyproject_data.get("tool", {}).get("setuptools", {}).get("data-files", {}))
@@ -493,8 +501,8 @@ def _iter_normalized_data_files(data_files: JsonValue) -> Iterator[tuple[str, li
 def _iter_setup_cfg_data_files(project_root: Path) -> Iterator[tuple[str, list[str]]]:
     config: Final[configparser.ConfigParser] = configparser.ConfigParser(interpolation=None)
     try:
-        config.read(project_root / "setup.cfg")
-    except configparser.Error:
+        config.read(project_root / "setup.cfg", encoding="utf-8")
+    except (UnicodeDecodeError, configparser.Error):
         return
     if not config.has_section("options.data_files"):
         return
@@ -536,15 +544,19 @@ def _get_man_section_from_data_files_target(target_dir: str) -> str | None:
     return parts[-1]
 
 
-def _windows_extra_app_paths(app_paths: list[Path]) -> list[Path]:
-    # an editable app on Windows runs only with its *-script.py and *.exe.manifest companions in the same directory, so
-    # they join app_paths while staying out of the listed apps
-    app_paths_output: Final[list[Path]] = app_paths.copy()
+def _windows_extra_app_paths(dist: metadata.Distribution, app_paths: list[Path]) -> list[Path]:
+    # A wheel RECORD already lists the companions the distribution installed.
+    if not app_paths or dist.read_text("RECORD") is not None:
+        return app_paths
+    # Legacy launchers can need adjacent files even when metadata has no inventory.
+    app_paths_output = dict.fromkeys(app_paths)
     for app_path in app_paths:
+        if app_path.suffix.lower() != ".exe":
+            continue
         for companion_suffix in ("-script.py", ".exe.manifest"):
-            if (companion := app_path.parent / f"{app_path.stem}{companion_suffix}").exists():
-                app_paths_output.append(companion)
-    return app_paths_output
+            if (companion := app_path.parent / f"{app_path.stem}{companion_suffix}").is_file():
+                app_paths_output.setdefault(companion, None)
+    return list(app_paths_output)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

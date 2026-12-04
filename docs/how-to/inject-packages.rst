@@ -22,6 +22,9 @@ Inject several at once, from a requirements file, or both:
     $ pipx inject ipython -r useful-packages.txt
     $ pipx inject ipython extra-pkg -r more-packages.txt
 
+Save requirements files as UTF-8. A leading byte order mark is accepted. pipx reads every requirements file before
+installing packages, so an unreadable file stops the command before injection starts.
+
 Scripts can request the versioned result envelope from either command:
 
 .. code-block:: console
