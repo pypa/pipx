@@ -470,6 +470,8 @@ def urlopen(mocker: MockerFixture) -> MockType:
     response: Final[MockType] = mocker.create_autospec(HTTPResponse, instance=True)
     response.__enter__.return_value = response
     response.headers = mocker.create_autospec(Message, instance=True)
+    response.chunked = False
+    response.length = 0
     return mocker.patch("pipx.script._urlopen", return_value=response, autospec=True)
 
 
@@ -510,12 +512,24 @@ def test_download_script_bounds_the_response_size(urlopen: MockType) -> None:
 
 def test_download_script_bounds_the_wait(urlopen: MockType) -> None:
     urlopen.return_value.configure_mock(
-        length=None, **{"read.return_value": b"print('hi')\n", "headers.get_content_charset.return_value": "utf-8"}
+        length=None,
+        chunked=True,
+        **{"read.return_value": b"print('hi')\n", "headers.get_content_charset.return_value": "utf-8"},
     )
 
     download_script("https://example.invalid/app.py")
 
     assert urlopen.call_args.kwargs["timeout"] == 30
+
+
+def test_download_script_requires_http_body_framing(urlopen: MockType) -> None:
+    urlopen.return_value.length = None
+
+    with pytest.raises(PipxError) as error:
+        download_script("https://example.invalid/app.py")
+
+    assert "must be served with a Content-Length or chunked transfer encoding" in error.value.raw_message
+    urlopen.return_value.read.assert_not_called()
 
 
 def test_read_script_metadata_invalid_requirement_hides_url_credentials() -> None:
@@ -541,9 +555,10 @@ def test_read_script_metadata_invalid_requirement_hides_url_credentials() -> Non
 def test_download_script_reports_decode_failure(
     urlopen: MockType, body: bytes, charset: str, cause: type[Exception]
 ) -> None:
-    urlopen.return_value.configure_mock(
-        length=None, **{"read.return_value": body, "headers.get_content_charset.return_value": charset}
-    )
+    urlopen.return_value.configure_mock(**{
+        "read.return_value": body,
+        "headers.get_content_charset.return_value": charset,
+    })
 
     with pytest.raises(PipxError, match=r"^Unable to read script https://example\.invalid/app\.py: ") as error:
         download_script("https://example.invalid/app.py")
