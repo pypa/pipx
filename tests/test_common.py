@@ -506,6 +506,49 @@ def test_add_suffix(mocker: MockerFixture, name: str, windows: bool, expected: s
     assert add_suffix(name, "@1") == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "windows", "exposed"),
+    [
+        pytest.param("json.py", True, False, id="windows-plain"),
+        pytest.param("json.py.", True, False, id="windows-trailing-dot"),
+        pytest.param("json.py ", True, False, id="windows-trailing-space"),
+        pytest.param("json.PY", True, False, id="windows-uppercase-suffix"),
+        pytest.param("json.py.", False, True, id="posix-trailing-dot", marks=SKIP_IF_WINDOWS),
+        pytest.param("demo.py.", True, True, id="windows-non-stdlib"),
+    ],
+)
+def test_expose_app_refuses_win32_trailing_dot_shadow(
+    mocker: MockerFixture, tmp_path: Path, name: str, windows: bool, exposed: bool
+) -> None:
+    mocker.patch.object(common, "WINDOWS", windows)
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (app_path := tmp_path / "venv_bin" / name).parent.mkdir()
+    app_path.write_text("", encoding="utf-8")
+
+    expose_resources_globally("app", tmp_path / "bin", [app_path], force=False)
+
+    assert any((tmp_path / "bin").glob("*")) is exposed
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("name", "copies"),
+    [pytest.param("example", ["example"], id="ordinary"), pytest.param("json.py", [], id="shadowed")],
+)
+def test_expose_checks_the_resolved_copy_name(
+    tmp_path: Path, mocker: MockerFixture, name: str, copies: list[str]
+) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "source" / name).parent.mkdir()
+    source.touch()
+    (alias := source.parent / "alias").symlink_to(source)
+    exposed: Final[Path] = tmp_path / "bin"
+
+    expose_resources_globally("app", exposed, [alias], force=False)
+
+    assert sorted(path.name for path in exposed.iterdir()) == copies
+
+
 _NAME_BY_BACKEND: Final[list[pytest.ParameterSet]] = [
     pytest.param("pip", None, "", "Foo_Bar.X", id="pip-keeps-declared-name"),
     pytest.param("pip", None, "[extra]", "Foo_Bar.X", id="pip-with-extras"),
