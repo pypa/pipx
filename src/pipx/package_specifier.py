@@ -382,10 +382,31 @@ def _render(arguments: Iterable[_PipArgument]) -> list[str]:
 def _absolute_paths(arguments: list[_PipArgument], base: Path, *, reject_empty: bool) -> list[_PipArgument]:
     if reject_empty:
         _reject_empty_paths(arguments)
+
+    def absolute_index(value: str, *, named: bool) -> str:
+        name, separator, location = value.partition("=")
+        prefix: Final[str] = f"{name}=" if named and separator and _INDEX_NAME.fullmatch(name) else ""
+        if not prefix:
+            location = value
+        # Bare names can select an index defined in uv configuration.
+        if not location or (named and not prefix and location not in {".", ".."} and _INDEX_NAME.fullmatch(location)):
+            return value
+        path: Final[Path] = Path(_absolute_path_value(location, base))
+        return prefix + path.as_uri() if path.is_absolute() else value
+
+    def absolute_indexes(option: str, value: str) -> str:
+        if option == "--index":
+            # uv splits the value on whitespace, so local indexes are written as file URIs.
+            return " ".join(absolute_index(location, named=True) for location in value.split())
+        return absolute_index(value, named=option == "--default-index")
+
     # Keep an empty recorded value readable without turning it into the environment directory.
     return [
         replace(argument, value=_absolute_path_value(argument.value, base))
         if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and argument.value.strip()
+        else replace(argument, value=absolute_indexes(argument.name, argument.value))
+        if argument.name in {"--index", "--default-index", "--index-url", "--extra-index-url", "-i"}
+        and argument.value is not None
         else argument
         for argument in arguments
     ]
@@ -1008,8 +1029,10 @@ def _changeable_source(argument: _PipArgument, base: Path) -> Path | None:
     ):
         # index options whose value can be a local directory, with pip reading uv's --extra as --extra-index-url; uv
         # takes a named index as name=url
-        name, separator, url = argument.value.partition("=")
-        values = {argument.value, url} if separator and _INDEX_NAME.fullmatch(name) else {argument.value}
+        values = {argument.value}
+        for location in argument.value.split() if argument.name == "--index" else (argument.value,):
+            name, separator, url = location.partition("=")
+            values.add(url if separator and _INDEX_NAME.fullmatch(name) else location)
     else:
         return None
     return next(filter(None, (_changeable_by_others(value, base) for value in sorted(values))), None)
