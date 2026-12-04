@@ -28,6 +28,10 @@ cannot install the required ``pip`` version. Rebuilding uses the default Python 
 ``.pth`` references are refreshed before their next installer operation. When a ``pip`` command fails because ``pip``
 no longer imports, pipx rebuilds it and retries the command once.
 
+Before reusing a shared ``pip`` below the minimum version, pipx tries the interpreter's local ``ensurepip`` bundle.
+If the bundle cannot bring it up to date, install a trusted local ``pip`` wheel into the shared environment or select
+the uv backend. The shared environment path appears in the error message.
+
 After installing the package, pipx exposes the application's resources so you can reach them from any directory. It
 handles three kinds:
 

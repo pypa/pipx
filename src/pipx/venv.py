@@ -75,7 +75,6 @@ from pipx.shared_libs import (
     DISABLE_SHARED_LIBS_AUTO_UPGRADE,
     SHARED_LIBS,
     shared_libs_auto_upgrade_disabled,
-    write_shared_pth,
 )
 from pipx.subprocess_runner import exec_app, get_site_packages, subprocess_post_check
 from pipx.trash import rmdir
@@ -399,9 +398,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 f"To fix, execute: pipx reinstall {self.root.name}"
             )
             raise PipxError(msg, wrap_message=False)
-        # rebuilding shared pip with another Python minor moves its site-packages on POSIX
-        if self.uses_shared_libs and SHARED_LIBS.is_valid and (self.site_packages[0] / PIPX_SHARED_PTH).is_file():
-            write_shared_pth(self.root, self.site_packages[0])
+        if self.uses_shared_libs:
+            SHARED_LIBS.refresh_pth(self.root, self.site_packages[0])
         return self.python_path
 
     @property

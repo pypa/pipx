@@ -193,7 +193,8 @@ def reinstall(
         name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [])
         for name, package in venv.pipx_metadata.injected_packages.items()
     }
-    venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
+    if options.backend.cli != "uv":
+        venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
     return _rebuild_venv(venv, options, main_pip_args, injected_pip_args, venv_lock=venv_lock)
 
 
