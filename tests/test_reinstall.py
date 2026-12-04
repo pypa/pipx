@@ -721,3 +721,67 @@ def test_reinstall_injected_package_without_source_hides_url_credentials(capsys:
 
     err: Final[str] = " ".join(capsys.readouterr().err.split())
     assert (redact_url_credentials(index) in err, "s3cr3ttok" in err) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "kill_during_main",
+    [pytest.param(False, id="kill-during-reinject"), pytest.param(True, id="kill-during-main")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_recovers_injected_packages_after_killed_reinstall(
+    pipx_session_shared_dir: Path,
+    root: Path,
+    kill_during_main: bool,
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    index_url: Final[str] = os.environ["PIP_INDEX_URL"]
+    assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], f"--pip-args=--index-url={index_url}"])
+    assert not run_pipx_cli(["pin", "--injected-only", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    recorded: Final[dict[str, object]] = {
+        name: (package.package_or_url, package.pip_args, package.pinned)
+        for name, package in PipxMetadata(venv_dir).injected_packages.items()
+    }
+
+    child_script: Final[str] = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from pipx import paths\n"
+        "paths.OVERRIDE_PIPX_SHARED_LIBS = Path(os.environ['PIPX_TEST_SHARED_LIBS'])\n"
+        "paths.OVERRIDE_PIPX_GLOBAL_SHARED_LIBS = Path(os.environ['PIPX_TEST_SHARED_LIBS'])\n"
+        "paths.CTX.make_local()\n"
+        "from pipx import main, venv as venv_module\n"
+        "kill_main = os.environ['PIPX_KILL_MAIN'] == '1'\n"
+        "real_install = venv_module.Venv.install_package\n"
+        "def kill_in_install(self, package_name, *args, **kwargs):\n"
+        "    if kwargs.get('is_main_package', False) is kill_main:\n"
+        "        os._exit(1)\n"
+        "    return real_install(self, package_name, *args, **kwargs)\n"
+        "venv_module.Venv.install_package = kill_in_install\n"
+        "sys.argv = ['pipx', 'reinstall', 'pycowsay']\n"
+        "main.cli()\n"
+    )
+    child_env: Final[dict[str, str]] = {
+        **os.environ,
+        "PIPX_HOME": str(CTX.home),
+        "PIPX_BIN_DIR": str(CTX.bin_dir),
+        "PIPX_MAN_DIR": str(CTX.man_dir),
+        "PIPX_COMPLETION_DIR": str(CTX.completion_dir),
+        "PIPX_DEFAULT_PYTHON": sys.executable,
+        "PIPX_TEST_SHARED_LIBS": str(pipx_session_shared_dir),
+        "PIPX_KILL_MAIN": "1" if kill_during_main else "0",
+        "PYTHONPATH": str(root / "src"),
+    }
+    killed: Final[subprocess.CompletedProcess[str]] = subprocess.run(
+        [sys.executable, "-c", child_script], env=child_env, check=False, capture_output=True, text=True
+    )
+    assert killed.returncode == 1, killed.stderr
+
+    assert run_pipx_cli(["list"]) == 1
+    assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
+
+    recovered: Final[dict[str, object]] = {
+        name: (package.package_or_url, package.pip_args, package.pinned)
+        for name, package in PipxMetadata(venv_dir).injected_packages.items()
+    }
+    assert (recovered, list(CTX.trash.iterdir())) == (recorded, [])

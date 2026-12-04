@@ -56,8 +56,10 @@ from pipx.commands.inject import inject_dep
 from pipx.commands.install import install
 from pipx.commands.transaction import (
     REINSTALL_BACKUP_SUFFIX,
+    find_reinstall_backup,
     import_from_copy,
     is_unfinished,
+    marked_unfinished,
     release_copy,
     rename_once_released,
     repoint_imports,
@@ -183,6 +185,9 @@ def reinstall(
             ),
             exit_code=EXIT_CODE_REINSTALL_INVALID_PYTHON,
         )
+
+    if is_unfinished(venv_dir) and (interrupted_backup := find_reinstall_backup(venv_dir)) is not None:
+        _restore_reinstall_backup(venv_dir, venv_dir, interrupted_backup)
 
     venv: Final[Venv] = Venv(venv_dir, verbose=options.verbose, backend=options.backend)
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
@@ -406,36 +411,39 @@ def _reinject_packages(
     backend: BackendOptions,
 ) -> list[OutputMessage]:
     messages: Final[list[OutputMessage]] = []
+    if not venv.pipx_metadata.injected_packages:
+        return messages
     requested_cooldown: Final[int | None] = options.cooldown.days
-    for injected_name, injected_package in venv.pipx_metadata.injected_packages.items():
-        cooldown: Final[int | None] = (
-            requested_cooldown
-            if options.include_injected and not injected_package.pinned and requested_cooldown is not None
-            else injected_package.cooldown_days
-        )
-        injected: Final[OperationResult[InjectionData]] = inject_dep(
-            canonical_venv_dir,
-            injected_name,
-            _require_injected_url(injected_package, venv.name),
-            InjectOptions(
-                pip_args=injected_pip_args[injected_name],
-                verbose=options.verbose,
-                include_apps=injected_package.exposure.include_apps,
-                include_dependencies=injected_package.exposure.include_dependencies,
-                include_resources_from=injected_package.exposure.include_resources_from,
-                force=True,
-                # the venv was just rebuilt, and --force-reinstall would also refetch the main package by name
-                # from the injected package's index when the injected package depends on it
-                force_reinstall=False,
-                with_suffix=injected_package.exposure.suffix == venv.pipx_metadata.main_package.exposure.suffix,
-                backend=backend,
-                cooldown_days=cooldown,
-                pinned=injected_package.pinned,
-                emit_output=False,
-            ),
-            inherit_cooldown=False,
-        )
-        messages.extend(injected.messages)
+    with marked_unfinished(canonical_venv_dir):
+        for injected_name, injected_package in venv.pipx_metadata.injected_packages.items():
+            cooldown: Final[int | None] = (
+                requested_cooldown
+                if options.include_injected and not injected_package.pinned and requested_cooldown is not None
+                else injected_package.cooldown_days
+            )
+            injected: Final[OperationResult[InjectionData]] = inject_dep(
+                canonical_venv_dir,
+                injected_name,
+                _require_injected_url(injected_package, venv.name),
+                InjectOptions(
+                    pip_args=injected_pip_args[injected_name],
+                    verbose=options.verbose,
+                    include_apps=injected_package.exposure.include_apps,
+                    include_dependencies=injected_package.exposure.include_dependencies,
+                    include_resources_from=injected_package.exposure.include_resources_from,
+                    force=True,
+                    # the venv was just rebuilt, and --force-reinstall would also refetch the main package by name
+                    # from the injected package's index when the injected package depends on it
+                    force_reinstall=False,
+                    with_suffix=injected_package.exposure.suffix == venv.pipx_metadata.main_package.exposure.suffix,
+                    backend=backend,
+                    cooldown_days=cooldown,
+                    pinned=injected_package.pinned,
+                    emit_output=False,
+                ),
+                inherit_cooldown=False,
+            )
+            messages.extend(injected.messages)
     return messages
 
 

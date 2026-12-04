@@ -13,6 +13,7 @@ __lazy_modules__ = [
 
 import sys
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from shutil import copytree
 from tempfile import mkdtemp
@@ -37,6 +38,7 @@ _BACKUP_SUFFIX: Final[str] = "-pipx-backup"
 REINSTALL_BACKUP_SUFFIX: Final[str] = "-pipx-reinstall"
 # filelock releases a lock it garbage collects, so the locks on copies the running pipx imports from live here
 _HELD_COPIES: Final[dict[Path, BaseFileLock]] = {}
+_MARKED_UNFINISHED: Final[ContextVar[frozenset[Path]]] = ContextVar("marked_unfinished", default=frozenset())
 
 
 @contextmanager
@@ -219,14 +221,22 @@ def marked_unfinished(venv_dir: Path) -> Generator[None]:
     """
     # an interrupt, a crash or a kill leaves the mark behind, which tells the next upgrade or reinstall to rebuild the
     # environment; an error pipx reports clears it
+    resolved: Final[Path] = venv_dir.resolve()
+    active: Final[frozenset[Path]] = _MARKED_UNFINISHED.get()
+    if resolved in active:
+        yield
+        return
     with finished_on_interrupt():
         marker: Final[Path] = venv_dir / _UNFINISHED_MARKER
         marker.touch()
+        token = _MARKED_UNFINISHED.set(active | {resolved})
         try:
             yield
         except PipxError:
             marker.unlink()
             raise
+        finally:
+            _MARKED_UNFINISHED.reset(token)
         marker.unlink()
 
 
@@ -253,6 +263,32 @@ def empty_trash() -> None:
             rmdir(entry, safe_rm=False)
 
 
+def _backup_venv_name(entry: Path, suffix: str) -> str:
+    return entry.name.removesuffix(suffix).rpartition("-")[0]
+
+
+def find_reinstall_backup(venv_dir: Path) -> Path | None:
+    """Return the newest reinstall backup in the trash for an environment, if one exists.
+
+    :param venv_dir: the directory of the environment to recover.
+    :returns: the backup directory in the trash, or None.
+    """
+    if not CTX.trash.is_dir():
+        return None
+    from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
+
+    target: Final[str] = canonicalize_name(venv_dir.name)
+    candidates: Final[list[Path]] = [
+        entry
+        for entry in CTX.trash.iterdir()
+        if entry.is_dir()
+        and not entry.is_symlink()
+        and entry.name.endswith(REINSTALL_BACKUP_SUFFIX)
+        and canonicalize_name(_backup_venv_name(entry, REINSTALL_BACKUP_SUFFIX)) == target
+    ]
+    return max(candidates, key=lambda entry: entry.stat().st_mtime_ns) if candidates else None
+
+
 def _is_backup_in_use(entry: Path) -> bool:
     # a command keeps its environment's lock for as long as it may restore that environment from its backup, and a
     # pipx that changed its own environment keeps the copy's lock for as long as it imports from it
@@ -261,10 +297,19 @@ def _is_backup_in_use(entry: Path) -> bool:
     )
     if suffix is None:
         return False
+
+    venv_name: Final[str] = _backup_venv_name(entry, suffix)
+    venv_dir: Final[Path] = CTX.venvs / venv_name
+    # a killed reinstall leaves an unfinished rebuild that still relies on its trash backup to recover metadata
+    if suffix == REINSTALL_BACKUP_SUFFIX:
+        from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
+
+        if is_unfinished(venv_dir) or is_unfinished(venv_dir.with_name(canonicalize_name(venv_name))):
+            return True
+
     from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
-    venv_name: Final[str] = entry.name.removesuffix(suffix).rpartition("-")[0]
-    if _is_held(VenvContainer(CTX.venvs).venv_lock(CTX.venvs / venv_name)):
+    if _is_held(VenvContainer(CTX.venvs).venv_lock(venv_dir)):
         return True
     # only a copy some pipx imported from has the lock file, and acquiring a missing one would create it
     return (in_use := entry / _IN_USE_LOCK).is_file() and _is_held(FileLock(in_use))
@@ -285,6 +330,7 @@ __all__ = [
     "REINSTALL_BACKUP_SUFFIX",
     "VenvBackup",
     "empty_trash",
+    "find_reinstall_backup",
     "import_from_copy",
     "is_unfinished",
     "marked_unfinished",

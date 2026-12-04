@@ -196,6 +196,19 @@ def test_setup_sweeps_trash_entries_no_command_holds() -> None:
     assert list(CTX.trash.glob("*")) == []
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_setup_keeps_reinstall_backup_of_unfinished_venv() -> None:
+    (venv_dir := CTX.venvs / "demo").mkdir(parents=True)
+    (venv_dir / "pipx_unfinished").touch()
+    CTX.trash.mkdir(parents=True)
+    (reinstall_backup := CTX.trash / "demo-abcd1234-pipx-reinstall").mkdir()
+    (CTX.trash / "demo-abcd1234-pipx-backup").mkdir()
+
+    run_pipx_cli(["list"])
+
+    assert list(CTX.trash.iterdir()) == [reinstall_backup]
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_setup_leaves_the_target_of_a_symlinked_trash(tmp_path: Path) -> None:
