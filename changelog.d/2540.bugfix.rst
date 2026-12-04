@@ -1,0 +1,1 @@
+Refuse to run an existing POSIX environment's interpreter during maintenance when another account can change it.

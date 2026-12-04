@@ -10,7 +10,7 @@ from venv import EnvBuilder
 
 import pytest
 
-from harness import LEGACY_MAIN_PACKAGE, CurrentMetadata, run_pipx_cli
+from harness import LEGACY_MAIN_PACKAGE, SKIP_IF_WINDOWS, CurrentMetadata, run_pipx_cli
 from package_info import PKG
 from pipx.backends import UV, Backend
 from pipx.options import BackendOptions, ExposureOptions
@@ -62,6 +62,40 @@ class _SitePackagesVenv(NamedTuple):
 def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
     venv, _, _ = venv_with_site_packages
     assert (venv.has_package("demo"), venv.has_package("demo2")) == (True, True)
+
+
+@SKIP_IF_WINDOWS
+def test_interpreter_probe_refuses_a_changeable_target(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
+) -> None:
+    venv, _, run_subprocess = venv_with_site_packages
+    (target := tmp_path / "python").touch(mode=0o600)
+    target.chmod(0o666)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
+
+    with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
+        Venv(venv.root).has_package("demo")
+
+    run_subprocess.assert_not_called()
+
+
+@SKIP_IF_WINDOWS
+def test_interpreter_probe_checks_intermediate_link_locations(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
+) -> None:
+    venv, _, run_subprocess = venv_with_site_packages
+    (target := tmp_path / "python").touch(mode=0o600)
+    (directory := tmp_path / "shared").mkdir()
+    directory.chmod(0o777)
+    (link := directory / "python").symlink_to(target)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(link)
+
+    with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
+        Venv(venv.root).has_package("demo")
+
+    run_subprocess.assert_not_called()
 
 
 def test_install_package_ignores_existing_local_source(
