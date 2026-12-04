@@ -542,7 +542,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return venv_metadata
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
-        return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
+        # pip_args can end with --editable, whose value is the package spec that follows them
+        return [*self.backend.cooldown_args(cooldown_days), *pip_args]
 
     def _local_source_records(self) -> dict[Path, tuple[int, int, int, int]]:
         records: Final[dict[Path, tuple[int, int, int, int]]] = {}

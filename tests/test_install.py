@@ -1832,6 +1832,31 @@ def test_force_install_changes_editable(empty_project: Path, capsys: pytest.Capt
     assert "Installing to existing venv 'empty-project'" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_editable_install_with_cooldown(package_cache_dir: Path, empty_project: Path, backend: str) -> None:
+    # the cooldown option must not land between --editable and the project path
+    assert (
+        run_pipx_cli([
+            "install",
+            "--backend",
+            backend,
+            "--cooldown",
+            "7",
+            f"--pip-args=--no-index --find-links={package_cache_dir}",
+            "--editable",
+            empty_project.as_posix(),
+        ]),
+        PipxMetadata(CTX.venvs / "empty-project").main_package.cooldown_days,
+    ) == (0, 7)
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_multiple_packages_preserves_editable_for_local_package(empty_project: Path) -> None:
     assert (
