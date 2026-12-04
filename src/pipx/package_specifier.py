@@ -46,6 +46,14 @@ if TYPE_CHECKING:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _INDEX_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]+")
+_LOCAL_FILE_URL_PREFIX: Final[re.Pattern[str]] = re.compile(
+    r"""
+    file:                      # local file scheme
+    (?://(?:localhost)?)?      # optional empty or localhost authority
+    / (?!/)                    # absolute path, without a UNC share prefix
+    """,
+    re.VERBOSE,
+)
 _METADATA_PATH: Final[re.Pattern[str]] = re.compile(r"[^/]+\.dist-info/METADATA")
 _TRAILING_EXTRAS: Final[re.Pattern[str]] = re.compile(
     r"""
@@ -579,15 +587,63 @@ def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
     return specs
 
 
-def installs_editable(pip_args: list[str]) -> bool:
+def preserve_editable_install(
+    pip_args: list[str],
+    recorded_pip_args: list[str],
+    package_name: str | None = None,
+    *,
+    package_spec: str | None = None,
+) -> list[str]:
+    """Keep the recorded package editable when the installer options are replaced.
+
+    :param pip_args: the arguments for the new install, before the package spec.
+    :param recorded_pip_args: the previous installation arguments.
+    :param package_name: the package name used to match uv's per-package overrides.
+    :param package_spec: the recorded source of the package.
+    :returns: the arguments for the new install, with an editable option when needed.
+    """
+    if not installs_editable(recorded_pip_args, package_name):
+        return pip_args
+    parsed: Final[list[_PipArgument]] = _parse_pip_args(pip_args)
+    options: Final[list[_PipArgument]] = list(takewhile(lambda argument: argument.name != "--", parsed))
+    if _binds_editable_option(options) or _disables_editable(options, package_name):
+        return pip_args
+    # The backend accepts editable local file URLs through the raw short option.
+    flag: Final[str] = "-e" if package_spec and _LOCAL_FILE_URL_PREFIX.match(package_spec) else "--editable"
+    positional: Final[list[_PipArgument]] = parsed[len(options) + 1 :]
+    if len(options) < len(parsed) and all(not argument.name.startswith("-") for argument in positional):
+        consumed: Final[int] = sum(argument.value == "--" and argument.separator is None for argument in options)
+        separator: Final[int] = [index for index, arg in enumerate(pip_args) if arg == "--"][consumed]
+        # Keep option values equal to "--" while allowing the editable flag to bind the project path.
+        return [*pip_args[:separator], *pip_args[separator + 1 :], flag]
+    return [*pip_args, flag]
+
+
+def installs_editable(pip_args: list[str], package_name: str | None = None) -> bool:
     """Return whether pip arguments install the package spec in editable mode.
 
     :param pip_args: the pip arguments of the install.
-    :returns: whether a bare ``-e`` or ``--editable``, in any spelling pip takes, applies to the package spec.
+    :param package_name: the package name used to match uv's per-package overrides.
+    :returns: whether the separate package spec is installed in editable mode.
     """
-    # an editable option with a value names a spec of its own, as install_specs reads it
+    options: Final[list[_PipArgument]] = list(takewhile(lambda item: item.name != "--", _parse_pip_args(pip_args)))
+    return _binds_editable_option(options) and not _disables_editable(options, package_name)
+
+
+def _binds_editable_option(options: list[_PipArgument]) -> bool:
+    return any(argument.name in {"-e", "--editable"} and argument.value is None for argument in options)
+
+
+def _disables_editable(options: list[_PipArgument], package_name: str | None) -> bool:
+    target: Final[str | None] = canonicalize_name(package_name) if package_name is not None else None
     return any(
-        argument.name in {"-e", "--editable"} and argument.value is None for argument in _parse_pip_args(pip_args)
+        argument.name == "--no-editable"
+        or (
+            argument.name == "--no-editable-package"
+            and argument.value is not None
+            and target in map(canonicalize_name, argument.value.split())
+        )
+        for argument in options
     )
 
 
@@ -1217,6 +1273,7 @@ __all__ = [
     "parse_specifier_for_install",
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
+    "preserve_editable_install",
     "recordable_pip_args",
     "reject_empty_path_options",
     "replace_index_options",

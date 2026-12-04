@@ -644,6 +644,30 @@ def test_reinstall_reports_the_reinjected_package(installed_with_injection: pyte
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    "pip_args",
+    [pytest.param("--no-cache-dir", id="option"), pytest.param("--no-cache-dir --", id="trailing-separator")],
+)
+@pytest.mark.parametrize(
+    "specifier", [pytest.param(str, id="path"), pytest.param(lambda project: project.as_uri(), id="file-url")]
+)
+def test_reinstall_preserves_short_editable_option_with_overrides(
+    empty_project: Path, pip_args: str, specifier: Callable[[Path], str]
+) -> None:
+    assert not run_pipx_cli(["install", "--pip-args=-e", specifier(empty_project)])
+    installed = CTX.venvs / "empty-project"
+    (marker := installed / "pipx_unfinished").touch()
+
+    assert not run_pipx_cli(["upgrade-all", f"--pip-args={pip_args}"])
+
+    direct_url: Final[Path] = next(installed.glob("**/empty_project-*.dist-info/direct_url.json"))
+    assert (marker.exists(), json.loads(direct_url.read_text(encoding="utf-8"))["dir_info"]["editable"]) == (
+        False,
+        True,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_records_injected_local_project_under_its_new_name(
     empty_project_wheel: Path, local_extras_project: Path
 ) -> None:

@@ -17,6 +17,7 @@ from pipx.package_specifier import (
     parse_specifier_for_install,
     parse_specifier_for_metadata,
     parse_specifier_for_upgrade,
+    preserve_editable_install,
     replace_index_options,
     source_without_extras,
     static_project_name,
@@ -124,11 +125,29 @@ def test_extract_index_connection_options_missing_value(option: str) -> None:
         pytest.param(["-e", "./other"], False, id="editable-spec-of-its-own"),
         pytest.param(["--editable=./other"], False, id="editable-spec-with-equals"),
         pytest.param(["--no-editable"], False, id="no-editable"),
+        pytest.param(["--no-editable", "-e"], False, id="uv-disable-editable"),
+        pytest.param(["--no-editable-package=other-project demo_project", "-e"], False, id="uv-disable-this-package"),
+        pytest.param(["--no-editable-package=other-project", "-e"], True, id="uv-disable-another-package"),
+        pytest.param(["--", "-e"], False, id="positional"),
+        pytest.param(["--proxy", "-e"], False, id="another-options-value"),
         pytest.param([], False, id="none"),
     ],
 )
 def test_installs_editable(pip_args: list[str], expected: bool) -> None:
-    assert installs_editable(pip_args) is expected
+    assert installs_editable(pip_args, "demo-project") is expected
+
+
+def test_preserve_editable_install_keeps_option_values_and_other_requirements() -> None:
+    assert preserve_editable_install(["--proxy", "--", "--", "./other"], ["-e"]) == [
+        "--proxy",
+        "--",
+        "./other",
+        "--editable",
+    ]
+
+
+def test_preserve_editable_install_honors_explicit_disable() -> None:
+    assert preserve_editable_install(["--no-editable"], ["-e"], "demo-project") == ["--no-editable"]
 
 
 def test_extract_index_options_leaves_connection_options() -> None:

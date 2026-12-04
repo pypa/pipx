@@ -618,7 +618,7 @@ def _upgrade_listed_venv(
                 venv_lock=venv_lock,
                 messages=messages,
             )
-            if installs_editable(venv.pipx_metadata.main_package.pip_args):
+            if installs_editable(venv.pipx_metadata.main_package.pip_args, venv.main_package_name):
                 return _VenvUpgrade(
                     messages=tuple(messages),
                     skipped=(_SkippedUpgrade(environment=venv_dir.name, reason="editable"),),
