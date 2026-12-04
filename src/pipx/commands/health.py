@@ -15,7 +15,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
 from pipx.commands.reinstall import reinstall
-from pipx.commands.transaction import is_unfinished
+from pipx.commands.transaction import is_unfinished, recover_reinstall
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.subprocess_runner import run_subprocess
@@ -143,8 +143,9 @@ def repair(
     messages: Final[list[OutputMessage]] = []
     repaired: Final[list[_RepairedEnvironment]] = []
     skipped: Final[list[_SkippedRepair]] = []
-    for venv_dir in venv_dirs:
-        with venv_container.venv_lock(venv_dir) as venv_lock:
+    for requested in venv_dirs:
+        with venv_container.venv_lock(requested) as venv_lock:
+            venv_dir: Final[Path] = recover_reinstall(requested)
             environment = _check_health(venv_dir)
             if environment.status is _HealthStatus.HEALTHY and not _lost_record(venv_dir):
                 skipped.append(_SkippedRepair(environment=venv_dir.name, reason="healthy"))

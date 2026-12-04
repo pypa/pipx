@@ -11,7 +11,6 @@ from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
     "argcomplete",
-    "contextlib",
     "fcntl",
     "packaging.utils",
     "pipx",
@@ -66,7 +65,7 @@ from pipx import constants, paths
 from pipx.backends import KNOWN_BACKENDS, UV
 from pipx.backends.registry import env_default_backend, get_backend, resolve_backend_name
 from pipx.commands.environment import ENVIRONMENT_VALUE_CHOICES, ENVIRONMENT_VARIABLES
-from pipx.commands.transaction import empty_trash, find_reinstall_backup, missing_reinstall_venvs
+from pipx.commands.transaction import empty_trash, find_reinstall_backup, missing_reinstall_venvs, recover_reinstall
 from pipx.constants import (
     EXIT_CODE_OK,
     EXIT_CODE_SPECIFIED_PYTHON_EXECUTABLE_NOT_FOUND,
@@ -125,6 +124,7 @@ if not WINDOWS:
     import fcntl
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from io import TextIOWrapper
     from typing import BinaryIO
 
@@ -762,8 +762,7 @@ def _complete_with(action: argparse.Action, completer: _VenvCompleter) -> None:
 
 
 def _cmd_uninject(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[InjectionData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.uninject import uninject
 
         return uninject(
@@ -782,6 +781,13 @@ def _venv_dir(args: argparse.Namespace, ctx: _DispatchContext) -> Path:
     venv_dir: Final[Path] = ctx.venv_container.get_venv_dir(valid_pypi_name(args.package) or args.package)
     _LOGGER.info("Virtual Environment location is %s", venv_dir)
     return venv_dir
+
+
+@contextlib.contextmanager
+def _recovered_venv(args: argparse.Namespace, ctx: _DispatchContext) -> Generator[Path]:
+    venv_dir: Final[Path] = _venv_dir(args, ctx)
+    with ctx.venv_container.venv_lock(venv_dir):
+        yield recover_reinstall(venv_dir)
 
 
 def _add_inject(
@@ -844,8 +850,7 @@ def _add_inject(
 
 def _cmd_inject(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[InjectionData]:
     _warn_ignored_venv_args(ctx, "inject")
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.inject import inject
 
         return inject(
@@ -894,8 +899,7 @@ def _add_expose(
 
 
 def _cmd_expose(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[ExposureData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.expose import expose
 
         return expose(venv_dir, CTX.bin_dir, CTX.man_dir, verbose=ctx.verbose)
@@ -918,8 +922,7 @@ def _add_unexpose(
 
 
 def _cmd_unexpose(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[ExposureData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.expose import unexpose
 
         return unexpose(venv_dir, CTX.bin_dir, CTX.man_dir, verbose=ctx.verbose)
@@ -952,8 +955,7 @@ def _add_pin(subparsers: argparse._SubParsersAction, shared_parser: argparse.Arg
 
 
 def _cmd_pin(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[PinData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.pin import pin
 
         return pin(venv_dir, ctx.skip_list, injected_only=args.injected_only)
@@ -972,8 +974,7 @@ def _add_unpin(subparsers: argparse._SubParsersAction, shared_parser: argparse.A
 
 
 def _cmd_unpin(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[PinData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.pin import unpin
 
         return unpin(venv_dir)
@@ -1342,7 +1343,10 @@ def _add_repair(
 def _cmd_repair(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[RepairData]:
     from pipx.commands.health import repair
 
-    return repair(ctx.venv_container, _selected_venv_dirs(args, ctx), _reinstall_options(ctx))
+    venv_dirs: Final[tuple[Path, ...]] = _selected_venv_dirs(args, ctx)
+    if args.packages:
+        return repair(ctx.venv_container, venv_dirs, _reinstall_options(ctx))
+    return repair(ctx.venv_container, sorted(set(venv_dirs) | missing_reinstall_venvs()), _reinstall_options(ctx))
 
 
 def _add_list(
@@ -1723,8 +1727,7 @@ def _add_execute(
 
 
 def _cmd_execute(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.execute import execute
 
         execute(args.package, venv_dir, args.app, args.app_args)
@@ -1755,8 +1758,7 @@ def _add_runpip(
 
 
 def _cmd_runpip(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.run_pip import run_pip
 
         pip_args: Final[list[str]] = (

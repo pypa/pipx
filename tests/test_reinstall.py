@@ -8,7 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -18,6 +18,7 @@ from harness import (
     PIPX_METADATA_LEGACY_VERSIONS,
     SKIP_IF_WINDOWS,
     app_name,
+    file_or_symlink,
     mock_legacy_venv,
     module_version,
     run_pipx_cli,
@@ -877,6 +878,151 @@ def test_reinstall_recovers_injected_packages_after_killed_reinstall(
         for name, package in PipxMetadata(venv_dir).injected_packages.items()
     }
     assert (recovered, list(CTX.trash.iterdir())) == (recorded, [])
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(("after-exposure", True), id="after-exposure"),
+        pytest.param(
+            ("during-copy", False), id="during-copy", marks=pytest.mark.skipif(os.name != "nt", reason="Windows copies")
+        ),
+        pytest.param(("before-exposure", False), id="before-exposure", marks=SKIP_IF_WINDOWS),
+    ]
+)
+def interrupted_publication(
+    *,
+    request: pytest.FixtureRequest,
+    two_app_project: Path,
+    pipx_session_shared_dir: Path,
+    root: Path,
+    tmp_path: Path,
+    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # activate the temporary home before installing
+) -> _InterruptedPublication:
+    stage, new_launcher_expected = request.param
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    old_launcher: Final[Path] = CTX.bin_dir / app_name("empty-project-extra")
+    new_launcher: Final[Path] = CTX.bin_dir / app_name("empty-project-added")
+    if stage == "before-exposure":
+        new_launcher.symlink_to(tmp_path / "missing-original")
+    project: Final[Path] = two_app_project / "pyproject.toml"
+    project.write_text(
+        project.read_text(encoding="utf-8").replace("empty-project-extra", "empty-project-added"), encoding="utf-8"
+    )
+    log: Final[Path] = tmp_path / "interrupted-publication.log"
+    with log.open("wb") as stderr:
+        interrupted: Final[subprocess.CompletedProcess[bytes]] = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import os, sys\n"
+                    "from pathlib import Path\n"
+                    "from pipx.commands import common\n"
+                    "from pipx.paths import CTX\n"
+                    "if os.name == 'nt': common._CAN_SYMLINK_CACHE[CTX.bin_dir] = False\n"
+                    "publish = common.expose_resources_globally\n"
+                    "def publish_then_exit(*args, **kwargs):\n"
+                    "    publish(*args, **kwargs)\n"
+                    "    os._exit(71)\n"
+                    "def copy_then_exit(source, destination):\n"
+                    "    Path(destination).write_bytes(b'partial copy')\n"
+                    "    os._exit(71)\n"
+                    "stage = os.environ['PIPX_TEST_PUBLICATION_STAGE']\n"
+                    "if stage == 'before-exposure':\n"
+                    "    common.expose_resources_globally = lambda *args, **kwargs: os._exit(71)\n"
+                    "elif stage == 'during-copy':\n"
+                    "    common.shutil.copy = copy_then_exit\n"
+                    "else:\n"
+                    "    common.expose_resources_globally = publish_then_exit\n"
+                    "from pipx import main\n"
+                    "sys.argv = ['pipx', 'reinstall', 'empty-project']\n"
+                    "main.cli()\n"
+                ),
+            ],
+            env={
+                **os.environ,
+                "PIPX_HOME": str(CTX.home),
+                "PIPX_BIN_DIR": str(CTX.bin_dir),
+                "PIPX_MAN_DIR": str(CTX.man_dir),
+                "PIPX_COMPLETION_DIR": str(CTX.completion_dir),
+                "PIPX_DEFAULT_PYTHON": sys.executable,
+                "PIPX_SHARED_LIBS": str(pipx_session_shared_dir),
+                "PIPX_TEST_PUBLICATION_STAGE": stage,
+                "PYTHONPATH": str(root / "src"),
+            },
+            check=False,
+            stderr=stderr,
+        )
+    assert interrupted.returncode == 71, log.read_text(encoding="utf-8", errors="replace")
+    assert file_or_symlink(old_launcher)
+    assert new_launcher.is_file() == new_launcher_expected
+    assert (CTX.bin_dir / app_name("empty-project")).read_bytes() != b"partial copy"
+    return _InterruptedPublication(project=two_app_project, old_launcher=old_launcher, new_launcher=new_launcher)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _InterruptedPublication:
+    project: Path
+    old_launcher: Path
+    new_launcher: Path
+
+
+def test_reinstall_finishes_publication_after_interruption(interrupted_publication: _InterruptedPublication) -> None:
+    assert not run_pipx_cli(["install", str(interrupted_publication.project)])
+
+    assert (
+        file_or_symlink(interrupted_publication.old_launcher),
+        interrupted_publication.new_launcher.is_file(),
+        list(CTX.trash.iterdir()),
+    ) == (False, True, [])
+
+
+@pytest.mark.parametrize(
+    "interrupted_publication", [pytest.param(("before-exposure", False), id="before-exposure")], indirect=True
+)
+@SKIP_IF_WINDOWS
+def test_reinstall_recovery_preserves_link_changed_after_interruption(
+    interrupted_publication: _InterruptedPublication, tmp_path: Path
+) -> None:
+    launcher: Final[Path] = interrupted_publication.new_launcher
+    replacement: Final[Path] = tmp_path / "missing-replacement"
+    launcher.unlink()
+    launcher.symlink_to(replacement)
+
+    assert not run_pipx_cli(["install", str(interrupted_publication.project)])
+
+    assert (launcher.readlink(), list(CTX.trash.iterdir())) == (replacement, [])
+
+
+def test_reinstall_publication_stays_pending_if_its_bin_directory_changed(
+    interrupted_publication: _InterruptedPublication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(paths, "OVERRIDE_PIPX_BIN_DIR", tmp_path / "new-bin-dir")
+    CTX.make_local()
+
+    assert run_pipx_cli(["install", str(interrupted_publication.project)]) == 1
+
+    assert "exposure directories changed" in " ".join(capsys.readouterr().err.split())
+    assert file_or_symlink(interrupted_publication.old_launcher)
+    assert list(CTX.trash.glob("*-pipx-recovery"))
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_pin_restores_pending_reinstall_before_writing_metadata() -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    (marker := venv_dir / "original-only").touch()
+    CTX.trash.mkdir(exist_ok=True)
+    backup: Final[Path] = CTX.trash / "pycowsay-d9fca04d-pipx-recovery"
+    shutil.copytree(venv_dir, backup, symlinks=True)
+    marker.unlink()
+
+    assert not run_pipx_cli(["pin", "pycowsay"])
+
+    assert (PipxMetadata(venv_dir).main_package.pinned, marker.is_file(), backup.exists()) == (True, True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

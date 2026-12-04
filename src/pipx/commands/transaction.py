@@ -411,10 +411,45 @@ def recover_reinstall(venv_dir: Path, *, enabled: bool = True) -> Path:
     if (location := changeable_by_others(backup)) is not None:
         msg: Final[str] = f"Could not restore {original.name}. Another account can change {location}."
         raise PipxError(msg, wrap_message=False)
+    if reinstall_publication_path(backup).is_file():
+        from pipx.commands.reinstall import resume_reinstall_publication  # ruff:ignore[import-outside-top-level]  # reinstall imports this module
+
+        published: Final[Path] = original.with_name(canonicalize_name(original.name))
+        with uninterrupted():
+            resume_reinstall_publication(backup, original, published)
+            discard_backup(backup, in_use=_copy_is_held(backup))
+        return published
     rebuilt: Final[Path] = original if original.exists() else original.with_name(canonicalize_name(original.name))
     with uninterrupted():
         restore_backup(backup, rebuilt, original)
     return original
+
+
+def reinstall_publication_path(backup_dir: Path) -> Path:
+    """Return the record for finishing resource publication after a rebuild commits.
+
+    :param backup_dir: the complete backup for the reinstall.
+    :returns: the publication record inside the backup.
+    """
+    return backup_dir / ".pipx-reinstall-publication.json"
+
+
+def _copy_is_held(entry: Path) -> bool:
+    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    # only a copy some pipx imported from has the lock file, and acquiring a missing one would create it
+    return (in_use := entry / _IN_USE_LOCK).is_file() and _is_held(FileLock(in_use))
+
+
+def _is_held(lock: BaseFileLock) -> bool:
+    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    try:
+        lock.acquire(timeout=0)
+    except (Timeout, OSError):
+        return True
+    lock.release()
+    return False
 
 
 def reinstall_metadata(venv_dir: Path) -> PipxMetadata:
@@ -427,6 +462,10 @@ def reinstall_metadata(venv_dir: Path) -> PipxMetadata:
     if pending is None:
         return PipxMetadata(venv_dir)
     original, backup = pending
+    if reinstall_publication_path(backup).is_file():
+        from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # only while recovering a reinstall
+
+        return PipxMetadata(original.with_name(canonicalize_name(original.name)))
     metadata: Final[PipxMetadata] = PipxMetadata(original, read=False)
     metadata.read(source_dir=backup)
     return metadata
@@ -467,24 +506,10 @@ def _is_backup_in_use(entry: Path) -> bool:
         return True
     if _restore_marker(entry).is_file():
         return True
-    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
     venv_name: Final[str] = entry.name.removesuffix(suffix).rpartition("-")[0]
     if _is_held(VenvContainer(CTX.venvs).venv_lock(CTX.venvs / venv_name)):
         return True
-    # only a copy some pipx imported from has the lock file, and acquiring a missing one would create it
-    return (in_use := entry / _IN_USE_LOCK).is_file() and _is_held(FileLock(in_use))
-
-
-def _is_held(lock: BaseFileLock) -> bool:
-    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
-    try:
-        lock.acquire(timeout=0)
-    except (Timeout, OSError):
-        return True
-    lock.release()
-    return False
+    return _copy_is_held(entry)
 
 
 __all__ = [
@@ -502,6 +527,7 @@ __all__ = [
     "preserve_venv",
     "recover_reinstall",
     "reinstall_metadata",
+    "reinstall_publication_path",
     "release_copy",
     "rename_once_released",
     "repoint_imports",

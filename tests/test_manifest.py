@@ -157,15 +157,26 @@ def test_sync_manifest_selects_dependency_apps(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_sync_manifest_prunes_undeclared_tool(
-    write_manifest: Callable[[str], Path],
-) -> None:
+def test_sync_manifest_prunes_undeclared_tool(write_manifest: Callable[[str], Path]) -> None:
     assert not run_pipx_cli(["install", "black"])
     manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
 
     assert not run_pipx_cli(["manifest", "sync", "--prune", str(manifest)])
 
     assert not (CTX.venvs / "black").exists()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_prunes_undeclared_tool_with_pending_reinstall(write_manifest: Callable[[str], Path]) -> None:
+    assert not run_pipx_cli(["install", "black"])
+    venv_dir: Final[Path] = CTX.venvs / "black"
+    CTX.trash.mkdir(exist_ok=True)
+    backup: Final[Path] = venv_dir.rename(CTX.trash / "black-d9fca04d-pipx-recovery")
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+
+    assert not run_pipx_cli(["manifest", "sync", "--prune", str(manifest)])
+
+    assert (venv_dir.exists(), backup.exists(), (CTX.bin_dir / app_name("black")).exists()) == (False, False, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

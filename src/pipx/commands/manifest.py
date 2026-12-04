@@ -42,7 +42,7 @@ from packaging.utils import canonicalize_name
 from pipx.commands.common import force_replaces_only
 from pipx.commands.expose import expose, unexpose
 from pipx.commands.install import install
-from pipx.commands.transaction import recover_reinstall
+from pipx.commands.transaction import missing_reinstall_venvs, recover_reinstall
 from pipx.commands.uninstall import uninstall
 from pipx.fanout import uninterrupted
 from pipx.options import EnvironmentOptions, ExistingOptions, ExposureOptions, InstallOptions, RecordOptions
@@ -439,8 +439,8 @@ def _prune_environments(
 ) -> list[OutputMessage]:
     declared: Final[set[str]] = {tool.environment for tool in manifest.tools}
     messages: Final[list[OutputMessage]] = []
-    for venv_dir in sorted(venv_container.iter_venv_dirs()):
-        if venv_dir.name in declared:
+    for venv_dir in sorted(set(venv_container.iter_venv_dirs()) | missing_reinstall_venvs()):
+        if canonicalize_name(venv_dir.name) in declared:
             continue
         with venv_container.venv_lock(venv_dir):
             messages.extend(uninstall(venv_dir, local_bin_dir, local_man_dir, verbose=verbose).messages)
