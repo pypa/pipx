@@ -390,8 +390,9 @@ def test_install_records_expected_app() -> None:
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_from_pylock(make_pylock: MakePylock, backend: str, group: str | None) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2", group)
+    pip_args: Final[list[str]] = ["--pip-args=--no-deps"] if backend == "uv" else []
 
-    assert not run_pipx_cli(["install", "--backend", backend, "--lock", str(lock_file), "pycowsay>=0"])
+    assert not run_pipx_cli(["install", "--backend", backend, *pip_args, "--lock", str(lock_file), "pycowsay>=0"])
 
     metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "pycowsay").main_package
     assert (

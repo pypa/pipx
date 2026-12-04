@@ -231,8 +231,13 @@ class PipBackend(Backend):
                 "Upgrade it with `pipx upgrade-shared`, or run with `--backend uv`."
             )
             raise PipxError(msg)
-        return super().install_lock(
-            venv_root=venv_root, venv_python=venv_python, lock_file=lock_file, pip_args=pip_args, verbose=verbose
+        return self.install(
+            venv_root=venv_root,
+            venv_python=venv_python,
+            requirements=["--requirement", str(lock_file)],
+            pip_args=pip_args,
+            no_deps=True,
+            verbose=verbose,
         )
 
     @staticmethod
