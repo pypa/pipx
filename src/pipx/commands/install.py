@@ -161,7 +161,7 @@ def _extract_venv_metadata(spec_metadata_file: Path) -> Iterator[PipxMetadata]:
     for package_path_name, entry in venvs_metadata_dict.items():
         venv_metadata = PipxMetadata(CTX.venvs.joinpath(package_path_name), read=False)
         try:
-            venv_metadata.from_dict(entry["metadata"])
+            venv_metadata.from_dict(entry["metadata"], from_snapshot=True)
         except KeyError as exc:
             msg = f"Entry {package_path_name!r} in the spec metadata file {spec_metadata_file} is missing {exc}."
             raise PipxError(msg) from exc
@@ -193,10 +193,7 @@ def _install_spec_venv(
         )
         with locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock:
             package_cooldown: Final[int | None] = _resolve_cooldown(
-                main_package.lock_file,
-                CooldownOptions(cli_days=options.cooldown.days),
-                main_package.cooldown_days,
-                modifies_existing=False,
+                main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
@@ -226,9 +223,10 @@ def _install_spec_venv(
                         replace_lock=True,
                         exposure_enabled=venv_metadata.exposure_enabled,
                         pinned=main_package.pinned,
+                        cooldown_days=package_cooldown,
                     ),
                     backend=replace(options.backend, cli=options.backend.cli or venv_metadata.backend),
-                    cooldown=CooldownOptions(cli_days=package_cooldown),
+                    cooldown=CooldownOptions(cli_days=package_cooldown if main_package.lock_file is None else None),
                 ),
                 venv_lock=venv_lock,
             )
@@ -334,7 +332,7 @@ def _resolve_cooldown(
         msg = "--cooldown cannot modify a locked environment"
         raise PipxError(msg)
     if lock_file is not None:
-        return None
+        return stored
     # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
     return _first_cooldown(requested.cli_days, requested.env_days, stored)
 
@@ -651,7 +649,7 @@ def _install_into_venv(
                 cooldown_days=_resolve_cooldown(
                     required_lock,
                     options.cooldown,
-                    venv.pipx_metadata.main_package.cooldown_days,
+                    _first_cooldown(options.record.cooldown_days, venv.pipx_metadata.main_package.cooldown_days),
                     modifies_existing=exists and options.existing.force,
                 ),
                 pinned=(
@@ -706,7 +704,9 @@ class _EnvironmentBuild:
         # pipx writes the record last; a kill before it must not leave what looks like a pre-0.15 environment
         with marked_unfinished(venv.root):
             for dependency in self.creation.preinstall_packages or []:
-                venv.upgrade_package_no_metadata(dependency, self.pip_args, cooldown_days=self.cooldown_days)
+                venv.upgrade_package_no_metadata(
+                    dependency, self.pip_args, cooldown_days=self.cooldown_days if self.lock_file is None else None
+                )
             return venv.install_package(
                 package_name=self.package_name,
                 package_or_url=self.package_spec,
@@ -910,6 +910,7 @@ def _build_and_expose(
     )
     preserve_existing_venv: Final[bool] = exists and (
         options.existing.preserve
+        or options.existing.force
         or bool(build.expected_apps or options.exposure.include_resources_from)
         or build.lock_file is not None
     )

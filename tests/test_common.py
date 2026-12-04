@@ -216,6 +216,66 @@ def test_expose_refuses_windows_app_with_case_insensitive_suffix(
 
 
 @pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("python3.15._pth", id="path-file"),
+        pytest.param("PYTHON313._PTH", id="path-file-upper-case"),
+        pytest.param("pyvenv.cfg", id="venv-config"),
+        pytest.param("pybuilddir.txt", id="build-directory-marker"),
+        pytest.param("lib", id="library-directory"),
+    ],
+)
+def test_expose_refuses_app_named_like_interpreter_configuration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    (app_path := tmp_path / "venv" / "bin" / name).parent.mkdir(parents=True)
+    app_path.write_text("")
+    (tmp_path / "local").mkdir()
+
+    expose_resources_globally("app", tmp_path / "local", [app_path], force=False)
+
+    assert (list((tmp_path / "local").iterdir()), f"Not exposing {name}:" in caplog.text) == ([], True)
+
+
+@SKIP_IF_WINDOWS
+def test_refused_interpreter_config_app_keeps_shebang(tmp_path: Path) -> None:
+    (app := tmp_path / "source" / "lib").parent.mkdir()
+    app.write_text("#!/usr/bin/python3\n", encoding="utf-8")
+    (local_bin := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_bin, [app], force=False)
+
+    assert (app.read_text(encoding="utf-8"), list(local_bin.iterdir())) == ("#!/usr/bin/python3\n", [])
+
+
+@SKIP_IF_WINDOWS
+def test_expose_refuses_interpreter_config_under_the_copy_name(
+    tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "source" / "pyvenv.cfg").parent.mkdir()
+    source.touch()
+    (app := source.parent / "app").symlink_to(source)
+
+    expose_resources_globally("app", tmp_path / "bin", [app], force=False)
+
+    assert (list((tmp_path / "bin").iterdir()), "Not exposing pyvenv.cfg:" in caplog.text) == ([], True)
+
+
+def test_expose_refuses_windows_alias_of_interpreter_configuration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    (app_path := tmp_path / "venv" / "lib").parent.mkdir()
+    app_path.touch()
+    (local_bin := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_bin, [app_path], force=False, suffix=".")
+
+    assert (list(local_bin.iterdir()), "Not exposing lib.:" in caplog.text) == ([], True)
+
+
+@pytest.mark.parametrize(
     ("resource_type", "resource", "source", "exposed"),
     [
         pytest.param("app", "bin/enum", "bin/enum", "enum", id="app-without-module-suffix"),

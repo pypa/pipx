@@ -24,6 +24,7 @@ from pipx.fanout import (
     locked_in_order,
     output_is_held,
     stopping_children_on_signals,
+    uninterrupted,
 )
 from pipx.subprocess_runner import run_subprocess
 
@@ -431,15 +432,16 @@ def test_fan_out_stops_children_on_sigterm() -> None:
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGQUIT"])
 @pytest.mark.usefixtures("signal_handlers")
-def test_signal_stops_the_grandchildren_of_a_child(tmp_path: Path) -> None:
+def test_signal_stops_the_grandchildren_of_a_child(tmp_path: Path, signal_name: str) -> None:
     pid_file: Final[Path] = tmp_path / "grandchild.pid"
     # the grandchild stands in for a build backend that pip or uv started
     script: Final[str] = (
         "import os, signal, subprocess, sys, time; "
         "grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
         f"open({str(pid_file)!r}, 'w').write(str(grandchild.pid)); "
-        "os.kill(os.getppid(), signal.SIGTERM); time.sleep(30)"
+        f"os.kill(os.getppid(), signal.{signal_name}); time.sleep(30)"
     )
 
     with pytest.raises(KeyboardInterrupt), stopping_children_on_signals():
@@ -458,6 +460,22 @@ def _exits_within(pid: int, *, seconds: float) -> bool:
         # The external child exposes no completion event beyond its PID.
         time.sleep(0.05)  # simplint: ignore[sleep-in-test]  # process poll
     return False
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("signal_handlers")
+def test_sigquit_waits_for_an_uninterrupted_block_to_finish(tmp_path: Path) -> None:
+    finished: Final[Path] = tmp_path / "finished"
+
+    def finish_before_interrupt() -> None:
+        with uninterrupted():
+            signal.raise_signal(signal.SIGQUIT)
+            finished.touch()
+
+    with pytest.raises(KeyboardInterrupt), stopping_children_on_signals():
+        finish_before_interrupt()
+
+    assert finished.is_file()
 
 
 @pytest.mark.usefixtures("signal_handlers")

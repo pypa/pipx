@@ -79,6 +79,7 @@ from pipx.constants import (
 from pipx.fanout import stopping_children_on_signals
 from pipx.interpreter import (
     InterpreterResolutionError,
+    absolute_python_path,
     find_python_interpreter,
     get_default_python,
     get_default_python_spec,
@@ -2198,7 +2199,7 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
         venv_args=["--system-site-packages"] if getattr(args, "system_site_packages", False) else [],
         venv_container=VenvContainer(CTX.venvs),
         skip_list=[canonicalize_name(name) for name in args.skip] if "skip" in args else [],
-        python=python,
+        python=absolute_python_path(python),
         python_flag_passed=bool(requested_python),
         spec=spec,
         backend=backend,

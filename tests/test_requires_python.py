@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 from subprocess import CompletedProcess
 from typing import TYPE_CHECKING, Final, TypeAlias
 
@@ -24,10 +25,10 @@ from pipx.requires_python import (
     unsatisfied_constraint,
 )
 from pipx.util import PipxError
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
 
@@ -115,57 +116,53 @@ def test_python_version_probe_skips_import_settings(mocker: MockerFixture) -> No
     assert probe.call_args.args[0][:4] == ["python", "-I", "-S", "-c"]
 
 
-def test_interpreter_for_takes_the_newest_installed_match(
-    fake_interpreters: _FakeInterpreters,
-) -> None:
+def test_interpreter_for_takes_the_newest_installed_match(fake_interpreters: _FakeInterpreters, tmp_path: Path) -> None:
     fake_interpreters({"3.11": "3.11.9", "3.10": "3.10.14"}, {})
 
-    assert interpreter_for(SpecifierSet("<3.12"), FetchPythonOptions.NEVER) == "/py/3.11.9"
+    assert interpreter_for(SpecifierSet("<3.12"), FetchPythonOptions.NEVER) == str(tmp_path / "py" / "3.11.9")
 
 
 @pytest.fixture
-def fake_interpreters(mocker: MockerFixture) -> _FakeInterpreters:
+def fake_interpreters(mocker: MockerFixture, tmp_path: Path) -> _FakeInterpreters:
     # minor X.Y resolves to the installed full version; a missing minor downloads the fetched one when allowed
     def install(installed: dict[str, str], fetched: dict[str, str]) -> None:
         def resolve(minor: str, fetch: FetchPythonOptions) -> str:
             if minor in installed:
-                return f"/py/{installed[minor]}"
+                return str(tmp_path / "py" / installed[minor])
             if fetch is FetchPythonOptions.MISSING and minor in fetched:
-                return f"/downloaded/{fetched[minor]}"
+                return str(tmp_path / "downloaded" / fetched[minor])
             raise InterpreterResolutionError(source="the system", version=minor)
 
         mocker.patch("pipx.requires_python.find_python_interpreter", side_effect=resolve, autospec=True)
         mocker.patch(
             "pipx.requires_python.run_subprocess",
-            side_effect=lambda cmd, **_: CompletedProcess(cmd, 0, stdout=f"{cmd[0].rsplit('/', 1)[1]}\n"),
+            side_effect=lambda cmd, **_: CompletedProcess(cmd, 0, stdout=f"{Path(cmd[0]).name}\n"),
             autospec=True,
         )
 
     return install
 
 
-def test_interpreter_for_skips_a_version_the_system_lacks(
-    fake_interpreters: _FakeInterpreters,
-) -> None:
+def test_interpreter_for_skips_a_version_the_system_lacks(fake_interpreters: _FakeInterpreters, tmp_path: Path) -> None:
     fake_interpreters({"3.11": "3.11.9"}, {})
 
-    assert interpreter_for(SpecifierSet("<3.13"), FetchPythonOptions.NEVER) == "/py/3.11.9"
+    assert interpreter_for(SpecifierSet("<3.13"), FetchPythonOptions.NEVER) == str(tmp_path / "py" / "3.11.9")
 
 
 def test_interpreter_for_accepts_a_patch_above_a_lower_bound(
-    fake_interpreters: _FakeInterpreters,
+    fake_interpreters: _FakeInterpreters, tmp_path: Path
 ) -> None:
     fake_interpreters({"3.13": "3.13.7"}, {})
 
-    assert interpreter_for(SpecifierSet(">=3.13.5,<3.14"), FetchPythonOptions.NEVER) == "/py/3.13.7"
+    assert interpreter_for(SpecifierSet(">=3.13.5,<3.14"), FetchPythonOptions.NEVER) == str(tmp_path / "py" / "3.13.7")
 
 
 def test_interpreter_for_rejects_a_patch_above_an_upper_bound(
-    fake_interpreters: _FakeInterpreters,
+    fake_interpreters: _FakeInterpreters, tmp_path: Path
 ) -> None:
     fake_interpreters({"3.14": "3.14.6", "3.13": "3.13.7"}, {})
 
-    assert interpreter_for(SpecifierSet("<3.14.1"), FetchPythonOptions.NEVER) == "/py/3.13.7"
+    assert interpreter_for(SpecifierSet("<3.14.1"), FetchPythonOptions.NEVER) == str(tmp_path / "py" / "3.13.7")
 
 
 def test_interpreter_for_rejects_every_patch_below_a_lower_bound(
@@ -178,11 +175,13 @@ def test_interpreter_for_rejects_every_patch_below_a_lower_bound(
 
 
 def test_interpreter_for_fetches_when_the_caller_allows_it(
-    fake_interpreters: _FakeInterpreters,
+    fake_interpreters: _FakeInterpreters, tmp_path: Path
 ) -> None:
     fake_interpreters({}, {"3.11": "3.11.9"})
 
-    assert interpreter_for(SpecifierSet("==3.11.*"), FetchPythonOptions.MISSING) == "/downloaded/3.11.9"
+    assert interpreter_for(SpecifierSet("==3.11.*"), FetchPythonOptions.MISSING) == str(
+        tmp_path / "downloaded" / "3.11.9"
+    )
 
 
 def test_interpreter_for_reports_a_system_without_a_match(
@@ -290,6 +289,31 @@ def test_install_force_moving_to_a_supported_python_keeps_the_recorded_backend(
 
     metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "needs-older")
     assert (metadata.backend, (metadata.python_version or "").startswith(f"Python {this_python}.")) == (recorded, False)
+
+
+@_REQUIRES_UV
+def test_install_force_restores_existing_package_when_no_python_matches(
+    make_needs_project: Callable[[str], Path], mocker: MockerFixture
+) -> None:
+    python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    assert not run_pipx_cli(["install", "--backend", "uv", str(make_needs_project(f">={python}"))])
+    project: Final[Path] = make_needs_project(f"<{python}")
+    pyproject: Final[Path] = project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace('version = "0.1"', 'version = "0.2"'), encoding="utf-8"
+    )
+    lookup = mocker.patch(
+        "pipx.commands.install.interpreter_for", autospec=True, side_effect=PipxError("No compatible Python")
+    )
+
+    assert run_pipx_cli(["install", "--force", str(project)]) == 1
+
+    lookup.assert_called_once()
+    venv_dir: Final[Path] = CTX.venvs / "needs-older"
+    assert (
+        PipxMetadata(venv_dir).main_package.package_version,
+        Venv(venv_dir).get_venv_metadata_for_package("needs-older", set()).package_version,
+    ) == ("0.1", "0.1")
 
 
 @_REQUIRES_UV

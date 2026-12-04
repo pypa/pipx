@@ -15,6 +15,7 @@ from pipx.package_specifier import (
     kept_recorded_pip_args,
     recordable_pip_args,
     replayable_pip_args,
+    translate_pip_args,
     trusted_recorded_pip_args,
     with_recorded_index,
 )
@@ -97,6 +98,7 @@ def test_recordable_pip_args_drops_trailing_one_shot_option() -> None:
         pytest.param(["--requirem", "/shared/req.txt"], [], id="ambiguous-requirement"),
         pytest.param(["--requiremen=/shared/req.txt"], [], id="ambiguous-requirement-equals"),
         pytest.param(["--ro", "/shared/root"], [], id="ambiguous-root"),
+        pytest.param(["--user"], [], id="user-install"),
     ],
 )
 def test_recordable_pip_args_drops_one_shot_spelling(pip_args: list[str], expected: list[str]) -> None:
@@ -180,6 +182,7 @@ def test_extract_index_options_reads_spelling(pip_args: list[str], expected: lis
         pytest.param(["-r", "requirements.txt", "--no-compile"], ["--no-compile"], id="separated"),
         pytest.param(["-qr", "requirements.txt"], ["-q"], id="clustered"),
         pytest.param(["--requirem", "requirements.txt", "--no-compile"], ["--no-compile"], id="ambiguous-prefix"),
+        pytest.param(["--user", "--no-compile"], ["--no-compile"], id="user-install"),
     ],
 )
 def test_replayable_pip_args_drops_one_shot_option(tmp_path: Path, pip_args: list[str], expected: list[str]) -> None:
@@ -480,3 +483,45 @@ def test_with_recorded_index_accepts_replaced_index_others_can_change(shared_dir
     pip_args: Final[list[str]] = ["--index-url", "https://index.example/simple"]
 
     assert with_recorded_index(pip_args, recorded, shared_dir.parent, UV) == pip_args
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "backend", "expected"),
+    [
+        pytest.param(
+            ["--allow-insecure-host=", "--default-index", "https://i.example"],
+            PIP,
+            ["--index-url", "https://i.example"],
+            id="empty-insecure-host-to-pip",
+        ),
+        pytest.param(
+            ["--allow-insecure-host=", "--no-index", "--find-links", "/wheels"],
+            PIP,
+            ["--no-index", "--find-links", "/wheels"],
+            id="empty-insecure-host-offline-to-pip",
+        ),
+        pytest.param(
+            ["--allow-insecure-host=", "--default-index=/local/path"],
+            PIP,
+            ["--index-url", "/local/path"],
+            id="empty-insecure-host-local-index-to-pip",
+        ),
+        pytest.param(
+            ["--trusted-host=", "--index-url", "https://i.example"],
+            UV,
+            ["--default-index", "https://i.example"],
+            id="empty-trusted-host-to-uv",
+        ),
+        pytest.param(
+            ["--allow-insecure-host", "localhost", "--default-index", "https://i.example"],
+            PIP,
+            ["--trusted-host", "localhost", "--index-url", "https://i.example"],
+            id="separate-value",
+        ),
+        pytest.param(["-i", "https://i.example"], UV, ["--default-index", "https://i.example"], id="short-separate"),
+    ],
+)
+def test_translate_pip_args_keeps_index_after_empty_value(
+    pip_args: list[str], backend: str, expected: list[str]
+) -> None:
+    assert translate_pip_args(pip_args, backend, "tool") == (expected, [])

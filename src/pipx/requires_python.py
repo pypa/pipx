@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Final
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
-from pipx.interpreter import InterpreterResolutionError, find_python_interpreter
+from pipx.interpreter import InterpreterResolutionError, absolute_python_path, find_python_interpreter
 from pipx.subprocess_runner import run_subprocess
 from pipx.util import PipxError
 
@@ -154,7 +154,7 @@ def interpreter_for(constraint: SpecifierSet, fetch_python: FetchPythonOptions) 
 
 def _matching_interpreter(minor: str, constraint: SpecifierSet, fetch_python: FetchPythonOptions) -> str | None:
     try:
-        interpreter: Final[str] = find_python_interpreter(minor, fetch_python)
+        interpreter: Final[str] = absolute_python_path(find_python_interpreter(minor, fetch_python))
     except (InterpreterResolutionError, PipxError):
         return None
     # the resolved interpreter is some patch release of the minor, so pipx checks the constraint against its own version
