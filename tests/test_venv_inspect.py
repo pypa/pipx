@@ -238,6 +238,10 @@ def test_inspect_venv_copies_editable_man_pages_only_from_the_project(
 
 def _inspect_editable_man_pages(project: Path, source: str) -> list[str]:
     (project / "setup.cfg").write_text(f"[options.data_files]\nshare/man/man1 =\n    {source}\n", encoding="utf-8")
+    return _man_pages_of_project(project)
+
+
+def _man_pages_of_project(project: Path) -> list[str]:
     venv: Final[Path] = project.parent
     return venv_inspect.inspect_venv(
         "root-package", set(), venv / "bin", venv / "python", venv / "share" / "man"
@@ -282,6 +286,33 @@ def test_inspect_venv_skips_editable_man_page_symlink(editable_project: Path, ta
     (editable_project / "man" / "link.1").symlink_to(target)
 
     assert _inspect_editable_man_pages(editable_project, "man/link.1") == []
+
+
+@pytest.mark.parametrize(
+    ("file_name", "content"),
+    [
+        pytest.param(
+            "pyproject.toml",
+            b'[tool.setuptools.data-files]\n"share/man/man1" = ["man/undecodable.1"]\n# name \xe9\n',
+            id="pyproject",
+        ),
+        pytest.param(
+            "setup.cfg",
+            b"[options.data_files]\nshare/man/man1 =\n    man/undecodable.1\n# name \xe9\n",
+            id="setup-cfg",
+        ),
+    ],
+)
+def test_inspect_venv_skips_editable_project_file_that_is_not_utf8(
+    editable_project: Path, file_name: str, content: bytes
+) -> None:
+    (editable_project / file_name).write_bytes(content)
+    (editable_project / "man" / "undecodable.1").touch()
+    (editable_project / "setup.py").write_text(
+        'setup(data_files=[("share/man/man1", ["man/inside.1"])])\n', encoding="utf-8"
+    )
+
+    assert _man_pages_of_project(editable_project) == [str(Path("man1") / "inside.1")]
 
 
 @pytest.mark.parametrize(
