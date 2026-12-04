@@ -38,15 +38,16 @@ from typing import (
     Final,
     NoReturn,
     TextIO,
+    TypeVar,
 )
 
-from pipx.constants import WINDOWS
+from pipx.constants import MINGW, WINDOWS
 from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt, uninterrupted
 from pipx.redact import redact_command_line, redact_url_credentials
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Callable, Generator, Sequence
     from concurrent.futures import Future
     from contextvars import Token
 
@@ -58,6 +59,7 @@ if not WINDOWS:
     import termios
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_StartedProcess = TypeVar("_StartedProcess", bound="subprocess.Popen[str] | subprocess.Popen[bytes]")
 _STREAM_STDOUT_TO_STDERR: Final[ContextVar[bool]] = ContextVar("stream_stdout_to_stderr", default=False)
 _TERMINAL_ESCAPE: Final[re.Pattern[str]] = re.compile(
     r"""
@@ -136,7 +138,7 @@ def get_site_packages(python: Path) -> list[Path]:
     """
     venv: Final[Path] = python.parent.parent
     # reading the directories a CPython venv creates spares starting its interpreter; any other layout asks sysconfig
-    if (windows_site_packages := venv / "Lib" / "site-packages").is_dir():
+    if WINDOWS and not MINGW and (windows_site_packages := venv / "Lib" / "site-packages").is_dir():
         return [windows_site_packages]
     match list(venv.glob("lib/python3*/site-packages")):
         case [purelib_dir]:
@@ -280,7 +282,18 @@ def _run_streaming_subprocess(
     }
     try:
         with (
-            _start_streaming_process(cmd, env, cwd, channels) as process,
+            _start_interruptible_process(
+                lambda: subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=channels["stdout"].child if capture_stdout else None,
+                    stderr=channels["stderr"].child if capture_stderr else None,
+                    cwd=cwd,
+                    start_new_session=True,
+                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                )
+            ) as process,
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             for channel in channels.values():
@@ -357,36 +370,26 @@ class _StreamChannel:
 
 
 @contextmanager
-def _start_streaming_process(
-    cmd: list[str], env: dict[str, str], cwd: str | None, channels: dict[str, _StreamChannel]
-) -> Generator[subprocess.Popen[bytes]]:
+def _start_interruptible_process(
+    start: Callable[[], _StartedProcess],
+) -> Generator[_StartedProcess]:
     with ExitStack() as cleanup:
-        process: subprocess.Popen[bytes] | None = None
+        process: _StartedProcess | None = None
         try:
             # A fast child can signal pipx before Popen returns the handle we need to reap it.
             with uninterrupted():
-                process = cleanup.enter_context(
-                    subprocess.Popen(
-                        cmd,
-                        env=env,
-                        stdin=subprocess.DEVNULL,
-                        stdout=channels["stdout"].child if "stdout" in channels else None,
-                        stderr=channels["stderr"].child if "stderr" in channels else None,
-                        cwd=cwd,
-                        start_new_session=True,
-                        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-                    )
-                )
+                process = start()
+                cleanup.enter_context(process)
                 cleanup.enter_context(stopped_on_interrupt(process))
+            yield process
         except KeyboardInterrupt:
-            if process is not None:
+            if process is not None and (not WINDOWS or process.poll() is None):
                 with uninterrupted():
-                    # The readers have not started, so a shutdown handler could block writing to the child channels.
+                    # An interrupt during startup can arrive before anything can drain the child's output.
                     stop_process_group(process, force=True)
                     with suppress(subprocess.TimeoutExpired):
                         process.wait(timeout=1)
             raise
-        yield process
 
 
 def _tee_subprocess_output(source: int, destination: TextIO, chunks: list[str]) -> None:
@@ -448,8 +451,8 @@ def _run_captured(
 ) -> subprocess.CompletedProcess[str]:
     # a child writing straight to the terminal would cut into the output of the fan-out task whose turn it is
     hold_stderr: Final[bool] = not capture_stderr and output_is_held()
-    with (
-        subprocess.Popen(
+    with _start_interruptible_process(
+        lambda: subprocess.Popen(
             cmd_str_list,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -463,9 +466,8 @@ def _run_captured(
             # rather than just a new group, as the terminal stops a background group reading or writing it
             start_new_session=True,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        ) as process,
-        stopped_on_interrupt(process),
-    ):
+        )
+    ) as process:
         try:
             stdout, stderr = process.communicate()
         except BaseException:

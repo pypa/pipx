@@ -69,11 +69,7 @@ def stopping_children_on_signals() -> Generator[list[int], None, None]:
             _PENDING_INTERRUPTS.append(number)
         raise KeyboardInterrupt
 
-    # Windows has no SIGHUP
-    previous = {
-        number: signal.signal(number, interrupt)
-        for number in {signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}
-    }
+    previous = {number: signal.signal(number, interrupt) for number in _interrupt_signals()}
     try:
         yield signalled
     finally:
@@ -100,6 +96,15 @@ def stop_process_group(process: _Child, *, force: bool = False) -> None:
         os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
 
 
+def _interrupt_signals() -> set[signal.Signals]:
+    return {
+        signal.SIGINT,
+        signal.SIGTERM,
+        getattr(signal, "SIGHUP", signal.SIGTERM),
+        getattr(signal, "SIGQUIT", signal.SIGTERM),
+    }
+
+
 @contextmanager
 def uninterrupted() -> Generator[None]:
     """Defer interrupts until the enclosed block finishes.
@@ -114,10 +119,7 @@ def uninterrupted() -> Generator[None]:
     def record(number: int, _frame: FrameType | None) -> None:
         received.append(number)
 
-    previous = {
-        number: signal.signal(number, record)
-        for number in {signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}
-    }
+    previous = {number: signal.signal(number, record) for number in _interrupt_signals()}
     try:
         yield
     finally:
