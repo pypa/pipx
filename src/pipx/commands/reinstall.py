@@ -56,11 +56,11 @@ from pipx.commands.inject import inject_dep
 from pipx.commands.install import install
 from pipx.commands.transaction import (
     REINSTALL_BACKUP_SUFFIX,
+    discard_backup,
     import_from_copy,
     is_unfinished,
-    release_copy,
-    rename_once_released,
-    repoint_imports,
+    move_dir,
+    restore_backup,
     runs_from_venv,
 )
 from pipx.fanout import fan_out, locked_in_order, uninterrupted
@@ -78,7 +78,7 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
-from pipx.trash import rmdir, safe_unlink
+from pipx.trash import safe_unlink
 from pipx.util import PipxError
 from pipx.venv import Venv, VenvContainer
 
@@ -253,22 +253,27 @@ def _rebuild_venv(
         ),
     )
     running: Final[bool] = runs_from_venv(venv_dir)
-    reinstall_backup_dir: Final[Path] = _create_reinstall_backup(venv_dir)
-    if running:
-        import_from_copy(reinstall_backup_dir)
     messages: Final[list[OutputMessage]] = [OutputMessage(text=f"uninstalled {venv.name}! {STARS}")]
 
     # a legacy environment directory can carry a name that is not canonical; the rebuild uses the canonical one
     canonical_venv_dir: Final[Path] = venv_dir.with_name(canonicalize_name(venv_dir.name))
     cooldown: Final[int | None] = options.cooldown.days
 
+    reinstall_backup_dir: Path | None = None
+    rebuild_dir = venv_dir
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # the whole rebuild must share one handler so any failure restores the backup
+        # Defer signals until rollback has the path of the completed backup.
+        with uninterrupted():
+            reinstall_backup_dir = _create_reinstall_backup(venv_dir)
+            if running:
+                import_from_copy(reinstall_backup_dir)
         with (
             force_replaces_only(old_resource_paths),
             defer_post_install_actions(
                 enabled=bool(injected_pip_args and (options.pip_args or cooldown is not None))
             ) as deferred_messages,
         ):
+            rebuild_dir = canonical_venv_dir
             installed: Final[OperationResult[InstallData]] = install(
                 canonical_venv_dir,
                 [venv.main_package_name],
@@ -334,28 +339,23 @@ def _rebuild_venv(
                 canonical_venv_dir,
             )
         )
-    except PipxError:
-        _restore_reinstall_backup(canonical_venv_dir, venv_dir, reinstall_backup_dir)
+    except (Exception, KeyboardInterrupt) as error:
+        if reinstall_backup_dir is None:
+            raise
+        with uninterrupted():
+            restore_backup(reinstall_backup_dir, rebuild_dir, venv_dir)
         give_back_shared_links(old_resource_paths, venv_dir)
-        # an expected failure (pip could not install the package, say) that the CLI reports itself, so like the CLI
-        # entry point keep its traceback for debug output
-        _LOGGER.error("%s Reinstall failed; restored %s.", ERROR, venv.name)  # ruff:ignore[error-instead-of-exception]
-        _LOGGER.debug("Reinstall failure", exc_info=True)
-        raise
-    except KeyboardInterrupt:
-        _restore_reinstall_backup(canonical_venv_dir, venv_dir, reinstall_backup_dir)
-        give_back_shared_links(old_resource_paths, venv_dir)
-        _LOGGER.error("%s Interrupted; restored %s.", ERROR, venv.name)  # ruff:ignore[error-instead-of-exception]  # an interrupt is reported without a traceback
-        raise
-    except Exception:
-        _restore_reinstall_backup(canonical_venv_dir, venv_dir, reinstall_backup_dir)
-        give_back_shared_links(old_resource_paths, venv_dir)
-        _LOGGER.exception("%s Reinstall failed; restored %s.", ERROR, venv.name)
+        if isinstance(error, KeyboardInterrupt):
+            _LOGGER.error("%s Interrupted; restored %s.", ERROR, venv.name)  # ruff:ignore[error-instead-of-exception]  # interrupts exit without a traceback
+        elif isinstance(error, PipxError):
+            _LOGGER.error("%s Reinstall failed; restored %s.", ERROR, venv.name)  # ruff:ignore[error-instead-of-exception]  # expected failures log tracebacks at debug level
+            _LOGGER.debug("Reinstall failure", exc_info=True)
+        else:
+            _LOGGER.exception("%s Reinstall failed; restored %s.", ERROR, venv.name)
         raise
     else:
         # the running pipx keeps importing from the backup, so the trash cleanup of the next pipx run removes it
-        if not running:
-            rmdir(reinstall_backup_dir)
+        discard_backup(reinstall_backup_dir, in_use=running)
 
     return OperationResult(
         command=("reinstall",),
@@ -379,12 +379,12 @@ def _unrecorded_package_spec(venv: Venv) -> str:
 
 
 def _create_reinstall_backup(venv_dir: Path) -> Path:
-    # keep the backup in the trash rather than beside the venv, so it is not enumerated as a broken environment; the
-    # trash shares the home's filesystem, so moving the venv there and back stays an atomic rename
+    # keep the backup in the trash rather than beside the venv, so it is not enumerated as a broken environment; when
+    # venvs is on another filesystem, moving the venv there and back copies it
     CTX.trash.mkdir(parents=True, exist_ok=True)
     backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{venv_dir.name}-", suffix=REINSTALL_BACKUP_SUFFIX, dir=CTX.trash))
     backup_dir.rmdir()
-    rename_once_released(venv_dir, backup_dir)
+    move_dir(venv_dir, backup_dir)
     return backup_dir
 
 
@@ -477,15 +477,6 @@ def _remove_stale_reinstall_resources(resource_paths: set[Path]) -> None:
     for path in sorted(resource_paths):
         with contextlib.suppress(FileNotFoundError):
             safe_unlink(path)
-
-
-def _restore_reinstall_backup(venv_dir: Path, restore_venv_dir: Path, backup_dir: Path) -> None:
-    # a signal between the two steps would leave the venv deleted and its only copy in the trash
-    with uninterrupted():
-        rmdir(venv_dir)
-        release_copy(backup_dir)
-        backup_dir.rename(restore_venv_dir)
-        repoint_imports(backup_dir, restore_venv_dir)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
