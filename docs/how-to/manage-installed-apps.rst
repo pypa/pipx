@@ -141,6 +141,9 @@ Verify:
 Run it after installing a new Python version so every app moves to it. Use ``--python`` to target a specific
 interpreter and ``--skip PKG ...`` to exclude environments.
 
+If a legacy environment would rebuild under a name another environment already uses, pipx reports the collision and
+leaves the legacy environment at its current path.
+
 pipx rebuilds up to eight environments at once (fewer on machines with fewer CPUs) and holds back the output of each
 until the ones before it finish, so it reads the same as a one-at-a-time run. Resources that several environments
 expose, failed environments and credential prompts work as described for ``upgrade-all`` above. Pass ``--verbose`` to

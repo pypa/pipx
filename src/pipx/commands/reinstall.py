@@ -33,6 +33,8 @@ __lazy_modules__ = [
 
 import contextlib
 import logging
+import os
+import stat
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -159,7 +161,8 @@ def reinstall(
     :param options: the options of the reinstall.
     :param venv_lock: the lock the caller holds on the environment, or None.
     :returns: the outcome of the rebuild, or the reason nothing was rebuilt.
-    :raises PipxError: when the environment is pinned or has no record of the package it was installed from.
+    :raises PipxError: when the environment is pinned, has no record of the package it was installed from, or has a
+        legacy name whose canonical form names another environment.
     """
     if not venv_dir.exists():
         return _outcome(
@@ -167,6 +170,7 @@ def reinstall(
             OutputMessage(text=f"Nothing to reinstall for {venv_dir.name} {SLEEP}"),
             exit_code=EXIT_CODE_REINSTALL_VENV_NONEXISTENT,
         )
+    _refuse_canonical_name_taken(venv_dir)
 
     try:
         Path(options.python).relative_to(venv_dir)
@@ -206,6 +210,23 @@ def _outcome(environment: str, message: OutputMessage, *, exit_code: ExitCode) -
         exit_code=exit_code,
         errors=(OperationError(code="environment_reinstall_failed", message=message.text, environment=environment),),
     )
+
+
+def _refuse_canonical_name_taken(venv_dir: Path) -> None:
+    canonical_venv_dir: Final[Path] = venv_dir.with_name(canonicalize_name(venv_dir.name))
+    if canonical_venv_dir.name == venv_dir.name:
+        return
+    try:
+        destination: Final[os.stat_result] = canonical_venv_dir.lstat()
+    except FileNotFoundError:
+        return
+    # Case-only variants can name the same directory; separate links can share an inode.
+    if stat.S_ISDIR(destination.st_mode) and os.path.samestat(destination, venv_dir.lstat()):
+        return
+    msg: Final[str] = (
+        f"{ERROR} Not reinstalling {venv_dir.name}: another environment already uses {canonical_venv_dir.name}."
+    )
+    raise PipxError(msg)
 
 
 def _repair_pip_args(venv: Venv, package: PackageInfo, given: list[str]) -> list[str]:
