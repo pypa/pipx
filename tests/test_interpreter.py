@@ -15,7 +15,12 @@ import pipx.interpreter
 import pipx.standalone_python
 from harness import run_pipx_cli
 from pipx.constants import WINDOWS, FetchPythonOptions
-from pipx.interpreter import InterpreterResolutionError, find_python_interpreter, recordable_interpreter
+from pipx.interpreter import (
+    InterpreterResolutionError,
+    absolute_python_path,
+    find_python_interpreter,
+    recordable_interpreter,
+)
 from pipx.paths import CTX
 from pipx.util import PipxError
 
@@ -260,6 +265,23 @@ def test_get_default_python_invalid_raises(monkeypatch: pytest.MonkeyPatch, pyth
 
     with pytest.raises(InterpreterResolutionError, match="PIPX_DEFAULT_PYTHON"):
         pipx.interpreter.get_default_python()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        pytest.param("", id="bare-lookup-result"),
+        pytest.param(".{sep}", id="relative-path"),
+        pytest.param("{drive}", marks=pytest.mark.skipif(not WINDOWS, reason="Windows drive path"), id="drive"),
+    ],
+)
+def test_absolute_python_path_anchors_lookup_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    relative: Final[str] = f"{prefix.format(sep=os.sep, drive=tmp_path.drive)}python.exe"
+
+    assert absolute_python_path(relative) == str(tmp_path / "python.exe")
 
 
 def test_find_python_interpreter_by_path() -> None:
