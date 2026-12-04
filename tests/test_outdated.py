@@ -551,6 +551,85 @@ def test_list_outdated_refuses_find_links_others_can_change(
     )
 
 
+def test_list_outdated_passes_recorded_connection_options(outdated_environment: MockType, tmp_path: Path) -> None:
+    cert: Final[str] = str(tmp_path.resolve() / "ca.pem")
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(
+        metadata.main_package,
+        pip_args=[
+            "--index-url",
+            "https://index.example/simple",
+            "--proxy",
+            "http://proxy.example:3128",
+            "--cert",
+            cert,
+        ],
+    )
+    metadata.write()
+
+    assert not run_pipx_cli(["list", "--outdated"])
+
+    command: Final[list[str]] = [str(arg) for arg in outdated_environment.call_args.args[0]]
+    first_index_option: Final[int] = command.index("--format=json") + 1
+    assert command[first_index_option : first_index_option + 6] == [
+        "--index-url",
+        "https://index.example/simple",
+        "--proxy",
+        "http://proxy.example:3128",
+        "--cert",
+        cert,
+    ]
+
+
+@pytest.mark.parametrize(
+    "outdated_environment",
+    [pytest.param(subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr=""), id="current")],
+    indirect=True,
+)
+def test_upgrade_all_checks_with_given_connection_options(
+    outdated_environment: MockType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert not run_pipx_cli([
+        "upgrade-all",
+        "--pip-args=--proxy=http://proxy.example:3128 --timeout 5 --cert=ca.pem --client-cert client.pem",
+    ])
+
+    command: Final[list[str]] = [str(arg) for arg in outdated_environment.call_args.args[0]]
+    first_index_option: Final[int] = command.index("--format=json") + 1
+    assert command[first_index_option : first_index_option + 6] == [
+        "--proxy=http://proxy.example:3128",
+        "--timeout",
+        "5",
+        f"--cert={tmp_path.resolve() / 'ca.pem'}",
+        "--client-cert",
+        str(tmp_path.resolve() / "client.pem"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pip_arg", "message"),
+    [
+        pytest.param("--find-links=", "--find-links is empty. Pass a path or leave the option out.", id="empty-path"),
+        pytest.param("--proxy", "Missing value for '--proxy' in --pip-args.", id="missing-proxy"),
+    ],
+)
+def test_list_outdated_refuses_invalid_recorded_options(
+    outdated_environment: MockType, capsys: pytest.CaptureFixture[str], pip_arg: str, message: str
+) -> None:
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(metadata.main_package, pip_args=[pip_arg])
+    metadata.write()
+
+    assert run_pipx_cli(["list", "--outdated"]) == 1
+
+    assert (capsys.readouterr().err, outdated_environment.call_count) == (
+        f"pycowsay: {message}\n",
+        0,
+    )
+
+
 @pytest.mark.usefixtures("outdated_environment")
 def test_upgrade_all_missing_index_value(capsys: pytest.CaptureFixture[str]) -> None:
     assert run_pipx_cli(["upgrade-all", "--pip-args=--index-url"]) == 1
