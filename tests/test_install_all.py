@@ -25,6 +25,38 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.parametrize(
+    ("flag", "recorded_args"),
+    [
+        pytest.param("--project", ["--project", "settings"], id="project-directory"),
+        pytest.param("--config-file", ["--config-file=settings.toml"], id="config-file"),
+    ],
+)
+def test_snapshot_rejects_relative_uv_configuration_of_injected_packages(
+    make_snapshot: Callable[[list[list[str]]], Path],
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    recorded_args: list[str],
+) -> None:
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", "pycowsay"],
+        ["inject", "pycowsay", PKG["black"]["spec"]],
+    ])
+    contents = json.loads(snapshot.read_text(encoding="utf-8"))
+    metadata = contents["venvs"]["pycowsay"]["metadata"]
+    metadata["backend"] = "uv"
+    metadata["injected_packages"]["black"]["pip_args"] = recorded_args
+    snapshot.write_text(json.dumps(contents), encoding="utf-8")
+    capsys.readouterr()
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+
+    assert (
+        f"Use an absolute path for {flag} in the snapshot" in " ".join(capsys.readouterr().err.split()),
+        (CTX.venvs / "pycowsay").exists(),
+    ) == (True, False)
+
+
+@pytest.mark.parametrize(
     ("install_all_args", "expected_cooldown"),
     [
         pytest.param([], 7, id="stored"),
@@ -43,7 +75,8 @@ def test_install_all(
     pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
     spec_file: Final[Path] = make_snapshot([
-        ["install", "--app", "pycowsay", "--lock", str(lock_file), "pycowsay"],
+        ["install", "--cooldown", "7", pip_args, "pycowsay"],
+        ["install", "--force", "--app", "pycowsay", "--lock", str(lock_file), "pycowsay"],
         ["install", "--cooldown", "7", pip_args, PKG["black"]["spec"]],
         ["inject", "black", pip_args, "pycowsay"],
     ])
@@ -60,6 +93,7 @@ def test_install_all(
         sorted(black_metadata.injected_packages),
         pycowsay_metadata.main_package.expected_apps,
         pycowsay_metadata.main_package.lock_file,
+        pycowsay_metadata.main_package.cooldown_days,
         black_metadata.main_package.cooldown_days,
         black_metadata.injected_packages["pycowsay"].cooldown_days,
     ) == (
@@ -67,6 +101,7 @@ def test_install_all(
         ["pycowsay"],
         ["pycowsay"],
         lock_file.resolve(),
+        7,
         expected_cooldown,
         expected_cooldown,
     )
@@ -426,6 +461,9 @@ def credentialed_index_url(pipx_temp_env: None) -> str:  # ruff:ignore[unused-fu
             id="pip-resolver-options",
         ),
         pytest.param("uv", "--default-index {url}", "--index-url {url}", id="uv-default-index"),
+        pytest.param(
+            "uv", "--allow-insecure-host= --default-index {url}", "--index-url {url}", id="uv-empty-insecure-host"
+        ),
         pytest.param("uv", "--index=private={url}", "--extra-index-url {url}", id="uv-named-index"),
         pytest.param(
             "uv",

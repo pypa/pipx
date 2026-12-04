@@ -1,13 +1,58 @@
 from __future__ import annotations
 
+__lazy_modules__ = ["urllib.parse"]
+
 import re
 from typing import TYPE_CHECKING, Final
+from urllib.parse import unquote_plus
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(r"(?<=://)([^/?#\r\n]*)@")
+_URL_START: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?<![a-zA-Z0-9+.-])         # scan each run of scheme characters once
+    [a-zA-Z][a-zA-Z0-9+.-]*://  # scheme and authority delimiter
+    """,
+    re.VERBOSE,
+)
+_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(r"^([^/?#\r\n]*)@")
+_MALFORMED_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(
+    r"""
+    ^ [^:/?#@\s\[\]<>"']+ :           # user and password separator
+    (?![0-9]*(?:[/?#\s<>"'),\]]|$)) # preserve numeric and empty ports
+    [^/?#@\r\n<>"']* [/?#]          # a preceding at sign already ends the authority's userinfo
+    [^\r\n<>"']* @                 # the rest of the password may contain another delimiter
+    (?=                              # require a hostname or bracketed IP address after the userinfo
+        (?:\[[^\]\s/]+\]|\w[\w.-]*)
+        (?::[0-9]+)?
+        (?:[/?#\s<>"'),\]]|$)
+    )
+    """,
+    re.VERBOSE,
+)
+_URL_WORD: Final[re.Pattern[str]] = re.compile(r"[^\s<>]+")
+_QUERY_BOUNDARIES: Final[re.Pattern[str]] = re.compile(r"([;?])")
+_SECRET_QUERY_KEYS: Final[frozenset[str]] = frozenset({
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth_token",
+    "client_secret",
+    "id_token",
+    "key",
+    "oauth_token",
+    "password",
+    "private_token",
+    "refresh_token",
+    "sig",
+    "signature",
+    "token",
+    "x_amz_security_token",
+    "x_amz_signature",
+    "x_goog_signature",
+})
 
 
 def redact_command_line(cmd: Sequence[str | Path]) -> str:
@@ -23,8 +68,23 @@ def redact_url_credentials(text: str) -> str:
     """Mask the credentials in the URLs of a text.
 
     :param text: the text that may hold URLs.
-    :returns: the text with the user information of each URL masked.
+    :returns: the text with URL credentials and sensitive query values masked.
     """
+    fragments: Final[list[str]] = []
+    start = 0
+    for match in _URL_START.finditer(text):
+        prefix: Final[str] = text[start : match.start()]
+        fragments.extend((_redact_userinfo(prefix) if start else prefix, match[0]))
+        start = match.end()
+    if not start:
+        return text
+    fragments.append(_redact_userinfo(text[start:]))
+    return _URL_WORD.sub(_redact_query_urls, "".join(fragments))
+
+
+def _redact_userinfo(text: str) -> str:
+    if (malformed := _MALFORMED_URL_CREDENTIALS.match(text)) is not None:
+        return f"****:****@{text[malformed.end() :]}"
     # index and package URLs can carry credentials, which must not reach the log file or the verbose output. A bare user
     # such as git@ may be a token, and so may the user before an empty or placeholder password (TOKEN:@), so with a
     # colon both parts are masked.
@@ -37,6 +97,49 @@ def redact_url_credentials(text: str) -> str:
         lambda match: "****:****@" if (userinfo := match[1].partition(":"))[1] and "@" not in userinfo[0] else "****@",
         text,
     )
+
+
+def _redact_query_urls(match: re.Match[str]) -> str:
+    word: Final[str] = match[0]
+    if "?" not in word:
+        return word
+    fragments: Final[list[str]] = []
+    start = 0
+    for scheme in _URL_START.finditer(word):
+        if (offset := scheme.start()) > start and word[offset - 1] == ",":
+            fragments.extend((_redact_query_word(word[start : offset - 1]), ","))
+            start = offset
+    fragments.append(_redact_query_word(word[start:]))
+    return "".join(fragments)
+
+
+def _redact_query_word(word: str) -> str:
+    if (scheme := _URL_START.search(word)) is None:
+        return word
+    url, fragment_separator, fragment = word[scheme.end() :].partition("#")
+    before_query, query_separator, query = url.partition("?")
+    if not query_separator:
+        return word
+    trailing_comma: Final[str] = "," if query.endswith(",") else ""
+    query = query.removesuffix(trailing_comma)
+    opening: Final[str] = word[scheme.start() - 1 : scheme.start()]
+    closing_quote: Final[str] = opening if opening in {"'", '"'} and query.endswith(opening) else ""
+    masked: Final[str] = "&".join(_redact_query_field(field) for field in query.removesuffix(closing_quote).split("&"))
+    return f"{word[: scheme.end()]}{before_query}?{masked}{closing_quote}{trailing_comma}{fragment_separator}{fragment}"
+
+
+def _redact_query_field(field: str) -> str:
+    parts: Final[list[str]] = _QUERY_BOUNDARIES.split(field)
+    for index in range(0, len(parts), 2):
+        key, separator, value = parts[index].partition("=")
+        if (
+            separator
+            and (value or index < len(parts) - 1)
+            and unquote_plus(key).casefold().replace("-", "_") in _SECRET_QUERY_KEYS
+        ):
+            # A secondary delimiter can also be part of the secret value.
+            return "".join([*parts[:index], f"{key}=****"])
+    return field
 
 
 __all__ = [

@@ -1,0 +1,2 @@
+Keep environments editable during repairs and skip them in bulk upgrade and outdated checks when their metadata records
+pip's short ``-e`` option.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import logging
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -15,10 +16,10 @@ from venv import EnvBuilder
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS
+from harness import SKIP_IF_WINDOWS, WIN
 from pipx.fanout import fan_out
 from pipx.redact import redact_url_credentials
-from pipx.subprocess_runner import exec_app, get_site_packages, run_subprocess, subprocess_post_check
+from pipx.subprocess_runner import exec_app, get_site_packages, run_pypackage_bin, run_subprocess, subprocess_post_check
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture, MockType
 
 
+_FORCED_EXIT_CODE: Final[int] = 1 if WIN else -getattr(signal, "SIGKILL", signal.SIGTERM)
 _UNDECODABLE_OUTPUT: Final[str] = "import os; os.write(1, b'\\xff bad\\n'); os.write(1, b'after\\n')"
 _COLOURED_OUTPUT: Final[str] = "satisfy\n\x1b[31m      \x1b[0mPython>=3.12 \x1b]8;;https://x\x07link\x1b]8;;\x1b\\\n"
 
@@ -59,6 +61,23 @@ def test_exec_app_preserves_stream_encoding_on_windows(mocker: MockerFixture, mo
         exec_app(["python"], dict(_STREAM_ENCODING))
 
     assert {name: run.call_args.kwargs["env"][name] for name in _STREAM_ENCODING} == _STREAM_ENCODING
+
+
+def test_pypackage_launcher_adds_only_its_library_to_the_import_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    bin_path: Final[Path] = Path("__pypackages__") / "3.14" / "lib" / "bin" / "demo"
+    bin_path.parent.mkdir(parents=True)
+    bin_path.touch()
+    launch: Final[MockType] = mocker.patch("pipx.subprocess_runner.exec_app", autospec=True, side_effect=RuntimeError)
+
+    with pytest.raises(RuntimeError):
+        run_pypackage_bin(bin_path, ["--help"])
+
+    launch.assert_called_once_with(
+        [str(bin_path.resolve()), "--help"], extra_python_paths=[str(bin_path.parent.parent)]
+    )
 
 
 def test_subprocess_keyring_provider_defaults_to_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -360,6 +379,76 @@ def test_subprocess_stream_propagates_ctrl_c() -> None:
         gc.enable()
 
 
+@pytest.mark.parametrize(
+    ("setup", "exit_code"),
+    [
+        pytest.param("", _FORCED_EXIT_CODE, id="terminates"),
+        pytest.param(
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); ",
+            -getattr(signal, "SIGKILL", signal.SIGTERM),
+            id="ignores-termination",
+            marks=SKIP_IF_WINDOWS,
+        ),
+    ],
+)
+@pytest.mark.parametrize("stream_output", [pytest.param(True, id="streamed"), pytest.param(False, id="captured")])
+def test_subprocess_reaps_a_child_when_interrupted_during_start(
+    mocker: MockerFixture, setup: str, exit_code: int, *, stream_output: bool
+) -> None:
+    command: Final[list[str]] = [
+        sys.executable,
+        "-c",
+        f"import signal, time; {setup}print('ready', flush=True); time.sleep(30)",
+    ]
+    with subprocess.Popen(command, start_new_session=True, stdout=subprocess.PIPE) as child:
+
+        def start_then_interrupt(
+            _command: list[str], **_options: str | int | list[str] | dict[str, str] | None
+        ) -> subprocess.Popen[bytes]:
+            signal.raise_signal(signal.SIGINT)
+            return child
+
+        mocker.patch("pipx.subprocess_runner.subprocess.Popen", autospec=True, side_effect=start_then_interrupt)
+        try:
+            assert child.stdout is not None
+            assert child.stdout.readline().strip() == b"ready"
+            with pytest.raises(KeyboardInterrupt):
+                run_subprocess(command, stream_output=stream_output)
+
+            assert child.returncode == exit_code
+        finally:
+            child.kill()
+
+
+def test_subprocess_reaps_child_when_interrupted_before_readers_start(mocker: MockerFixture) -> None:
+    command: Final[list[str]] = [sys.executable, "-c", "import time; time.sleep(30)"]
+    with subprocess.Popen(command, start_new_session=True) as child:
+        mocker.patch("pipx.subprocess_runner.subprocess.Popen", autospec=True, return_value=child)
+        mocker.patch("pipx.subprocess_runner.ThreadPoolExecutor", autospec=True, side_effect=KeyboardInterrupt)
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                run_subprocess(command, stream_output=True)
+
+            assert child.returncode == _FORCED_EXIT_CODE
+        finally:
+            child.kill()
+
+
+@SKIP_IF_WINDOWS
+def test_startup_interrupt_stops_the_group_of_an_exited_leader(mocker: MockerFixture) -> None:
+    child: Final[MockType] = mocker.create_autospec(subprocess.Popen, instance=True)
+    child.poll.return_value = 0
+    child.wait.return_value = 0
+    stop: Final[MockType] = mocker.patch("pipx.subprocess_runner.stop_process_group", autospec=True)
+    mocker.patch("pipx.subprocess_runner.subprocess.Popen", autospec=True, return_value=child)
+    mocker.patch("pipx.subprocess_runner.ThreadPoolExecutor", autospec=True, side_effect=KeyboardInterrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_subprocess([sys.executable, "--version"], stream_output=True)
+
+    stop.assert_called_once_with(child, force=True)
+
+
 class _Task(Protocol):
     def __call__(self, *args: object) -> None: ...
 
@@ -433,19 +522,44 @@ def terminal_stdout(mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize(
-    ("site_dirs", "expected"),
+    ("platform", "site_dirs", "expected"),
     [
-        pytest.param(["lib/python3.99/site-packages"], ["lib/python3.99/site-packages"], id="posix"),
-        pytest.param(["lib/python3.99t/site-packages"], ["lib/python3.99t/site-packages"], id="free-threaded"),
-        pytest.param(["Lib/site-packages"], ["Lib/site-packages"], id="windows"),
         pytest.param(
+            (False, False),
+            ["lib/python3.99/site-packages", "Lib/site-packages"],
+            ["lib/python3.99/site-packages"],
+            id="posix",
+        ),
+        pytest.param(
+            (False, False), ["lib/python3.99t/site-packages"], ["lib/python3.99t/site-packages"], id="free-threaded"
+        ),
+        pytest.param(
+            (True, False), ["Lib/site-packages", "lib/python3.99/site-packages"], ["Lib/site-packages"], id="windows"
+        ),
+        pytest.param(
+            (True, True),
+            ["Lib/site-packages", "lib/python3.99/site-packages"],
+            ["lib/python3.99/site-packages"],
+            id="mingw",
+        ),
+        pytest.param(
+            (False, False),
             ["lib/python3.99/site-packages", "lib64/python3.99/site-packages"],
             ["lib/python3.99/site-packages", "lib64/python3.99/site-packages"],
             id="separate-lib64",
         ),
     ],
 )
-def test_get_site_packages_reads_the_venv_layout(tmp_path: Path, site_dirs: list[str], expected: list[str]) -> None:
+def test_get_site_packages_reads_the_venv_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: tuple[bool, bool],
+    site_dirs: list[str],
+    expected: list[str],
+) -> None:
+    windows, mingw = platform
+    monkeypatch.setattr("pipx.subprocess_runner.WINDOWS", windows)
+    monkeypatch.setattr("pipx.subprocess_runner.MINGW", mingw)
     for site_dir in site_dirs:
         (tmp_path / site_dir).mkdir(parents=True)
 

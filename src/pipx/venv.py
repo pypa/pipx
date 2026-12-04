@@ -21,11 +21,9 @@ __lazy_modules__ = [
     "pipx.trash",
     "pipx.util",
     "pipx.wrap",
-    "shutil",
 ]
 
 import logging
-import shutil
 import stat
 import time
 from dataclasses import replace
@@ -53,7 +51,7 @@ from pipx.backends.registry import (
     get_backend,
     resolve_backend_name,
 )
-from pipx.interpreter import get_default_python, recordable_interpreter
+from pipx.interpreter import absolute_python_path, get_default_python, recordable_interpreter
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions, ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
@@ -66,6 +64,7 @@ from pipx.package_specifier import (
     recordable_pip_args,
     source_without_extras,
     valid_pypi_name,
+    with_installer_options,
     without_requirements,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
@@ -76,7 +75,6 @@ from pipx.shared_libs import (
     DISABLE_SHARED_LIBS_AUTO_UPGRADE,
     SHARED_LIBS,
     shared_libs_auto_upgrade_disabled,
-    write_shared_pth,
 )
 from pipx.subprocess_runner import exec_app, get_site_packages, subprocess_post_check
 from pipx.trash import rmdir
@@ -86,6 +84,7 @@ from pipx.util import (
     full_package_description,
     get_venv_paths,
     read_pth_file,
+    which_on_path,
 )
 from pipx.wrap import pipx_wrap
 
@@ -337,6 +336,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         _LOGGER.info("Creating virtual environment")
         if override_shared:
             assert_not_pip_under_uv("pip", self._backend.name)
+        if (interpreter := Path(self.python)).name != self.python:
+            self.python = absolute_python_path(interpreter)
         self.backend.create_venv(
             self.root,
             python=self.python,
@@ -352,7 +353,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         self.pipx_metadata.backend = self._backend.name
         # update_package_metadata records it from the package inspection, sparing a `python --version` run
         self.pipx_metadata.python_version = None
-        if source_interpreter := shutil.which(self.python):
+        if source_interpreter := which_on_path(self.python):
             self.pipx_metadata.source_interpreter = recordable_interpreter(Path(source_interpreter))
 
     def remove_venv(self) -> None:
@@ -400,9 +401,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 f"To fix, execute: pipx reinstall {self.root.name}"
             )
             raise PipxError(msg, wrap_message=False)
-        # rebuilding shared pip with another Python minor moves its site-packages on POSIX
-        if self.uses_shared_libs and SHARED_LIBS.is_valid and (self.site_packages[0] / PIPX_SHARED_PTH).is_file():
-            write_shared_pth(self.root, self.site_packages[0])
+        if self.uses_shared_libs:
+            SHARED_LIBS.refresh_pth(self.root, self.site_packages[0])
         return self.python_path
 
     @property
@@ -511,7 +511,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                     )
                 self._install_unlocked_package(package_descr, requirements, install_pip_args)
             else:
-                self._install_locked_package(package_name, install_spec, lock_file, install_pip_args)
+                self._install_locked_package(
+                    package_name, install_spec, lock_file, [*(install_only_pip_args or []), *pip_args]
+                )
 
         if (
             local_source is not None
@@ -541,7 +543,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return venv_metadata
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
-        return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
+        return with_installer_options(pip_args, self.backend.cooldown_args(cooldown_days))
 
     def _local_source_records(self) -> dict[Path, tuple[int, int, int, int]]:
         records: Final[dict[Path, tuple[int, int, int, int]]] = {}
@@ -963,7 +965,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 names.update(name for path in directory.glob(pattern) if (name := self._distribution_name(path)))
         return names
 
-    def run_app(
+    def run_app(  # ruff:ignore[too-many-arguments]  # The environment is optional for callers that inherit PATH.
         self,
         app: str,
         filename: str,
@@ -971,6 +973,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         *,
         python_args: list[str],
         app_inferred: bool = False,
+        env: dict[str, str] | None = None,
     ) -> NoReturn:
         """Run an app of the environment, replacing the current process.
 
@@ -979,6 +982,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param app_args: the arguments to pass to the app.
         :param python_args: the arguments to pass to the Python interpreter.
         :param app_inferred: whether the app name was inferred from the package rather than given by the user.
+        :param env: the environment to pass to the program, or None to inherit it.
         :raises PipxError: when Python arguments are given for an app that is not a Python entry point.
         """
         entry_point = self._find_entry_point(app, "pipx.run", app_inferred=app_inferred)
@@ -989,7 +993,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             if python_args:
                 msg = f"Cannot pass Python arguments because {app!r} is not a Python entry point."
                 raise PipxError(msg)
-            exec_app([str(self.bin_path / filename), *app_args])
+            exec_app([str(self.bin_path / filename), *app_args], env=env)
 
         _LOGGER.info("Using discovered entry point for 'pipx run'")
         code: Final[str] = (
@@ -998,7 +1002,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             f"sys.exit(EntryPoint(name={entry_point.name!r}, value={entry_point.value!r}, "
             f"group={entry_point.group!r}).load()())\n"
         )
-        exec_app([str(self.python_path), "-P", *python_args, "-c", code, *app_args])
+        exec_app([str(self.python_path), "-P", *python_args, "-c", code, *app_args], env=env)
 
     def _find_entry_point(self, app: str, group: str, *, app_inferred: bool = False) -> EntryPoint | None:
         if not self.python_path.exists():

@@ -1,0 +1,1 @@
+Restore the previous environment when a forced install fails after changing it.

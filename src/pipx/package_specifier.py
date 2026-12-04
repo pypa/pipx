@@ -46,6 +46,14 @@ if TYPE_CHECKING:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _INDEX_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]+")
+_LOCAL_FILE_URL_PREFIX: Final[re.Pattern[str]] = re.compile(
+    r"""
+    file:                      # local file scheme
+    (?://(?:localhost)?)?      # optional empty or localhost authority
+    / (?!/)                    # absolute path, without a UNC share prefix
+    """,
+    re.VERBOSE,
+)
 _METADATA_PATH: Final[re.Pattern[str]] = re.compile(r"[^/]+\.dist-info/METADATA")
 _TRAILING_EXTRAS: Final[re.Pattern[str]] = re.compile(
     r"""
@@ -186,6 +194,7 @@ _PIP_ONE_SHOT_OPTIONS: Final[frozenset[str]] = frozenset({
     "--target",
     "--root",
     "--prefix",
+    "--user",
     "--src",
     "--source",
     "--source-dir",
@@ -218,7 +227,7 @@ _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
     "--project",
 })
 # --group accepts a group name, optionally preceded by a pyproject.toml path
-_PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group"}
+_PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group", "--user"}
 # value-taking options a recorded snapshot may carry, as their (uv, pip) spellings
 _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     **dict.fromkeys(("--default-index", "--index-url", "-i"), ("--default-index", "--index-url")),
@@ -546,6 +555,20 @@ class _PipArgument:
         return [f"{self.name}{self.separator}{self.value}"]
 
 
+def with_installer_options(pip_args: list[str], options: list[str]) -> list[str]:
+    """Add installer options without separating an editable flag from its package operand.
+
+    :param pip_args: the installer arguments that precede the package operand.
+    :param options: additional installer options to apply.
+    :returns: the combined arguments.
+    """
+    if options and pip_args:
+        last: Final[_PipArgument] = _parse_pip_args(pip_args)[-1]
+        if last.name in {"-e", "--editable"} and last.value is None:
+            return [*pip_args[:-1], *options, pip_args[-1]]
+    return [*pip_args, *options]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Pep508:
     requirement: Requirement
@@ -577,6 +600,66 @@ def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
         elif not argument.name.startswith("-"):
             specs.append((argument.name, False))
     return specs
+
+
+def preserve_editable_install(
+    pip_args: list[str],
+    recorded_pip_args: list[str],
+    package_name: str | None = None,
+    *,
+    package_spec: str | None = None,
+) -> list[str]:
+    """Keep the recorded package editable when the installer options are replaced.
+
+    :param pip_args: the arguments for the new install, before the package spec.
+    :param recorded_pip_args: the previous installation arguments.
+    :param package_name: the package name used to match uv's per-package overrides.
+    :param package_spec: the recorded source of the package.
+    :returns: the arguments for the new install, with an editable option when needed.
+    """
+    if not installs_editable(recorded_pip_args, package_name):
+        return pip_args
+    parsed: Final[list[_PipArgument]] = _parse_pip_args(pip_args)
+    options: Final[list[_PipArgument]] = list(takewhile(lambda argument: argument.name != "--", parsed))
+    if _binds_editable_option(options) or _disables_editable(options, package_name):
+        return pip_args
+    # The backend accepts editable local file URLs through the raw short option.
+    flag: Final[str] = "-e" if package_spec and _LOCAL_FILE_URL_PREFIX.match(package_spec) else "--editable"
+    positional: Final[list[_PipArgument]] = parsed[len(options) + 1 :]
+    if len(options) < len(parsed) and all(not argument.name.startswith("-") for argument in positional):
+        consumed: Final[int] = sum(argument.value == "--" and argument.separator is None for argument in options)
+        separator: Final[int] = [index for index, arg in enumerate(pip_args) if arg == "--"][consumed]
+        # Keep option values equal to "--" while allowing the editable flag to bind the project path.
+        return [*pip_args[:separator], *pip_args[separator + 1 :], flag]
+    return [*pip_args, flag]
+
+
+def installs_editable(pip_args: list[str], package_name: str | None = None) -> bool:
+    """Return whether pip arguments install the package spec in editable mode.
+
+    :param pip_args: the pip arguments of the install.
+    :param package_name: the package name used to match uv's per-package overrides.
+    :returns: whether the separate package spec is installed in editable mode.
+    """
+    options: Final[list[_PipArgument]] = list(takewhile(lambda item: item.name != "--", _parse_pip_args(pip_args)))
+    return _binds_editable_option(options) and not _disables_editable(options, package_name)
+
+
+def _binds_editable_option(options: list[_PipArgument]) -> bool:
+    return any(argument.name in {"-e", "--editable"} and argument.value is None for argument in options)
+
+
+def _disables_editable(options: list[_PipArgument], package_name: str | None) -> bool:
+    target: Final[str | None] = canonicalize_name(package_name) if package_name is not None else None
+    return any(
+        argument.name == "--no-editable"
+        or (
+            argument.name == "--no-editable-package"
+            and argument.value is not None
+            and target in map(canonicalize_name, argument.value.split())
+        )
+        for argument in options
+    )
 
 
 def recordable_pip_args(pip_args: list[str]) -> list[str]:
@@ -673,7 +756,8 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
             case "--default-index" | "--constraints":
                 translated.extend([spelling[to_pip], value])
             case "--allow-insecure-host" if "://" not in value:
-                translated.extend([spelling[to_pip], value])
+                # An empty uv host grants no exception, and pip rejects it.
+                translated.extend((spelling[to_pip], value) if value else ())
             case "--keyring-provider" if value in {"disabled", "subprocess"}:
                 translated.extend([flag, value])
             case "--index-strategy" if value == "unsafe-best-match":
@@ -691,10 +775,11 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
 
 
 def _split_option(argument: str, arguments: Iterator[str]) -> tuple[str, str]:
-    flag, _, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
+    flag, separator, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
     if flag not in _VALUE_OPTION_SPELLINGS:
         return argument, ""
-    return flag, value or next(arguments, "")
+    # an empty --flag= value is still the value: reading the next argument would swallow the option after it
+    return flag, value if separator or value else next(arguments, "")
 
 
 def _expand_pip_abbreviation(argument: str) -> str:
@@ -914,6 +999,24 @@ def wheel_project_name(package_spec: str) -> str | None:
     return _valid_name(name) if isinstance(name, str) else None
 
 
+def reject_relative_snapshot_config_paths(pip_args: list[str]) -> None:
+    """Keep snapshot configuration independent of the environment being built.
+
+    :param pip_args: the recorded installer arguments.
+    :raises PipxError: when an explicit uv configuration path is relative.
+    """
+    for argument in _parse_pip_args(pip_args):
+        if argument.name == "--":
+            break
+        if (
+            argument.name in {"--config-file", "--project"}
+            and argument.value
+            and not Path(argument.value).is_absolute()
+        ):
+            msg = f"Use an absolute path for {argument.name} in the snapshot, or move the option to --pip-args."
+            raise PipxError(msg)
+
+
 def package_spec_satisfied(package_spec: str, package_name: str, installed_version: str, installed_spec: str) -> bool:
     """Return whether an installed package already satisfies a package spec.
 
@@ -1129,6 +1232,19 @@ def _split_index_options(
     return index_args, other_args
 
 
+def find_links_locations(pip_args: list[str]) -> list[str]:
+    """Return the locations supplied by ``--find-links`` before the option terminator.
+
+    :param pip_args: arguments for pip.
+    :returns: the supplied locations in command-line order.
+    """
+    return [
+        argument.value
+        for argument in takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
+        if argument.name in {"-f", "--find-links"} and argument.value
+    ]
+
+
 def extract_index_connection_options(pip_args: list[str]) -> list[str]:
     """Select index and connection options for an update check.
 
@@ -1216,6 +1332,21 @@ def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[st
     return [*_split_index_options(pip_args)[1], *index_args]
 
 
+def drop_main_editable(pip_args: list[str]) -> list[str]:
+    """Keep installer arguments that apply when installing a separate prerequisite.
+
+    :param pip_args: the installer arguments for the main package.
+    :returns: the installer arguments without a trailing editable flag for the main package.
+    """
+    options: Final[list[_PipArgument]] = list(takewhile(lambda item: item.name != "--", _parse_pip_args(pip_args)))
+    if not _binds_editable_option(options):
+        return pip_args
+    tail: Final[str] = pip_args[-1]
+    if tail.startswith("--") or tail == "-e":
+        return pip_args[:-1]
+    return [*pip_args[:-1], tail[:-1]]
+
+
 def fix_package_name(package_or_url: str, package_name: str) -> str:
     """Return the package spec with the name that the package declares, when the spec names another package.
 
@@ -1250,19 +1381,24 @@ __all__ = [
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",
+    "drop_main_editable",
     "extract_index_connection_options",
     "extract_index_options",
+    "find_links_locations",
     "fix_package_name",
     "get_extras",
     "install_specs",
+    "installs_editable",
     "kept_recorded_pip_args",
     "local_project_name",
     "package_spec_satisfied",
     "parse_specifier_for_install",
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
+    "preserve_editable_install",
     "recordable_pip_args",
     "reject_empty_path_options",
+    "reject_relative_snapshot_config_paths",
     "replace_index_options",
     "replayable_pip_args",
     "resolve_local_path",
@@ -1273,6 +1409,7 @@ __all__ = [
     "trusted_recorded_preinstall_packages",
     "valid_pypi_name",
     "wheel_project_name",
+    "with_installer_options",
     "with_recorded_index",
     "without_requirements",
 ]
