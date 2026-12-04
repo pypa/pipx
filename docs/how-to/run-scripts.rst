@@ -91,6 +91,9 @@ and ``pipx install`` therefore refuse an ``http`` or ``https`` script URL with a
 The same check applies to redirect targets. An HTTPS download can redirect only to HTTPS. An HTTP download can
 redirect to HTTP or HTTPS.
 
+The server must send a ``Content-Length`` or use chunked transfer encoding so pipx can verify that the download is
+complete. For a server that sends neither, download and verify the script separately, then run the local file.
+
 .. code-block:: console
 
     $ pipx run https://gist.githubusercontent.com/cs01/fa721a17a326e551ede048c5088f9e0f/raw/6bdfbb6e9c1132b1c38fdd2f195d4a24c540c324/pipx-demo.py
