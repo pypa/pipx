@@ -11,6 +11,7 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.util",
     "pipx.venv",
+    "pipx.wrap",
 ]
 
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,7 @@ from pipx.result import (
 )
 from pipx.util import PipxError
 from pipx.venv import Venv, VenvContainer
+from pipx.wrap import escape_control_chars
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
@@ -67,7 +69,7 @@ def list_outdated(
     )
     messages: Final[list[OutputMessage]] = [
         OutputMessage(
-            text=f"{failure.environment}: {failure.error}",
+            text=failure.display_message(),
             stream=OutputStream.STDERR,
             level=OutputLevel.ERROR,
         )
@@ -242,6 +244,15 @@ def _list_venv_outdated(
 class _FailedEnvironment:
     environment: str
     error: str
+    backend_error: bool = False
+
+    def display_message(self) -> str:
+        error = (
+            "\n".join(map(escape_control_chars, self.error.split("\n")))
+            if self.backend_error
+            else escape_control_chars(self.error)
+        )
+        return f"{escape_control_chars(self.environment)}: {error}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -274,7 +285,7 @@ def _collect_outdated(
         reject_empty_path_options(arguments)
         outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(arguments, package_infos))
     except PipxError as error:
-        return [], [_FailedEnvironment(environment=venv.name, error=str(error))]
+        return [], [_FailedEnvironment(environment=venv.name, error=str(error), backend_error=True)]
     return [
         _OutdatedPackage(
             environment=venv.name,
@@ -331,7 +342,10 @@ def _package_message(package: _OutdatedPackage) -> OutputMessage:
         f"{package.package} (injected in {package.environment})" if package.injected else package.package
     )
     return OutputMessage(
-        text=f"{subject}{' [pinned]' if package.pinned else ''}: {package.version} -> {package.latest_version}"
+        text=(
+            f"{escape_control_chars(subject)}{' [pinned]' if package.pinned else ''}: "
+            f"{escape_control_chars(package.version)} -> {escape_control_chars(package.latest_version)}"
+        )
     )
 
 

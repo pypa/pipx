@@ -61,7 +61,7 @@ from pipx.result import OutputMessage, OutputStream
 from pipx.trash import safe_unlink
 from pipx.util import PipxError, is_file_name, mkdir
 from pipx.venv import Venv, VenvContainer
-from pipx.wrap import pipx_wrap
+from pipx.wrap import escape_control_chars, pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
@@ -471,7 +471,9 @@ def expose_resources_globally(
     for path in resource_paths:
         # names come from package metadata and pipx_metadata.json; ".." or a path would escape the exposure directory
         if not is_file_name(name := add_suffix(path.name, suffix)):
-            msg = f"Refusing to expose {path} as {name!r}, which is not a file name."
+            msg = (
+                f"Refusing to expose {escape_control_chars(str(path))} as {name!r}, which is not a printable file name."
+            )
             raise PipxError(msg)
         if resource_type == "app":
             if _warn_if_shadowed_module(name, path, local_resource_dir):
@@ -1045,32 +1047,39 @@ def venv_health_check(venv: Venv, package_name: str | None = None) -> tuple[Venv
     if package_name is None:
         package_name = venv.main_package_name
 
+    safe_venv_name: Final[str] = escape_control_chars(venv_dir.name)
     if not python_path.is_file():
         return (
             VenvProblems(invalid_interpreter=True),
-            f"   package {RED(BOLD(venv_dir.name))} has invalid interpreter {python_path!s}\r{HAZARD}",
+            (
+                f"   package {RED(BOLD(safe_venv_name))} has invalid interpreter"
+                f" {escape_control_chars(str(python_path))}\r{HAZARD}"
+            ),
         )
     # the metadata is owner-only as it can hold index credentials, so another user sees a --global environment this way
     metadata_file: Final[Path] = venv_dir / PIPX_INFO_FILENAME
     if not venv.package_metadata and metadata_file.exists() and not os.access(metadata_file, os.R_OK):
         return (
             VenvProblems(unreadable_metadata=True),
-            f"   package {RED(BOLD(venv_dir.name))} has pipx metadata this user cannot read.\r{HAZARD}",
+            f"   package {RED(BOLD(safe_venv_name))} has pipx metadata this user cannot read.\r{HAZARD}",
         )
     if not venv.package_metadata:
         return (
             VenvProblems(missing_metadata=True),
-            f"   package {RED(BOLD(venv_dir.name))} has no internal pipx metadata.\r{HAZARD}",
+            f"   package {RED(BOLD(safe_venv_name))} has no internal pipx metadata.\r{HAZARD}",
         )
     if venv_dir.name != canonicalize_name(venv_dir.name):
         return (
             VenvProblems(bad_venv_name=True),
-            f"   package {RED(BOLD(venv_dir.name))} needs its internal data updated.\r{HAZARD}",
+            f"   package {RED(BOLD(safe_venv_name))} needs its internal data updated.\r{HAZARD}",
         )
     if not venv.package_metadata[package_name].package_version:
         return (
             VenvProblems(not_installed=True),
-            f"   package {RED(BOLD(package_name))} {RED('is not installed')} in the venv {venv_dir.name}\r{HAZARD}",
+            (
+                f"   package {RED(BOLD(escape_control_chars(package_name)))} {RED('is not installed')}"
+                f" in the venv {safe_venv_name}\r{HAZARD}"
+            ),
         )
     return (VenvProblems(), "")
 
@@ -1120,15 +1129,15 @@ def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, includ
         else ""
     )
     suffix: Final[str] = (
-        f" ({BOLD(shlex.quote(f'{package_name}{package_metadata.exposure.suffix}'))})"
+        f" ({BOLD(shlex.quote(escape_control_chars(f'{package_name}{package_metadata.exposure.suffix}')))})"
         if package_metadata.exposure.suffix
         else ""
     )
     output: Final[list[str]] = [
         (
-            f"  {'installed' if new_install else ''} package {BOLD(shlex.quote(package_name))}"
-            f" {BOLD(package_metadata.package_version)}{suffix}, installed using "
-            f"{python_version if python_version is not None else ''}{standalone}"
+            f"  {'installed' if new_install else ''} package {BOLD(shlex.quote(escape_control_chars(package_name)))}"
+            f" {BOLD(escape_control_chars(package_metadata.package_version))}{suffix}, installed using "
+            f"{escape_control_chars(python_version) if python_version is not None else ''}{standalone}"
         )
     ]
 
@@ -1138,16 +1147,17 @@ def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, includ
         )
         if new_install and (exposed_binary_names or unavailable_binary_names):
             output.append("  These apps are now available")
-        output.extend(f"    - {name}" for name in exposed_binary_names)
+        output.extend(f"    - {escape_control_chars(name)}" for name in exposed_binary_names)
         output.extend(
-            f"    - {RED(name)} (symlink missing or pointing to unexpected location)"
+            f"    - {RED(escape_control_chars(name))} (symlink missing or pointing to unexpected location)"
             for name in unavailable_binary_names
         )
         if new_install and (exposed_man_pages or unavailable_man_pages):
             output.append("  These manual pages are now available")
-        output.extend(f"    - {name}" for name in exposed_man_pages)
+        output.extend(f"    - {escape_control_chars(name)}" for name in exposed_man_pages)
         output.extend(
-            f"    - {RED(name)} (symlink missing or pointing to unexpected location)" for name in unavailable_man_pages
+            f"    - {RED(escape_control_chars(name))} (symlink missing or pointing to unexpected location)"
+            for name in unavailable_man_pages
         )
         if not new_install:
             output.extend(_list_completion_lines(venv))
@@ -1155,7 +1165,10 @@ def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, includ
         output.append("    apps and manual pages are not exposed")
     if include_injected and (injected_packages := venv.pipx_metadata.injected_packages):
         output.append("    Injected Packages:")
-        output.extend(f"      - {name} {injected_packages[name].package_version}" for name in injected_packages)
+        output.extend(
+            f"      - {escape_control_chars(name)} {escape_control_chars(injected_packages[name].package_version)}"
+            for name in injected_packages
+        )
     return "\n".join(output)
 
 
@@ -1215,8 +1228,11 @@ def _list_completion_lines(venv: Venv) -> list[str]:
                 exposed.add(name)
     return [
         "    Shell completions:",
-        *(f"      - {name}" for name in sorted(exposed)),
-        *(f"      - {RED(name)} (missing or pointing to unexpected location)" for name in sorted(expected - exposed)),
+        *(f"      - {escape_control_chars(name)}" for name in sorted(exposed)),
+        *(
+            f"      - {RED(escape_control_chars(name))} (missing or pointing to unexpected location)"
+            for name in sorted(expected - exposed)
+        ),
     ]
 
 

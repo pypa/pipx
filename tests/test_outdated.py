@@ -97,6 +97,16 @@ def test_list_outdated_skips_removed_environment(
     [
         pytest.param(_OUTDATED_PROCESS, "pycowsay: 0.0.0.2 -> 1.0\n", id="outdated"),
         pytest.param(
+            subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps([{"name": "pycowsay", "version": "0.0.0.2\t", "latest_version": "1.0\t"}]),
+                stderr="",
+            ),
+            "pycowsay: 0.0.0.2\\t -> 1.0\\t\n",
+            id="escaped-versions",
+        ),
+        pytest.param(
             subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr=""),
             "pipx found no available upgrades.\n",
             id="current",
@@ -337,7 +347,7 @@ def test_list_outdated_json_reports_backend_failure(
     "outdated_environment",
     [
         pytest.param(
-            subprocess.CompletedProcess(args=["pip", "list"], returncode=1, stdout="", stderr="index unavailable"),
+            subprocess.CompletedProcess(args=["pip", "list"], returncode=1, stdout="", stderr="index\tunavailable"),
             id="exit-code",
         )
     ],
@@ -352,7 +362,7 @@ def test_list_outdated_reports_backend_failure(
     captured = capsys.readouterr()
     assert (captured.out, captured.err, outdated_environment.call_count) == (
         "",
-        "pycowsay: Package backend exited with code 1.\nstderr: index unavailable\n",
+        "pycowsay: Package backend exited with code 1.\nstderr: index\\tunavailable\n",
         1,
     )
 
@@ -507,6 +517,18 @@ def test_list_outdated_reports_missing_interpreter(capsys: pytest.CaptureFixture
             f"pycowsay: Invalid python interpreter {get_venv_paths(CTX.venvs / 'pycowsay')[1]}. "
             "To fix, execute: pipx reinstall-all\n"
         ),
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_outdated_escapes_missing_interpreter_path(capsys: pytest.CaptureFixture[str]) -> None:
+    (directory := CTX.venvs / "demo\u200b").mkdir(parents=True)
+
+    assert run_pipx_cli(["list", "--outdated"]) == 1
+
+    interpreter = str(get_venv_paths(directory)[1]).replace("\u200b", r"\u200b")
+    assert capsys.readouterr().err == (
+        f"demo\\u200b: Invalid python interpreter {interpreter}. To fix, execute: pipx reinstall-all\n"
     )
 
 

@@ -386,6 +386,8 @@ def _get_resources_from_inst_files(dist: metadata.Distribution, bin_path: Path, 
     for line in inst_files.splitlines():
         # Path.resolve() raises RuntimeError on a symlink loop before Python 3.13, os.path.realpath() does not
         inst_file_path: Final[Path] = Path(os.path.realpath(str(dist.locate_file(line.split(",")[0]))))
+        if not is_file_name(inst_file_path.name):
+            continue
         try:
             if inst_file_path.parent.samefile(bin_path):
                 app_names.add(inst_file_path.name)
@@ -417,7 +419,11 @@ def _get_man_pages_from_editable_project(dist: metadata.Distribution, man_path: 
         for source_path in source_paths:
             source: Final[Path] = project_root / source_path
             # a wheel can ship its own direct_url.json, so only files inside the project count as its man pages
-            if not (resolved := Path(os.path.realpath(source))).is_relative_to(project_root) or not resolved.is_file():
+            if (
+                not is_file_name(source.name)
+                or not (resolved := Path(os.path.realpath(source))).is_relative_to(project_root)
+                or not resolved.is_file()
+            ):
                 continue
             dest: Final[Path] = man_path / man_section / source.name
             try:
