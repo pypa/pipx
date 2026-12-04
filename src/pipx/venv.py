@@ -21,11 +21,9 @@ __lazy_modules__ = [
     "pipx.trash",
     "pipx.util",
     "pipx.wrap",
-    "shutil",
 ]
 
 import logging
-import shutil
 import stat
 import time
 from dataclasses import replace
@@ -85,6 +83,7 @@ from pipx.util import (
     full_package_description,
     get_venv_paths,
     read_pth_file,
+    which_on_path,
 )
 from pipx.wrap import pipx_wrap
 
@@ -351,7 +350,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         self.pipx_metadata.backend = self._backend.name
         # update_package_metadata records it from the package inspection, sparing a `python --version` run
         self.pipx_metadata.python_version = None
-        if source_interpreter := shutil.which(self.python):
+        if source_interpreter := which_on_path(self.python):
             self.pipx_metadata.source_interpreter = recordable_interpreter(Path(source_interpreter))
 
     def remove_venv(self) -> None:

@@ -208,9 +208,9 @@ installer output.
 
 pipx prefers a real system Python and only downloads a standalone build as a fallback.
 
-When you pass ``--python``, it
-tries the value as a literal path, then as a command on ``PATH``, then as a ``pythonX.Y`` command, then through the
-``py`` launcher when one is on ``PATH``. Outside Windows pipx asks the launcher only for an ``X`` or ``X.Y`` version,
+When you pass ``--python``, pipx accepts an explicit file path or searches ``PATH`` for a command name. A numeric version
+goes through interpreter lookup with a ``pythonX.Y`` command on Unix and the ``py`` launcher when available. Outside
+Windows pipx asks the launcher only for an ``X`` or ``X.Y`` version,
 the one form the Python Launcher for Unix reads as a version request. Only if every step fails, and
 ``--fetch-python=missing`` is set, does pipx fetch a build from `python-build-standalone
 <https://github.com/astral-sh/python-build-standalone>`_.
@@ -225,9 +225,9 @@ system Python, see :doc:`../how-to/standalone-python`.
     flowchart TD
         S["--python VALUE"] --> AL{"--fetch-python<br/>=always?"}
         AL -- yes --> DL["download standalone build"]
-        AL -- no --> A{"file exists?"}
+        AL -- no --> A{"explicit file path?"}
         A -- yes --> USE["use interpreter"]
-        A -- no --> B{"on PATH?<br/>shutil.which"}
+        A -- no --> B{"command name<br/>on PATH?"}
         B -- yes --> USE
         B -- no --> C{"pythonX.Y?<br/>(non-Windows)"}
         C -- yes --> USE

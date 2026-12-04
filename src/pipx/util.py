@@ -1,11 +1,13 @@
 from __future__ import annotations  # simplint: ignore[catch-all-module]  # shared helpers have callers across pipx
 
-__lazy_modules__ = ["locale", "pathlib", "pipx.redact", "pipx.wrap"]
+__lazy_modules__ = ["contextlib", "locale", "pathlib", "pipx.redact", "pipx.wrap", "shutil"]
 
 import locale
 import logging
 import os
+import shutil
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -55,6 +57,41 @@ def mkdir(path: Path) -> None:
         return
     _LOGGER.info("creating directory %s", path)
     path.mkdir(parents=True, exist_ok=True)
+
+
+def which_on_path(executable: str) -> str | None:
+    """Find an executable by explicit path or in the directories on PATH.
+
+    :param executable: a program name or explicit path.
+    :returns: the executable path, if found.
+    """
+    if not WINDOWS or os.sep in executable or "/" in executable or Path(executable).drive:
+        return shutil.which(executable)
+    path: Final[str | None] = os.environ.get("PATH")
+    if path is None:
+        directories = [entry for entry in os.defpath.split(os.pathsep) if Path(entry).is_absolute()]
+    elif path:
+        directories = path.split(os.pathsep)
+    else:
+        return None
+    # Check full filenames because Python 3.11 only applies PATHEXT to bare commands, which also search the cwd.
+    extensions: Final[tuple[str, ...]] = tuple(
+        extension.rstrip(".") if sys.version_info >= (3, 12) else extension
+        for extension in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC").split(os.pathsep)
+        if extension and ":" not in extension and (extension == "." or extension == Path(extension).name)
+    )
+    names = tuple(executable + extension for extension in extensions)
+    if executable.casefold().endswith(tuple(extension.casefold() for extension in extensions)):
+        names = (executable,) if sys.version_info < (3, 12) else tuple(dict.fromkeys((executable, *names)))
+    for directory in directories:
+        # Path.absolute on Python 3.11 leaves a PATH entry relative to another drive unresolved.
+        base: Final[Path] = Path(os.path.abspath(directory))  # ruff:ignore[os-path-abspath]  # preserve Windows drive-relative lookup
+        for name in names:
+            candidate: Final[Path] = base / name
+            with suppress(OSError):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+    return None
 
 
 def get_pypackage_bin_path(binary_name: str) -> Path:
@@ -190,4 +227,5 @@ __all__ = [
     "open_owner_only",
     "read_pth_file",
     "reject_empty_index",
+    "which_on_path",
 ]

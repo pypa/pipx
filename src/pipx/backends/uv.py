@@ -15,14 +15,12 @@ __lazy_modules__ = [
     "pipx.subprocess_runner",
     "pipx.trash",
     "pipx.util",
-    "shutil",
     "subprocess",
 ]
 
 import json
 import logging
 import re
-import shutil
 import subprocess
 from contextlib import nullcontext
 from functools import cache
@@ -37,7 +35,7 @@ from pipx.backends.pip import subprocess_post_check_handle_pip_error
 from pipx.paths import CTX
 from pipx.subprocess_runner import run_subprocess, subprocess_post_check
 from pipx.trash import running_launcher_moved_aside
-from pipx.util import PipxError, reject_empty_index
+from pipx.util import PipxError, reject_empty_index, which_on_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -385,7 +383,7 @@ def find_uv_binary() -> tuple[Path | None, str]:
                 return bundled, "bundled"
     # probe the PATH candidate too, so a broken or hanging uv on PATH is skipped here instead of stalling the later
     # version check
-    if (path := shutil.which("uv")) and _binary_runs(candidate := Path(path)):
+    if (path := which_on_path("uv")) and _binary_runs(candidate := Path(path)):
         return candidate, "path"
     return None, "missing"
 
