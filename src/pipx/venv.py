@@ -8,6 +8,7 @@ __lazy_modules__ = [
     "dataclasses",
     "packaging.utils",
     "pathlib",
+    "pipx.backends",
     "pipx.backends.pip",
     "pipx.backends.registry",
     "pipx.interpreter",
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 from packaging.utils import InvalidName, canonicalize_name
 from packaging.version import Version
 
+from pipx.backends import PIP
 from pipx.backends.pip import subprocess_post_check_handle_pip_error
 from pipx.backends.registry import (
     assert_not_pip_under_uv,
@@ -1083,10 +1085,15 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param cmd: the arguments to pass to pip.
         :returns: the exit code of pip.
         """
+        installer: Final[Path] = self._installer_python
+        injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages if cmd[:1] == ["install"] else {}
+        before: Final[dict[Path, tuple[int, int, int]]] = (
+            self._runpip_distribution_records(injected) if injected else {}
+        )
         with self.pipx_metadata.preserved():
             process: Final[CompletedProcess[str]] = self.backend.run_raw_pip(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=installer,
                 args=cmd,
                 capture_stdout=False,
                 capture_stderr=False,
@@ -1096,7 +1103,76 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             )
         if process.returncode:
             _LOGGER.error("%r failed", " ".join(redact_url_credentials(str(arg)) for arg in process.args))
+        elif injected:
+            self._refresh_runpip_injected_records(cmd[1:], before)
         return ExitCode(process.returncode)
+
+    def _runpip_distribution_records(self, names: Collection[str]) -> dict[Path, tuple[int, int, int]]:
+        normalized: Final[set[str]] = {canonicalize_name(name) for name in names}
+        records: Final[dict[Path, tuple[int, int, int]]] = {}
+        for directory in self._dist_info_dirs():
+            if self._distribution_name(directory) not in normalized:
+                continue
+            try:
+                status = (directory / "METADATA").stat()
+            except OSError:
+                continue
+            records[directory] = (status.st_ino, status.st_mtime_ns, status.st_ctime_ns)
+        return records
+
+    def _refresh_runpip_injected_records(self, args: list[str], before: dict[Path, tuple[int, int, int]]) -> None:
+        from importlib.metadata import PathDistribution  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
+        from pipx import package_specifier  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
+        injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages
+        # Successful commands such as --dry-run may leave the managed environment unchanged.
+        changed: Final[dict[str, Path]] = {
+            name: directory
+            for directory, status in self._runpip_distribution_records(injected).items()
+            if before.get(directory) != status and (name := self._distribution_name(directory)) is not None
+        }
+        if not changed:
+            return
+        registered: Final[dict[str, str]] = {canonicalize_name(name): name for name in injected}
+        indexes: Final[list[str]] = absolute_path_pip_args(
+            package_specifier.extract_index_options(args, split_short_equals=self.backend_name != PIP), Path.cwd()
+        )
+        updated: Final[dict[str, PackageInfo]] = {}
+        for argument, editable in package_specifier.install_specs(args):
+            if (requirement := self._runpip_requirement(argument)) is None:
+                continue
+            name, spec = requirement
+            if (directory := changed.get(name)) is None or not (version := PathDistribution(directory).version):
+                continue
+            recorded: Final[str] = registered[name]
+            package: Final[PackageInfo] = injected[recorded]
+            pip_args: Final[list[str]] = [arg for arg in package.pip_args if arg not in {"-e", "--editable"}]
+            if editable:
+                pip_args.append("--editable")
+            updated[recorded] = replace(
+                package,
+                package_or_url=spec,
+                package_version=version,
+                pip_args=package_specifier.replace_index_options(pip_args, indexes) if indexes else pip_args,
+            )
+        if updated:
+            injected.update(updated)
+            self.pipx_metadata.write()
+
+    @staticmethod
+    def _runpip_requirement(argument: str) -> tuple[str, str] | None:
+        from packaging.requirements import InvalidRequirement, Requirement  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
+        from pipx.package_specifier import local_project_name  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
+        try:
+            spec: Final[str] = parse_specifier_for_metadata(argument)
+            name: Final[str] = local_project_name(spec) or Requirement(spec).name
+        except (OSError, InvalidRequirement, PipxError):
+            # Some raw installer operands have no replayable spelling or statically known name.
+            return None
+        return canonicalize_name(name), spec
 
 
 class _ChosenBackend:
