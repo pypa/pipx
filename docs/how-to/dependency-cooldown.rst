@@ -23,6 +23,7 @@ Under the pip backend the cooldown also covers the shared pip that pipx installs
 shared environment starts from the oldest pip pipx supports, then upgrades only to a release older than the cooldown;
 when none is, or the index publishes no upload times, pipx keeps that oldest pip. The metadata value in the table below
 does not apply here: only ``--cooldown`` and ``PIPX_COOLDOWN`` do, and ``pipx upgrade-shared`` ignores both.
+The update checks in ``pipx upgrade-all`` also apply this shared pip cooldown.
 
 *********************
  Set it for a machine

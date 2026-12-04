@@ -4,6 +4,7 @@ from pipx.constants import ExitCode
 
 __lazy_modules__ = [
     "concurrent.futures",
+    "contextvars",
     "functools",
     "packaging.utils",
     "pathlib",
@@ -15,6 +16,7 @@ __lazy_modules__ = [
 ]
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -156,7 +158,8 @@ def _list_environments_outdated(
     if len(venv_dirs) == 1:
         return (check(venv_dirs[0]),)
     with ThreadPoolExecutor(max_workers=min(8, len(venv_dirs))) as executor:
-        return tuple(executor.map(check, venv_dirs))
+        contexts = (copy_context() for _ in venv_dirs)
+        return tuple(executor.map(lambda context, path: context.run(check, path), contexts, venv_dirs))
 
 
 def _list_environment_outdated(
