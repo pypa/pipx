@@ -212,6 +212,15 @@ def _outcome(environment: str, message: OutputMessage, *, exit_code: ExitCode) -
     )
 
 
+def _restore_reinstall_backup(venv_dir: Path, restore_venv_dir: Path, backup_dir: Path) -> None:
+    # a signal between the two steps would leave the venv deleted and its only copy in the trash
+    with uninterrupted():
+        rmdir(venv_dir)
+        release_copy(backup_dir)
+        backup_dir.rename(restore_venv_dir)
+        repoint_imports(backup_dir, restore_venv_dir)
+
+
 def _repair_pip_args(venv: Venv, package: PackageInfo, given: list[str]) -> list[str]:
     pip_args: Final[list[str]] = with_recorded_index(given, package.pip_args, venv.root, venv.backend_name)
     # Editable mode belongs to the package spec, which the repair replays.
@@ -488,15 +497,6 @@ def _remove_stale_reinstall_resources(resource_paths: set[Path]) -> None:
     for path in sorted(resource_paths):
         with contextlib.suppress(FileNotFoundError):
             safe_unlink(path)
-
-
-def _restore_reinstall_backup(venv_dir: Path, restore_venv_dir: Path, backup_dir: Path) -> None:
-    # a signal between the two steps would leave the venv deleted and its only copy in the trash
-    with uninterrupted():
-        rmdir(venv_dir)
-        release_copy(backup_dir)
-        backup_dir.rename(restore_venv_dir)
-        repoint_imports(backup_dir, restore_venv_dir)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

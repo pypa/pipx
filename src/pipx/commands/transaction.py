@@ -240,15 +240,6 @@ def marked_unfinished(venv_dir: Path) -> Generator[None]:
         marker.unlink()
 
 
-def is_unfinished(venv_dir: Path) -> bool:
-    """Return whether an environment was left unfinished by an interrupted block.
-
-    :param venv_dir: the directory of the environment.
-    :returns: whether the environment is marked unfinished.
-    """
-    return (venv_dir / _UNFINISHED_MARKER).is_file()
-
-
 def empty_trash() -> None:
     """Delete the backups in the trash that nothing is using."""
     # rmdir refuses a symlinked trash, so handing one to it never empties the link's target
@@ -261,32 +252,6 @@ def empty_trash() -> None:
                 entry.unlink()
         elif not _is_backup_in_use(entry):
             rmdir(entry, safe_rm=False)
-
-
-def _backup_venv_name(entry: Path, suffix: str) -> str:
-    return entry.name.removesuffix(suffix).rpartition("-")[0]
-
-
-def find_reinstall_backup(venv_dir: Path) -> Path | None:
-    """Return the newest reinstall backup in the trash for an environment, if one exists.
-
-    :param venv_dir: the directory of the environment to recover.
-    :returns: the backup directory in the trash, or None.
-    """
-    if not CTX.trash.is_dir():
-        return None
-    from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
-
-    target: Final[str] = canonicalize_name(venv_dir.name)
-    candidates: Final[list[Path]] = [
-        entry
-        for entry in CTX.trash.iterdir()
-        if entry.is_dir()
-        and not entry.is_symlink()
-        and entry.name.endswith(REINSTALL_BACKUP_SUFFIX)
-        and canonicalize_name(_backup_venv_name(entry, REINSTALL_BACKUP_SUFFIX)) == target
-    ]
-    return max(candidates, key=lambda entry: entry.stat().st_mtime_ns) if candidates else None
 
 
 def _is_backup_in_use(entry: Path) -> bool:
@@ -315,6 +280,19 @@ def _is_backup_in_use(entry: Path) -> bool:
     return (in_use := entry / _IN_USE_LOCK).is_file() and _is_held(FileLock(in_use))
 
 
+def _backup_venv_name(entry: Path, suffix: str) -> str:
+    return entry.name.removesuffix(suffix).rpartition("-")[0]
+
+
+def is_unfinished(venv_dir: Path) -> bool:
+    """Return whether an environment was left unfinished by an interrupted block.
+
+    :param venv_dir: the directory of the environment.
+    :returns: whether the environment is marked unfinished.
+    """
+    return (venv_dir / _UNFINISHED_MARKER).is_file()
+
+
 def _is_held(lock: BaseFileLock) -> bool:
     from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
@@ -324,6 +302,28 @@ def _is_held(lock: BaseFileLock) -> bool:
         return True
     lock.release()
     return False
+
+
+def find_reinstall_backup(venv_dir: Path) -> Path | None:
+    """Return the newest reinstall backup in the trash for an environment, if one exists.
+
+    :param venv_dir: the directory of the environment to recover.
+    :returns: the backup directory in the trash, or None.
+    """
+    if not CTX.trash.is_dir():
+        return None
+    from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
+
+    target: Final[str] = canonicalize_name(venv_dir.name)
+    candidates: Final[list[Path]] = [
+        entry
+        for entry in CTX.trash.iterdir()
+        if entry.is_dir()
+        and not entry.is_symlink()
+        and entry.name.endswith(REINSTALL_BACKUP_SUFFIX)
+        and canonicalize_name(_backup_venv_name(entry, REINSTALL_BACKUP_SUFFIX)) == target
+    ]
+    return max(candidates, key=lambda entry: entry.stat().st_mtime_ns) if candidates else None
 
 
 __all__ = [
