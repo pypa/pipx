@@ -26,8 +26,7 @@ from harness import (
 )
 from package_info import PKG
 from pipx import paths, venv_inspect
-from pipx.commands import common
-from pipx.commands import reinstall as reinstall_module
+from pipx.commands import common, transaction
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -695,16 +694,19 @@ def test_reinstall_finishes_the_restore_through_a_second_signal(
     assert not run_pipx_cli(["install", "pycowsay"])
     metadata_before: Final[str] = (record := CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME).read_text()
     before_venv_subprocess(CTX.venvs / "pycowsay", lambda: os.kill(os.getpid(), signal.SIGTERM))
+    interrupted: Final[list[Path]] = []
 
     def rmdir_then_interrupt(path: Path, *, safe_rm: bool = True) -> None:
         rmdir(path, safe_rm=safe_rm)
-        signal.raise_signal(signal.SIGINT)
+        if path == record.parent:
+            interrupted.append(path)
+            signal.raise_signal(signal.SIGINT)
 
-    mocker.patch.object(reinstall_module, "rmdir", autospec=True, side_effect=rmdir_then_interrupt)
+    mocker.patch.object(transaction, "rmdir", autospec=True, side_effect=rmdir_then_interrupt)
 
     run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
-    assert record.read_text() == metadata_before
+    assert (interrupted, record.read_text()) == ([record.parent], metadata_before)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -725,29 +727,69 @@ def test_reinstall_injected_package_without_source_hides_url_credentials(capsys:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_leaves_the_venv_in_place_if_backup_cannot_start(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    record: Final[Path] = CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME
+    metadata_before: Final[str] = record.read_text()
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError(errno.EBUSY, "backup is busy"))
+
+    with pytest.raises(OSError, match="backup is busy"):
+        run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
+
+    assert (record.read_text(), list(CTX.trash.iterdir())) == (metadata_before, [])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_backup_moves_across_filesystems(mocker: MockerFixture) -> None:
-    (venv_dir := CTX.venvs / "demo").mkdir(parents=True)
-    (venv_dir / "marker").write_text("v1", encoding="utf-8")
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    version: Final[str | None] = PipxMetadata(venv_dir).main_package.package_version
+    parked: Final[list[Path]] = []
     real_rename = Path.rename
 
     def rename(source: Path, target: Path) -> Path:
-        # the trash and venvs on different filesystems refuse a rename between them
-        if source.parent != target.parent:
+        if source.is_relative_to(CTX.trash) != target.is_relative_to(CTX.trash):
             raise OSError(errno.EXDEV, "Invalid cross-device link")
-        return real_rename(source, target)
+        moved: Final[Path] = real_rename(source, target)
+        if source == venv_dir:
+            parked.append(source)
+        return moved
 
     mocker.patch.object(Path, "rename", autospec=True, side_effect=rename)
 
-    create_backup = reinstall_module._create_reinstall_backup  # ruff:ignore[private-member-access]  # helper under test
-    restore_backup = reinstall_module._restore_reinstall_backup  # ruff:ignore[private-member-access]  # helper under test
-    backup_dir: Final[Path] = create_backup(venv_dir)
-    moved: Final[tuple[bool, str]] = (venv_dir.exists(), (backup_dir / "marker").read_text(encoding="utf-8"))
-    venv_dir.mkdir()
-    (venv_dir / "marker").write_text("v2", encoding="utf-8")
-    restore_backup(venv_dir, venv_dir, backup_dir)
+    assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
-    assert (moved, (venv_dir / "marker").read_text(encoding="utf-8"), list(CTX.trash.iterdir())) == (
-        (False, "v1"),
-        "v1",
+    assert (PipxMetadata(venv_dir).main_package.package_version, parked, list(CTX.trash.iterdir())) == (
+        version,
+        [venv_dir],
         [],
     )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env", "signal_handlers")
+def test_reinstall_restores_after_an_interrupt_while_the_old_venv_moves(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    record: Final[Path] = venv_dir / PIPX_INFO_FILENAME
+    metadata_before: Final[str] = record.read_text()
+    real_rename = Path.rename
+    interrupted: Final[list[Path]] = []
+
+    def rename(source: Path, target: Path) -> Path:
+        if source.is_relative_to(CTX.trash) != target.is_relative_to(CTX.trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        moved: Final[Path] = real_rename(source, target)
+        if source == venv_dir:
+            interrupted.append(source)
+            signal.raise_signal(signal.SIGINT)
+        return moved
+
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=rename)
+
+    assert (
+        run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"]),
+        record.read_text(),
+        interrupted,
+        list(CTX.trash.iterdir()),
+    ) == (1, metadata_before, [venv_dir], [])
