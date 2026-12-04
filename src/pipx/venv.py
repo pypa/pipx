@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pipx.animate import animate
-from pipx.constants import PIPX_SHARED_PTH, WINDOWS, ExitCode
+from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Final, NoReturn
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator, Iterable, Iterator, Sequence
     from importlib.metadata import Distribution, EntryPoint
+    from os import stat_result
     from subprocess import CompletedProcess
 
     from filelock import BaseFileLock
@@ -1148,6 +1149,7 @@ def _changeable_interpreter_path(interpreter: Path) -> Path | None:
     from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     trusted: Final[set[int]] = {0, geteuid()}
+    macos_admin_gid: Final[int | None] = _macos_admin_gid()
     parent, *parts = interpreter.parts
     directory = Path(parent)
     pending: Final[list[str]] = list(reversed(parts))
@@ -1161,7 +1163,7 @@ def _changeable_interpreter_path(interpreter: Path) -> Path | None:
         component: Final[Path] = directory / part
         if (entry := _trusted_interpreter_entry(component, trusted)) is None:
             return component
-        mode, target = entry
+        status, target = entry
         if target is not None:
             link_count += 1
             if link_count > max_interpreter_links:
@@ -1169,7 +1171,7 @@ def _changeable_interpreter_path(interpreter: Path) -> Path | None:
             directory = Path(target.anchor)
             pending.extend(reversed(target.parts[1:]))
             continue
-        if not _trusted_interpreter_component(mode, parent=bool(pending)):
+        if not _trusted_interpreter_component(status, parent=bool(pending), admin_gid=macos_admin_gid):
             return component
         if not pending:
             return None
@@ -1177,18 +1179,32 @@ def _changeable_interpreter_path(interpreter: Path) -> Path | None:
     return directory
 
 
-def _trusted_interpreter_entry(path: Path, trusted: set[int]) -> tuple[int, Path | None] | None:
+def _macos_admin_gid() -> int | None:
+    if not MACOS:
+        return None
+    from grp import getgrnam  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    try:
+        return getgrnam("admin").gr_gid
+    except KeyError:
+        return None
+
+
+def _trusted_interpreter_entry(path: Path, trusted: set[int]) -> tuple[stat_result, Path | None] | None:
     try:
         status = path.lstat()
         target = path.parent / path.readlink() if stat.S_ISLNK(status.st_mode) else None
     except OSError:
         return None
-    return (status.st_mode, target) if status.st_uid in trusted else None
+    return (status, target) if status.st_uid in trusted else None
 
 
-def _trusted_interpreter_component(mode: int, *, parent: bool) -> bool:
+def _trusted_interpreter_component(status: stat_result, *, parent: bool, admin_gid: int | None) -> bool:
+    mode: Final[int] = status.st_mode
+    # By default macOS administrators can use sudo, and Homebrew uses their group.
+    writable: Final[int] = stat.S_IWOTH if status.st_gid == admin_gid else stat.S_IWOTH | stat.S_IWGRP
     # A sticky parent protects the next component, whose ownership must still be checked.
-    if mode & (stat.S_IWOTH | stat.S_IWGRP) and not (parent and mode & stat.S_ISVTX):
+    if mode & writable and not (parent and mode & stat.S_ISVTX):
         return False
     return stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode)
 

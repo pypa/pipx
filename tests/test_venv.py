@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import platform
 import shutil
@@ -78,6 +79,46 @@ def test_interpreter_probe_refuses_a_changeable_target(
         Venv(venv.root).has_package("demo")
 
     run_subprocess.assert_not_called()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "admin_offset", "probe_count", "expected"),
+    [
+        pytest.param(0o775, 0, 1, contextlib.nullcontext(), id="macos-admin"),
+        pytest.param(0o775, 1, 0, pytest.raises(PipxError, match="cannot trust"), id="other-group"),
+        pytest.param(0o777, 0, 0, pytest.raises(PipxError, match="cannot trust"), id="public-write"),
+    ],
+)
+def test_interpreter_probe_checks_macos_group_write(
+    venv_with_site_packages: _SitePackagesVenv,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    mode: int,
+    admin_offset: int,
+    *,
+    probe_count: int,
+    expected: contextlib.AbstractContextManager[None] | pytest.RaisesExc[PipxError],
+) -> None:
+    from grp import struct_group  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    venv, _, run_subprocess = venv_with_site_packages
+    directory: Final[Path] = tmp_path / "python-installation"
+    directory.mkdir()
+    directory.chmod(mode)
+    (target := directory / "python").touch(mode=0o700)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
+    mocker.patch("pipx.venv.MACOS", True)
+    mocker.patch(
+        "grp.getgrnam",
+        return_value=struct_group(("admin", "", directory.stat().st_gid + admin_offset, [])),
+        autospec=True,
+    )
+
+    with expected:
+        assert Venv(venv.root).has_package("demo")
+    assert run_subprocess.call_count == probe_count
 
 
 @SKIP_IF_WINDOWS
