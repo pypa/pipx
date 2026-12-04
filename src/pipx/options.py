@@ -77,6 +77,7 @@ class EnvironmentOptions:
     :param python_flag_passed: whether ``--python`` was given on the command line.
     :param fetch_python: whether to fetch a missing Python interpreter.
     :param preinstall_packages: packages installed before the main package, or None.
+    :param python_from_snapshot: whether the interpreter came from a trusted snapshot entry.
     """
 
     python: str | None
@@ -84,6 +85,7 @@ class EnvironmentOptions:
     python_flag_passed: bool = False
     fetch_python: FetchPythonOptions = FetchPythonOptions.NEVER
     preinstall_packages: list[str] | None = None
+    python_from_snapshot: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
