@@ -638,16 +638,11 @@ def expose_resources_globally(
 
 def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool:
     # Win32 trims the final component. Fold case for case-relaxed Windows import lookups.
-    candidate = name.rstrip(". ").lower() if WINDOWS else name
-    # a script started from the bin dir, such as pip's pipx launcher, searches that dir first, and the launcher imports
-    # re (and through it enum, functools and more) and then pipx itself before pipx can drop the entry from sys.path
+    candidate: Final[str] = name.rstrip(". ").lower() if WINDOWS else name
+    # Launchers can import modules from their own directory before pipx removes it from the import path.
     if path.is_dir():
         modules = [candidate]
     else:
-        if WINDOWS:
-            # Windows import lookups fold suffix case and preserve module stem case.
-            stem, dot, suffix = candidate.partition(".")
-            candidate = f"{stem}{dot}{suffix.lower()}"
         modules = [candidate.removesuffix(suffix) for suffix in all_suffixes() if candidate.endswith(suffix)]
         if extension := _CPYTHON_EXTENSION_SUFFIX.search(candidate):
             modules.append(candidate[: extension.start()])
