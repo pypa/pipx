@@ -475,8 +475,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :raises InstalledNameMismatchError: when the installed name differs from the one requested.
         """
         # a script path can also read as a PyPI name (bare.py) or as extras (dir[1]/app.py), so pin it to the file
-        if (script := local_script(package_or_url)) is not None:
-            package_or_url = str(script)
+        if local_script(package_or_url) is not None:
+            package_or_url = str(Path(package_or_url).expanduser().absolute())
         # a user can pass a package name that does not match the one in the URL
         package_or_url = fix_package_name(package_or_url, package_name)
         package_or_url, pip_args = parse_specifier_for_install(package_or_url, pip_args)
@@ -1050,6 +1050,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param cooldown_days: skip releases uploaded fewer days ago than this.
         """
         _LOGGER.info("Upgrading %s", package_descr := full_package_description(package_name, package_or_url))
+        if local_script(package_or_url) is not None:
+            package_or_url = str(Path(package_or_url).expanduser().absolute())
         pip_args = absolute_path_pip_args(pip_args, Path.cwd())
         with (
             installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec,

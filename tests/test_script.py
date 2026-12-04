@@ -17,6 +17,7 @@ import pytest
 
 from harness import SKIP_IF_WINDOWS, run_pipx_cli
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.script import (
     ScriptMetadata,
@@ -639,6 +640,32 @@ def test_installable_script_reports_unreadable_local_script(tmp_path: Path) -> N
     finally:
         script.chmod(0o600)
     assert isinstance(error.value.__cause__, PermissionError)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_local_script_records_its_resolved_path(inline_script: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(inline_script.parent)
+    assert not run_pipx_cli(["install", inline_script.name])
+
+    assert not run_pipx_cli(["install", "--upgrade", inline_script.name])
+
+    assert PipxMetadata(CTX.venvs / "hello").main_package.package_or_url == str(inline_script.resolve())
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_local_script_preserves_a_symlink_app_name(
+    inline_script: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(inline_script.parent)
+    assert not run_pipx_cli(["install", inline_script.name])
+    inline_script.symlink_to(inline_script.rename(inline_script.with_name("implementation.py")))
+
+    assert not run_pipx_cli(["install", "--upgrade", inline_script.name])
+    monkeypatch.chdir(inline_script.parent.parent)
+
+    assert not run_pipx_cli(["upgrade", "hello"])
+    assert PipxMetadata(CTX.venvs / "hello").main_package.package_or_url == str(inline_script.absolute())
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

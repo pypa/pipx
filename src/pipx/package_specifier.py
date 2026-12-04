@@ -284,6 +284,10 @@ def _parse_specifier(package_spec: str) -> _ParsedPackage:
 
     package_path_str, package_extras_str = _split_path_extras(package_spec)
     if (package_path := Path(package_path_str).expanduser()).exists():
+        from pipx.script import local_script  # ruff:ignore[import-outside-top-level]  # only local file specs can use a script alias
+
+        if local_script(package_path_str) is not None:
+            return _LocalPath(path=f"{package_path.absolute()}{package_extras_str}")
         return _LocalPath(path=f"{package_path.resolve()}{package_extras_str}")
 
     msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"
