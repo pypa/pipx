@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -21,6 +22,7 @@ from pipx.package_specifier import (
     static_project_name,
     valid_pypi_name,
     wheel_project_name,
+    with_editable_pip_args,
 )
 from pipx.util import PipxError
 
@@ -199,6 +201,27 @@ def test_add_extras_local_path(tmp_path: Path) -> None:
 )
 def test_replace_index_options(pip_args: list[str], index_args: list[str], expected: list[str]) -> None:
     assert replace_index_options(pip_args, index_args) == expected
+
+
+def test_replacing_recorded_index_keeps_a_delimiter_value_and_positional_tail() -> None:
+    pip_args: Final[list[str]] = ["--config-settings", "--", "--index-url", "old", "--", "side-package"]
+
+    assert replace_index_options(pip_args, ["--index-url", "new"]) == [
+        "--config-settings",
+        "--",
+        "--index-url",
+        "new",
+        "--",
+        "side-package",
+    ]
+
+
+def test_adding_editable_flag_keeps_dash_prefixed_operand_a_path() -> None:
+    pip_args: Final[list[str]] = ["--pre", "--", "-project/subdir"]
+
+    updated: Final[list[str]] = with_editable_pip_args(pip_args)
+
+    assert updated == ["--pre", f".{os.sep}{Path('-project/subdir')}", "--editable"]
 
 
 @pytest.mark.parametrize(
@@ -553,13 +576,8 @@ def test_parse_specifier_for_install_warns(
     ("pip_args", "expected"),
     [
         pytest.param(["--editable", "--pre"], [], id="long-separated"),
-        pytest.param(["--editable=--pre"], [], id="long-equals"),
-        pytest.param(["--edit", "--pre"], [], id="abbreviated"),
-        pytest.param(["--e", "--pre"], [], id="ambiguous-prefix"),
-        pytest.param(["-e", "--pre"], [], id="short-separated"),
-        pytest.param(["-e./project"], [], id="short-attached"),
-        pytest.param(["-e=./project"], [], id="short-equals"),
-        pytest.param(["-qe", "--pre"], ["-q"], id="short-clustered"),
+        pytest.param(["--edit", "--"], [], id="abbreviated-with-dash-value"),
+        pytest.param(["--edit"], [], id="abbreviated-without-value"),
         pytest.param(["--no-cache-dir", "--editable", "--pre", "--pre"], ["--no-cache-dir", "--pre"], id="middle"),
     ],
 )
@@ -577,6 +595,26 @@ def test_parse_specifier_for_install_keeps_editable_value_of_other_option(caplog
         parse_specifier_for_install("pycowsay", ["--config-settings", "--editable"]),
         "Ignoring --editable" in caplog.text,
     ) == (("pycowsay", ["--config-settings", "--editable"]), False)
+
+
+def test_parse_specifier_for_install_keeps_raw_editable_file_url(tmp_path: Path) -> None:
+    source: Final[str] = (tmp_path / "project").as_uri()
+
+    assert parse_specifier_for_install(source, ["-e"]) == (source, ["-e"])
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        pytest.param(["--editable=./side"], ["--editable=./side"], id="attached"),
+        pytest.param(["--edit", "./side"], ["--editable", "./side"], id="abbreviated"),
+        pytest.param(["--edit", "-side/subdir"], ["--editable", "-side/subdir"], id="abbreviated-dash-path"),
+        pytest.param(["--edit", "--side/subdir"], ["--editable", "--side/subdir"], id="abbreviated-two-dash-path"),
+    ],
+)
+def test_parse_specifier_for_install_keeps_explicit_editable_source(given: list[str], expected: list[str]) -> None:
+    assert parse_specifier_for_install("pycowsay", given) == ("pycowsay", expected)
+    assert parse_specifier_for_install("pycowsay", expected) == ("pycowsay", expected)
 
 
 @pytest.mark.parametrize(

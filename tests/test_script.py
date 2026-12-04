@@ -1,15 +1,22 @@
 from __future__ import annotations
 
+import json
+import os
+import sys
 import traceback
 from email.message import Message
 from http.client import HTTPResponse
+from io import BytesIO
 from typing import TYPE_CHECKING, Final
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
+from urllib.request import FileHandler, FTPHandler, HTTPHandler, HTTPSHandler, Request
+from urllib.response import addinfourl
 from zipfile import ZipFile
 
 import pytest
 
 from harness import SKIP_IF_WINDOWS, run_pipx_cli
+from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.script import (
     ScriptMetadata,
@@ -23,6 +30,7 @@ from pipx.script import (
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
@@ -40,6 +48,230 @@ def test_malformed_url_is_not_a_script(package_spec: str) -> None:
     assert local_script(package_spec) is None
     assert is_script_spec(package_spec) is False
     assert script_name_from_spec(package_spec, ()) is None
+
+
+@pytest.mark.parametrize("status", [pytest.param(status, id=str(status)) for status in (301, 302, 303, 307, 308)])
+def test_download_script_rejects_https_to_http_redirect_before_connecting(mocker: MockerFixture, status: int) -> None:
+    stream: Final[BytesIO] = BytesIO(b"")
+    http_open: Final[MockType] = mocker.patch.object(HTTPHandler, "http_open", autospec=True)
+    mocker.patch.object(
+        HTTPSHandler,
+        "https_open",
+        autospec=True,
+        side_effect=lambda _self, req: _url_response(
+            req.full_url, status, {"Location": "http://mirror.example.invalid/tool.py"}, stream=stream
+        ),
+    )
+
+    with pytest.raises(PipxError, match=r"Refusing to follow redirect from https://example\.invalid/tool\.py"):
+        download_script("https://example.invalid/tool.py")
+
+    assert (http_open.call_count, stream.closed) == (0, True)
+
+
+def _url_response(
+    url: str, status: int, headers: dict[str, str], body: bytes = b"", stream: BytesIO | None = None
+) -> _TestResponse:
+    message: Final[Message] = Message()
+    for name, value in headers.items():
+        message[name] = value
+    response: Final[_TestResponse] = _TestResponse(stream or BytesIO(body), message, url, status)
+    response.msg = "Found" if status in {301, 302, 303, 307, 308} else "OK"
+    return response
+
+
+class _TestResponse(addinfourl):
+    msg: str
+
+
+def test_download_script_rejects_redirect_downgrade_after_https_upgrade(mocker: MockerFixture) -> None:
+    http_open: Final[MockType] = mocker.patch.object(
+        HTTPHandler,
+        "http_open",
+        autospec=True,
+        side_effect=[
+            _url_response("http://example.invalid/tool.py", 302, {"Location": "https://example.invalid/tool.py"})
+        ],
+    )
+    mocker.patch.object(
+        HTTPSHandler,
+        "https_open",
+        autospec=True,
+        side_effect=lambda _self, req: _url_response(
+            req.full_url, 302, {"Location": "http://mirror.example.invalid/tool.py"}
+        ),
+    )
+
+    with pytest.raises(PipxError, match=r"Refusing to follow redirect from https://example\.invalid/tool\.py"):
+        download_script("http://example.invalid/tool.py")
+
+    assert http_open.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("source_url", "location"),
+    [
+        pytest.param("https://example.invalid/tool.py", "ftp://example.invalid/tool.py", id="https-to-ftp"),
+        pytest.param("https://example.invalid/tool.py", "file:///tmp/tool.py", id="https-to-file"),
+        pytest.param("http://example.invalid/tool.py", "ftp://example.invalid/tool.py", id="http-to-ftp"),
+        pytest.param("http://example.invalid/tool.py", "file:///tmp/tool.py", id="http-to-file"),
+    ],
+)
+def test_download_script_rejects_disallowed_redirect_scheme(
+    mocker: MockerFixture, source_url: str, location: str
+) -> None:
+    ftp_open: Final[MockType] = mocker.patch.object(FTPHandler, "ftp_open", autospec=True)
+    file_open: Final[MockType] = mocker.patch.object(FileHandler, "file_open", autospec=True)
+    mocker.patch.object(
+        HTTPSHandler,
+        "https_open",
+        autospec=True,
+        side_effect=lambda _self, req: _url_response(req.full_url, 302, {"Location": location}),
+    )
+    mocker.patch.object(
+        HTTPHandler,
+        "http_open",
+        autospec=True,
+        side_effect=lambda _self, req: _url_response(req.full_url, 302, {"Location": location}),
+    )
+
+    with pytest.raises(PipxError):
+        download_script(source_url)
+
+    assert (ftp_open.call_count, file_open.call_count) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("source_url", "location", "expected_final_url"),
+    [
+        pytest.param(
+            "https://example.invalid/dir/start.py",
+            "https://cdn.example.invalid/final.py",
+            "https://cdn.example.invalid/final.py",
+            id="https-absolute",
+        ),
+        pytest.param(
+            "https://example.invalid/dir/start.py",
+            "/other/final.py",
+            "https://example.invalid/other/final.py",
+            id="https-root-relative",
+        ),
+        pytest.param(
+            "https://example.invalid/dir/start.py",
+            "final.py",
+            "https://example.invalid/dir/final.py",
+            id="https-path-relative",
+        ),
+        pytest.param(
+            "https://example.invalid/dir/start.py",
+            "//cdn.example.invalid/final.py",
+            "https://cdn.example.invalid/final.py",
+            id="https-scheme-relative",
+        ),
+        pytest.param(
+            "http://example.invalid/start.py",
+            "https://example.invalid/final.py",
+            "https://example.invalid/final.py",
+            id="http-to-https-upgrade",
+        ),
+        pytest.param(
+            "http://example.invalid/dir/start.py",
+            "/final.py",
+            "http://example.invalid/final.py",
+            id="http-relative",
+        ),
+    ],
+)
+def test_download_script_follows_allowed_redirects(
+    mocker: MockerFixture, source_url: str, location: str, expected_final_url: str
+) -> None:
+    visited: Final[list[str]] = []
+
+    def respond(_handler: HTTPHandler | HTTPSHandler, req: Request) -> addinfourl:
+        visited.append(req.full_url)
+        if len(visited) == 1:
+            return _url_response(req.full_url, 302, {"Location": location})
+        return _url_response(req.full_url, 200, {"Content-Type": "text/plain; charset=utf-8"}, b"print('ok')\n")
+
+    mocker.patch.object(HTTPSHandler, "https_open", autospec=True, side_effect=respond)
+    mocker.patch.object(HTTPHandler, "http_open", autospec=True, side_effect=respond)
+
+    assert download_script(source_url) == "print('ok')\n"
+    assert visited == [source_url, expected_final_url]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param("http://alice:s3cr3t@example.invalid/tool.py", id="downgrade-with-credentials"),
+        pytest.param("https://alice:s3cr3t@example.invalid/tool.py", id="https-with-credentials"),
+    ],
+)
+def test_download_script_redirect_masks_credentials(mocker: MockerFixture, location: str) -> None:
+    mocker.patch.object(
+        HTTPSHandler,
+        "https_open",
+        autospec=True,
+        side_effect=lambda _self, req: _url_response(req.full_url, 302, {"Location": location}),
+    )
+
+    with pytest.raises(PipxError) as error:
+        download_script("https://example.invalid/tool.py")
+
+    report: Final[str] = "".join(traceback.format_exception(error.value))
+    assert ("****:****@" in report, "s3cr3t" in report) == (True, False)
+
+
+@pytest.mark.parametrize("command", [pytest.param("install", id="install"), pytest.param("run", id="run")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_script_url_https_to_http_redirect_is_rejected(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    target: Final[str] = "http://mirror.example.invalid/tool.py"
+    http_open: Final[MockType] = mocker.patch.object(HTTPHandler, "http_open", autospec=True)
+    mocker.patch.object(
+        HTTPSHandler,
+        "https_open",
+        autospec=True,
+        side_effect=lambda _self, req: _url_response(req.full_url, 302, {"Location": target}),
+    )
+
+    assert run_pipx_cli([command, "https://example.invalid/tool.py"]) == 1
+
+    error: Final[str] = " ".join(capsys.readouterr().err.split())
+    assert (
+        error.endswith(f"Refusing to follow redirect from https://example.invalid/tool.py to {target}."),
+        http_open.call_count,
+    ) == (True, 0)
+
+
+def test_download_script_rejects_malformed_redirect_location(mocker: MockerFixture) -> None:
+    mocker.patch.object(
+        HTTPSHandler,
+        "https_open",
+        autospec=True,
+        side_effect=lambda _self, req: _url_response(req.full_url, 302, {"Location": "https://[::1/tool.py"}),
+    )
+
+    with pytest.raises(PipxError, match=r"^Unable to read script https://example\.invalid/tool\.py: "):
+        download_script("https://example.invalid/tool.py")
+
+
+def test_download_script_masks_credentials_in_http_error(urlopen: MockType) -> None:
+    stream: Final[BytesIO] = BytesIO()
+    urlopen.side_effect = HTTPError(
+        "https://example.invalid/tool.py",
+        403,
+        "Unable to access https://placeholder:example@mirror.example.invalid/tool.py",
+        Message(),
+        stream,
+    )
+
+    with pytest.raises(PipxError) as error:
+        download_script("https://example.invalid/tool.py")
+
+    report: Final[str] = "".join(traceback.format_exception(error.value))
+    assert ("****:****@" in report, "placeholder:example" in report, stream.closed) == (True, False, True)
 
 
 def test_read_script_metadata() -> None:
@@ -238,7 +470,7 @@ def urlopen(mocker: MockerFixture) -> MockType:
     response: Final[MockType] = mocker.create_autospec(HTTPResponse, instance=True)
     response.__enter__.return_value = response
     response.headers = mocker.create_autospec(Message, instance=True)
-    return mocker.patch("urllib.request.urlopen", return_value=response, autospec=True)
+    return mocker.patch("pipx.script._urlopen", return_value=response, autospec=True)
 
 
 def test_installable_script_rejects_name_mismatch() -> None:
@@ -342,8 +574,90 @@ def test_script_url_with_invalid_port_reports_url(capsys: pytest.CaptureFixture[
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_run_ftp_script_url_passes_credentials_to_urllib(mocker: MockerFixture) -> None:
-    urlopen: Final[MockType] = mocker.patch("urllib.request.urlopen", side_effect=URLError("refused"), autospec=True)
+    urlopen: Final[MockType] = mocker.patch("pipx.script._urlopen", side_effect=URLError("refused"), autospec=True)
 
     assert run_pipx_cli(["run", "ftp://alice:s3cr3t@localhost/tool.py"]) == 1
 
     assert urlopen.call_args.args[0] == "ftp://alice:s3cr3t@localhost/tool.py"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions that bind the current user"
+)
+def test_local_script_ignores_unreadable_file_without_suffix(tmp_path: Path) -> None:
+    (script := tmp_path / "unreadable").write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8")
+    script.chmod(0o000)
+    try:
+        assert local_script(str(script)) is None
+    finally:
+        script.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "cause"),
+    [
+        pytest.param(lambda _: None, FileNotFoundError, id="missing"),
+        # opening a directory raises IsADirectoryError on POSIX and PermissionError on Windows
+        pytest.param(lambda path: path.mkdir(), OSError, id="directory"),
+        pytest.param(lambda path: path.write_bytes(b"print('caf\xe9')\n"), UnicodeDecodeError, id="not-utf-8"),
+        pytest.param(lambda path: path.write_bytes(b"\xef\xbb"), UnicodeDecodeError, id="truncated-byte-order-mark"),
+    ],
+)
+def test_read_script_metadata_reports_unreadable_path(
+    tmp_path: Path, prepare: Callable[[Path], None], cause: type[Exception]
+) -> None:
+    prepare(script := tmp_path / "app.py")
+
+    with pytest.raises(PipxError, match=r"^Unable to read script ") as error:
+        read_script_metadata(script)
+    assert isinstance(error.value.__cause__, cause)
+
+
+def test_installable_script_reports_not_utf8_local_script(tmp_path: Path) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"# /// script\n# dependencies = []\n# ///\nprint('caf\xe9')\n")
+
+    with (
+        pytest.raises(PipxError, match=r"^Unable to read script ") as error,
+        installable_script("latin1", str(script), ()),
+    ):
+        pass
+    assert isinstance(error.value.__cause__, UnicodeDecodeError)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions that bind the current user"
+)
+def test_installable_script_reports_unreadable_local_script(tmp_path: Path) -> None:
+    (script := tmp_path / "unreadable.py").write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8")
+    script.chmod(0o000)
+    try:
+        with (
+            pytest.raises(PipxError, match=r"^Unable to read script ") as error,
+            installable_script("unreadable", str(script), ()),
+        ):
+            pass
+    finally:
+        script.chmod(0o600)
+    assert isinstance(error.value.__cause__, PermissionError)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_local_script_reports_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"# /// script\n# dependencies = []\n# ///\nprint('caf\xe9')\n")
+
+    assert run_pipx_cli(["install", str(script)]) == 1
+    assert f"Unable to read script {script.resolve()}:" in capsys.readouterr().err
+    assert not (CTX.venvs / "latin1").exists()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_local_script_json_reports_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (script := tmp_path / "latin1.py").write_bytes(b"# /// script\n# dependencies = []\n# ///\nprint('caf\xe9')\n")
+
+    assert run_pipx_cli(["install", "--output", "json", str(script)]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert (
+        payload["status"],
+        payload["errors"][0]["code"],
+        f"Unable to read script {script.resolve()}:" in payload["errors"][0]["message"],
+    ) == ("error", "package_install_failed", True)

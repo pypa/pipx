@@ -71,6 +71,9 @@ Here ``foo``, ``bar``, and ``baz`` become applications that pipx exposes after i
 corresponding entry point functions. pipx links or copies the launchers the installer writes into the environment to
 ``PIPX_BIN_DIR`` (default: ``~/.local/bin``).
 
+Choose app names that cannot shadow Python's standard library when exposed. On Windows, pipx checks names without
+trailing dots or spaces and ignores letter case.
+
 .. mermaid::
 
     flowchart LR

@@ -32,11 +32,13 @@ from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.emojis import strtobool
 from pipx.fanout import in_turn
 from pipx.interpreter import get_default_python, read_pyvenv_cfg
-from pipx.package_specifier import absolute_path_pip_args, without_editable_pip_args, without_requirements
+from pipx.package_specifier import absolute_path_pip_args, without_requirements
 from pipx.paths import CTX
 from pipx.requires_python import unsatisfied_by_interpreter
 from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
 from pipx.util import PipxError, get_venv_paths
+
+from pipx.package_specifier import without_editable_pip_args  # isort: skip
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator

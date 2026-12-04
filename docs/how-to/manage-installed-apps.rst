@@ -35,9 +35,6 @@ pipx exposes any apps, manual pages, and shell completions the new version adds,
 ships, so ``pipx list`` and ``PIPX_BIN_DIR`` match the upgraded package. ``upgrade-all`` and ``pipx install --upgrade``
 do the same.
 
-When you name the main package in a ``pipx runpip VENV install --upgrade PACKAGE`` command, pipx removes exposed
-launchers for commands the new release dropped.
-
 Verify:
 
 .. code-block:: console
@@ -66,6 +63,11 @@ before it exits, since an upgrade cut short leaves an environment with a mix of 
 stop those too. pipx then reports each environment it stopped mid-upgrade, ``pipx list`` flags it, and the next ``pipx
 upgrade-all``, ``pipx upgrade`` or ``pipx reinstall`` of it reinstalls it from its metadata. With ``--verbose`` the
 first Ctrl-C already stops the running upgrade.
+
+When an upgrade rebuilds an interrupted environment, it applies the upgrade's index and cooldown settings to the
+main package. Add ``--include-injected`` to apply them to unpinned injected packages. A locked environment rebuilds
+from its recorded lock file. If reinjection changes the main package version selected with the new settings, pipx
+restores the previous environment and reports the conflict.
 
 Verify:
 

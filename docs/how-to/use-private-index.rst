@@ -79,6 +79,46 @@ site-level file, ``pip.conf`` (``pip.ini`` on Windows) in the root of the venv, 
 packages can place files in the venv root, so keep your settings in the user or global file. The uv backend ignores
 ``PIP_*``; use uv's own variables (for example ``UV_INDEX_URL``) or ``--backend pip``.
 
+***************************
+ Authenticate with keyring
+***************************
+
+For installs with the pip backend, pipx passes ``--no-input``. This makes pip skip keyring when the provider is
+``auto``. pipx defaults ``PIP_KEYRING_PROVIDER`` to ``subprocess``, which runs the ``keyring`` executable on ``PATH``.
+You can override the default with ``PIP_KEYRING_PROVIDER`` or pass ``--keyring-provider`` through ``--pip-args``.
+
+#. Install ``keyring`` and the backend your index requires in the same environment. Use a trusted source you can
+   access before configuring keyring. Complete any login or credential setup your backend requires. See
+   `pip's keyring authentication guide <https://pip.pypa.io/en/stable/topics/authentication/#keyring-support>`_.
+#. Put that environment's ``bin`` directory (``Scripts`` on Windows) first on ``PATH``. With pip 26.2 or later, use
+   `keyring 25.2.1 or later <https://github.com/pypa/pip/blob/26.2.2/src/pip/_internal/network/auth.py#L118-L146>`__.
+#. Include your backend's documented username in the index URL if the backend requires one or you use pip older than
+   26.2. `pip 26.2 can look up the username through keyring <https://pip.pypa.io/en/stable/news/#v26-2>`__ if the backend
+   supplies it.
+
+After configuring keyring and its backend, replace ``my-user`` with your index's username.
+
+.. code-block:: console
+
+    $ pipx install my-private-package --backend pip --index-url https://my-user@my-index.example.com/simple/
+    $ pipx upgrade my-private-package
+
+The upgrade reuses the recorded index URL. Keep the ``keyring`` executable on ``PATH`` and its credentials available.
+If your shell sets ``PIP_KEYRING_PROVIDER=auto`` or ``disabled``, set it to ``subprocess`` or unset it to use the default.
+
+If the private index does not carry pip itself, add ``--skip-maintenance`` to both commands. This keeps a fresh pipx
+store on the bundled pip and skips later shared pip upgrades from that index.
+
+.. note::
+
+    Before rebuilding ``PIPX_HOME``, set up keyring outside it. Use a Python interpreter that will remain available
+    after the rebuild. If you plan to remove the interpreter that runs keyring, recreate the keyring environment with
+    the replacement interpreter first. Keep its executable on ``PATH`` so pip can authenticate during the rebuild and
+    later upgrades.
+
+For uv, see its `keyring provider settings <https://docs.astral.sh/uv/concepts/authentication/http/#keyring-providers>`__.
+For certificate verification errors, see :doc:`troubleshoot`.
+
 ****************
  Install offline
 ****************

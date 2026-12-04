@@ -168,8 +168,6 @@ def test_absolute_path_pip_args_resolves_spelling(tmp_path: Path, pip_args: list
         pytest.param(
             ["--b", "--index-url", "https://i.example"], ["--index-url", "https://i.example"], id="after-flag"
         ),
-        pytest.param(["--no-index", "--", "--find-links=", "--index-url"], ["--no-index"], id="option-shaped-operands"),
-        pytest.param(["--log", "--", "--no-index"], ["--no-index"], id="terminator-as-option-value"),
     ],
 )
 def test_extract_index_options_reads_spelling(pip_args: list[str], expected: list[str]) -> None:
@@ -307,6 +305,29 @@ def test_trusted_recorded_pip_args_refuses_local_index_others_can_change(shared_
 def test_trusted_recorded_pip_args_refuses_sticky_dir(sticky_dir: Path, tmp_path: Path, pip_args: list[str]) -> None:
     with pytest.raises(PipxError, match=re.escape(f"another account can change {sticky_dir},")):
         trusted_recorded_pip_args([argument.format(sticky=sticky_dir) for argument in pip_args], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("mode", [pytest.param(0o770, id="group-only"), pytest.param(0o775, id="public-read")])
+def test_trusted_recorded_pip_args_refuses_group_writable_directory(tmp_path: Path, mode: int) -> None:
+    wheels: Final[Path] = tmp_path.resolve() / "wheels"
+    wheels.mkdir()
+    wheels.chmod(mode)
+
+    with pytest.raises(PipxError, match=re.escape(f"another account can change {wheels},")):
+        trusted_recorded_pip_args(["--find-links", str(wheels)], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+def test_trusted_recorded_pip_args_refuses_group_writable_parent(tmp_path: Path) -> None:
+    directory: Final[Path] = tmp_path.resolve() / "group"
+    directory.mkdir()
+    directory.chmod(0o775)
+    constraints: Final[Path] = directory / "constraints.txt"
+    constraints.touch()
+
+    with pytest.raises(PipxError, match=re.escape(f"another account can change {directory},")):
+        trusted_recorded_pip_args(["--constraint", str(constraints)], tmp_path)
 
 
 @SKIP_IF_WINDOWS

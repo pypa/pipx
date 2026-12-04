@@ -11,6 +11,7 @@ __lazy_modules__ = [
     "tempfile",
 ]
 
+import errno
 import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -23,7 +24,7 @@ from pipx.fanout import finished_on_interrupt, uninterrupted
 from pipx.paths import CTX
 from pipx.trash import rmdir
 from pipx.util import PipxError
-from pipx.venv import VenvContainer
+from pipx.venv import RESTORE_STAGE_PREFIX, VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -92,7 +93,7 @@ class VenvBackup:
 
     def _new_backup_dir(self) -> Path:
         # the backup lives in the trash, not beside the venv, so a concurrent list or reinstall-all does not enumerate
-        # it as a broken environment; the trash shares the home's filesystem, so restoring it is an atomic rename
+        # it as a broken environment; when venvs is on another filesystem, moving it there and back copies it
         CTX.trash.mkdir(parents=True, exist_ok=True)
         backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{self._venv_dir.name}-", suffix=_BACKUP_SUFFIX, dir=CTX.trash))
         backup_dir.rmdir()
@@ -105,7 +106,7 @@ class VenvBackup:
             backup_dir: Final[Path] = self._new_backup_dir()
             # a signal between the rename and recording the backup would leave restore unaware of the moved venv
             with uninterrupted():
-                rename_once_released(self._venv_dir, backup_dir)
+                move_dir(self._venv_dir, backup_dir)
                 self._backup_dir = backup_dir
         else:
             rmdir(self._venv_dir)
@@ -113,19 +114,15 @@ class VenvBackup:
     def restore(self) -> None:
         """Put the backed up environment back in place, replacing the rebuilt one."""
         if self._backup_dir is not None:
-            # a signal between the two steps would leave the venv deleted and its only copy in the trash
+            # a signal between the steps would leave the venv deleted and its only copy in the trash
             with uninterrupted():
-                rmdir(self._venv_dir)
-                release_copy(self._backup_dir)
-                self._backup_dir.rename(self._venv_dir)
-                if self._holds_imports:
-                    repoint_imports(self._backup_dir, Path(sys.prefix))
+                restore_backup(self._backup_dir, self._venv_dir, self._venv_dir)
 
     def discard(self) -> None:
         """Delete the backup directory, unless the running pipx still imports from it."""
         # the running pipx keeps importing from its copy, so the trash cleanup of the next pipx run removes it
-        if self._backup_dir is not None and not self._holds_imports:
-            rmdir(self._backup_dir)
+        if self._backup_dir is not None:
+            discard_backup(self._backup_dir, in_use=self._holds_imports)
 
 
 def import_from_copy(copy_dir: Path) -> bool:
@@ -143,36 +140,6 @@ def import_from_copy(copy_dir: Path) -> bool:
     (lock := FileLock(copy_dir / _IN_USE_LOCK)).acquire()
     _HELD_COPIES[copy_dir] = lock
     return True
-
-
-def rename_once_released(source: Path, target: Path) -> None:
-    """Rename a directory, retrying while Windows keeps it busy.
-
-    :param source: the directory to rename.
-    :param target: the new path of the directory.
-    :raises OSError: when the rename keeps failing after the retries.
-    """
-    # Windows refuses to rename a directory while a handle inside it is open, and a concurrent rebuild of another venv
-    # briefly opens this one's scripts directory while it matches the launcher copies in the bin directory to venvs
-    for delay in (0.05, 0.1, 0.2, 0.4, 0.8):
-        try:
-            source.rename(target)
-        except PermissionError:
-            sleep(delay)
-        else:
-            return
-    source.rename(target)
-
-
-def release_copy(copy_dir: Path) -> None:
-    """Release the lock that keeps a copy in use.
-
-    :param copy_dir: the copy of the environment.
-    """
-    # the copy goes back in place of the venv, which must not carry the lock file
-    if (lock := _HELD_COPIES.pop(copy_dir, None)) is not None:
-        lock.release()
-        (copy_dir / _IN_USE_LOCK).unlink(missing_ok=True)
 
 
 def repoint_imports(source: Path, target: Path) -> bool:
@@ -196,6 +163,125 @@ def repoint_imports(source: Path, target: Path) -> bool:
 
 def _moved(entry: str, source: Path, target: Path) -> str:
     return str(target / path.relative_to(source)) if (path := Path(entry)).is_relative_to(source) else entry
+
+
+def move_dir(source: Path, target: Path) -> None:
+    """Move a directory, copying it when the target is on another filesystem.
+
+    :param source: the directory to move.
+    :param target: the new path of the directory.
+    :raises OSError: when the directory can be neither renamed nor copied; the source then stays in place.
+    """
+    try:
+        rename_once_released(source, target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        # Park the old tree on its own disk so a failed removal cannot leave half an environment in place.
+        with _staging_directory(source.parent) as stage:
+            try:
+                copytree(source, target, symlinks=True)
+                _hold_backup(target)
+                rename_once_released(source, stage / "venv")
+            except OSError:
+                discard_backup(target)
+                raise
+
+
+def rename_once_released(source: Path, target: Path) -> None:
+    """Rename a directory, retrying while Windows keeps it busy.
+
+    :param source: the directory to rename.
+    :param target: the new path of the directory.
+    :raises OSError: when the rename keeps failing after the retries.
+    """
+    # Windows refuses to rename a directory while a handle inside it is open, and a concurrent rebuild of another venv
+    # briefly opens this one's scripts directory while it matches the launcher copies in the bin directory to venvs
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8):
+        try:
+            source.rename(target)
+        except PermissionError:
+            sleep(delay)
+        else:
+            return
+    source.rename(target)
+
+
+@contextmanager
+def _staging_directory(parent: Path) -> Generator[Path]:
+    stage: Final[Path] = Path(mkdtemp(prefix=RESTORE_STAGE_PREFIX, dir=parent))
+    try:
+        yield stage
+    finally:
+        rmdir(stage, safe_rm=False)
+
+
+def _hold_backup(backup_dir: Path) -> None:
+    with suppress(FileExistsError):
+        _restore_marker(backup_dir).touch(exist_ok=False)
+
+
+def _restore_marker(backup_dir: Path) -> Path:
+    # Use the same number of bytes as the existing name so long environment names still work.
+    name, _, kind = backup_dir.name.rpartition("-pipx-")
+    return backup_dir.with_name(f"{name}.pipx-{kind}")
+
+
+def restore_backup(backup_dir: Path, venv_dir: Path, restore_dir: Path) -> None:
+    """Put a backup in place of an environment, copying it when the environment is on another filesystem.
+
+    :param backup_dir: the backup of the environment.
+    :param venv_dir: the environment the backup replaces.
+    :param restore_dir: the path the backup is restored to.
+    :raises PipxError: when restoration fails and the backup needs manual recovery.
+    """
+    try:
+        # Protect the complete backup before removing any part of the failed rebuild.
+        _hold_backup(backup_dir)
+        release_copy(backup_dir)
+        rmdir(venv_dir)
+        _publish_backup(backup_dir, restore_dir)
+    except OSError as error:
+        msg: Final[str] = f"Could not restore {restore_dir.name}. Its backup is at {backup_dir}: {error}"
+        raise PipxError(msg, wrap_message=False) from error
+    repoint_imports(backup_dir, restore_dir)
+    discard_backup(backup_dir)
+
+
+def release_copy(copy_dir: Path) -> None:
+    """Release the lock that keeps a copy in use.
+
+    :param copy_dir: the copy of the environment.
+    """
+    # the copy goes back in place of the venv, which must not carry the lock file
+    if (lock := _HELD_COPIES.pop(copy_dir, None)) is not None:
+        lock.release()
+        (copy_dir / _IN_USE_LOCK).unlink(missing_ok=True)
+
+
+def _publish_backup(backup_dir: Path, restore_dir: Path) -> None:
+    try:
+        rename_once_released(backup_dir, restore_dir)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        # Publish the environment only after its entire copy is on the destination filesystem.
+        with _staging_directory(restore_dir.parent) as stage:
+            copied: Final[Path] = stage / "venv"
+            copytree(backup_dir, copied, symlinks=True)
+            rename_once_released(copied, restore_dir)
+
+
+def discard_backup(backup_dir: Path, *, in_use: bool = False) -> None:
+    """Let the trash sweep remove a completed backup.
+
+    :param backup_dir: the backup directory.
+    :param in_use: whether pipx is still importing from the backup and must postpone removal until it exits.
+    """
+    with suppress(OSError):
+        _restore_marker(backup_dir).unlink(missing_ok=True)
+    if not in_use:
+        rmdir(backup_dir)
 
 
 def runs_from_venv(venv_dir: Path) -> bool:
@@ -247,6 +333,9 @@ def empty_trash() -> None:
         return
     for entry in CTX.trash.iterdir():
         if entry.is_symlink() or not entry.is_dir():
+            name, separator, kind = entry.name.rpartition(".pipx-")
+            if separator and entry.with_name(f"{name}-pipx-{kind}").is_dir():
+                continue
             with suppress(OSError):
                 entry.unlink()
         elif not _is_backup_in_use(entry):
@@ -257,10 +346,13 @@ def _is_backup_in_use(entry: Path) -> bool:
     # a command keeps its environment's lock for as long as it may restore that environment from its backup, and a
     # pipx that changed its own environment keeps the copy's lock for as long as it imports from it
     suffix: Final[str | None] = next(
-        (candidate for candidate in (_BACKUP_SUFFIX, REINSTALL_BACKUP_SUFFIX) if entry.name.endswith(candidate)), None
+        (candidate for candidate in (_BACKUP_SUFFIX, REINSTALL_BACKUP_SUFFIX) if entry.name.endswith(candidate)),
+        None,
     )
     if suffix is None:
         return False
+    if _restore_marker(entry).is_file():
+        return True
     from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     venv_name: Final[str] = entry.name.removesuffix(suffix).rpartition("-")[0]
@@ -284,13 +376,16 @@ def _is_held(lock: BaseFileLock) -> bool:
 __all__ = [
     "REINSTALL_BACKUP_SUFFIX",
     "VenvBackup",
+    "discard_backup",
     "empty_trash",
     "import_from_copy",
     "is_unfinished",
     "marked_unfinished",
+    "move_dir",
     "preserve_venv",
     "release_copy",
     "rename_once_released",
     "repoint_imports",
+    "restore_backup",
     "runs_from_venv",
 ]

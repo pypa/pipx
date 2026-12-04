@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sys
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -21,10 +22,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest_mock import MockerFixture, MockType
-
-_SKIP_IF_NO_UV: Final[pytest.MarkDecorator] = pytest.mark.skipif(
-    shutil.which("uv") is None, reason="uv binary not on PATH"
-)
 
 
 @pytest.mark.parametrize(
@@ -175,9 +172,9 @@ def _inside_venv(tmp_path: Path) -> Path:
     return python
 
 
-def _in_shared_directory(tmp_path: Path) -> Path:
+def _in_shared_directory(tmp_path: Path, *, mode: int = 0o777) -> Path:
     (shared := tmp_path / "shared").mkdir()
-    shared.chmod(0o777)
+    shared.chmod(mode)
     (python := shared / "python3").touch()
     return python
 
@@ -192,6 +189,12 @@ def _linked_into_shared_directory(tmp_path: Path) -> Path:
     [
         pytest.param(_inside_venv, "it is inside a virtual environment", id="inside-venv"),
         pytest.param(_in_shared_directory, "another account can change", id="shared-directory", marks=SKIP_IF_WINDOWS),
+        pytest.param(
+            partial(_in_shared_directory, mode=0o775),
+            "another account can change",
+            id="group-writable-directory",
+            marks=SKIP_IF_WINDOWS,
+        ),
         pytest.param(
             _linked_into_shared_directory,
             "another account can change",
@@ -631,6 +634,11 @@ def test_install_all_gives_shared_man_page_to_the_first_venv(
     assert not run_pipx_cli(["install-all", str(spec_file)])
 
     assert (CTX.man_dir / "man6" / "pycowsay.6").resolve().is_relative_to(first)
+
+
+_SKIP_IF_NO_UV: Final[pytest.MarkDecorator] = pytest.mark.skipif(
+    shutil.which("uv") is None, reason="uv binary not on PATH"
+)
 
 
 @pytest.mark.parametrize(
