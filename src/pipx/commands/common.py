@@ -158,6 +158,9 @@ _RESOURCE_DIR_SCANS: Final[ContextVar[dict[Path, _ResourceDirScan] | None]] = Co
     "resource_dir_scans", default=None
 )
 _VENV_CLAIMS: Final[ContextVar[dict[Path, set[Path]] | None]] = ContextVar("venv_claims", default=None)
+_POST_INSTALL_ACTIONS: Final[ContextVar[list[Callable[[], tuple[OutputMessage, ...]]] | None]] = ContextVar(
+    "post_install_actions", default=None
+)
 _CAN_SYMLINK_CACHE: Final[dict[Path, bool]] = {}
 
 
@@ -174,6 +177,27 @@ def force_replaces_only(resource_paths: Iterable[Path]) -> Generator[None]:
         yield
     finally:
         _REPLACEABLE_RESOURCES.reset(token)
+
+
+@contextmanager
+def defer_post_install_actions(*, enabled: bool) -> Generator[list[OutputMessage] | None]:
+    """Publish installed resources only after the enclosing rebuild succeeds.
+
+    :param enabled: whether the rebuild must validate before exposing resources.
+    :yields: the messages to append when publication finishes, or None when disabled.
+    """
+    if not enabled:
+        yield None
+        return
+    actions: Final[list[Callable[[], tuple[OutputMessage, ...]]]] = []
+    messages: Final[list[OutputMessage]] = []
+    token = _POST_INSTALL_ACTIONS.set(actions)
+    try:
+        yield messages
+    finally:
+        _POST_INSTALL_ACTIONS.reset(token)
+    for action in actions:
+        messages.extend(action())
 
 
 @contextmanager
@@ -485,33 +509,39 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
                 """
             raise PipxError(msg)
 
-    if venv.pipx_metadata.exposure_enabled:
-        expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force)
-        remove_stale_venv_resources(previous_resource_paths, venv, local_bin_dir, local_man_dir)
+    def publish() -> tuple[OutputMessage, ...]:
+        if venv.pipx_metadata.exposure_enabled:
+            expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force)
+            remove_stale_venv_resources(previous_resource_paths, venv, local_bin_dir, local_man_dir)
 
-    package_summary, _ = get_venv_summary(venv_dir, package_name=package_name, new_install=True)
-    pipx_logger: Final[logging.Logger] = logging.getLogger("pipx")
-    if pipx_logger.handlers and pipx_logger.handlers[0].level > logging.WARNING:
-        return ()
-    messages: Final[list[OutputMessage]] = [OutputMessage(text=package_summary)]
-    if not userpath.in_current_path(str(local_bin_dir)):
-        messages.append(
-            OutputMessage(
-                text=pipx_wrap(
-                    f"""
-                    {HAZARD}  Note: '{local_bin_dir}' is not on your PATH
-                    environment variable. These apps will not be globally
-                    accessible until your PATH is updated. Run `pipx ensurepath` to
-                    automatically add it, or manually modify your PATH in your
-                    shell's config file (e.g. ~/.bashrc).
-                    """,
-                    subsequent_indent=" " * 4,
-                ),
-                stream=OutputStream.LOG,
+        package_summary, _ = get_venv_summary(venv_dir, package_name=package_name, new_install=True)
+        pipx_logger: Final[logging.Logger] = logging.getLogger("pipx")
+        if pipx_logger.handlers and pipx_logger.handlers[0].level > logging.WARNING:
+            return ()
+        messages: Final[list[OutputMessage]] = [OutputMessage(text=package_summary)]
+        if not userpath.in_current_path(str(local_bin_dir)):
+            messages.append(
+                OutputMessage(
+                    text=pipx_wrap(
+                        f"""
+                        {HAZARD}  Note: '{local_bin_dir}' is not on your PATH
+                        environment variable. These apps will not be globally
+                        accessible until your PATH is updated. Run `pipx ensurepath` to
+                        automatically add it, or manually modify your PATH in your
+                        shell's config file (e.g. ~/.bashrc).
+                        """,
+                        subsequent_indent=" " * 4,
+                    ),
+                    stream=OutputStream.LOG,
+                )
             )
-        )
-    messages.append(OutputMessage(text=f"done! {STARS}", stream=OutputStream.STDERR))
-    return tuple(messages)
+        messages.append(OutputMessage(text=f"done! {STARS}", stream=OutputStream.STDERR))
+        return tuple(messages)
+
+    if (actions := _POST_INSTALL_ACTIONS.get()) is not None:
+        actions.append(publish)
+        return ()
+    return publish()
 
 
 def expose_package_resources(
@@ -1516,6 +1546,7 @@ __all__ = [
     "VenvProblems",
     "add_suffix",
     "can_symlink",
+    "defer_post_install_actions",
     "drop_copies_claimed_elsewhere",
     "drop_links_taken_over",
     "expose_package_resources",
