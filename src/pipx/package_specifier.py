@@ -691,10 +691,11 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
 
 
 def _split_option(argument: str, arguments: Iterator[str]) -> tuple[str, str]:
-    flag, _, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
+    flag, separator, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
     if flag not in _VALUE_OPTION_SPELLINGS:
         return argument, ""
-    return flag, value or next(arguments, "")
+    # an empty --flag= value is still the value: reading the next argument would swallow the option after it
+    return flag, value if separator or value else next(arguments, "")
 
 
 def _expand_pip_abbreviation(argument: str) -> str:
