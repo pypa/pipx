@@ -1210,6 +1210,7 @@ __all__ = [
     "fix_package_name",
     "get_extras",
     "install_specs",
+    "installs_editable",
     "kept_recorded_pip_args",
     "local_project_name",
     "package_spec_satisfied",
