@@ -1149,6 +1149,63 @@ def extract_index_connection_options(pip_args: list[str]) -> list[str]:
     return _split_index_options(pip_args, connection_options)[0]
 
 
+def trusted_recorded_preinstall_packages(specs: list[str], venv_dir: Path) -> list[str]:
+    """Return the recorded preinstall requirements when their local sources can be replayed.
+
+    :param specs: the recorded requirements.
+    :param venv_dir: the directory of the environment being rebuilt.
+    :returns: the requirements to replay.
+    :raises PipxError: when the record is invalid or another account can change a source.
+    """
+    if not isinstance(specs, list) or any(not isinstance(spec, str) or spec.lstrip().startswith("-") for spec in specs):
+        msg = f"{venv_dir.name}: invalid recorded preinstall requirements."
+        raise PipxError(msg)
+    for spec in specs:
+        if (source := _preinstall_local_source(spec)) is None:
+            continue
+        if not source.is_absolute() or source != source.resolve():
+            msg = f"{venv_dir.name}: use the canonical path or file URL for a recorded preinstall source."
+            raise PipxError(msg)
+        if source.suffix.lower() != ".whl" or not source.is_file():
+            msg = f"{venv_dir.name}: recorded local preinstall sources must be built wheels."
+            raise PipxError(msg)
+        if (location := changeable_by_others(source)) is not None:
+            msg = f"{venv_dir.name}: refusing to replay a preinstall source another account can change: {location}"
+            raise PipxError(msg, wrap_message=False)
+    return specs
+
+
+def _preinstall_local_source(spec: str) -> Path | None:
+    match _parse_specifier(spec):
+        case _LocalPath():
+            return Path(_split_path_extras(spec)[0])
+        case _Pep508(requirement=requirement):
+            if requirement.url is None:
+                return None
+            url = requirement.url
+        case _Url(url=url):
+            pass
+    try:
+        source: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(url)
+    except ValueError:
+        msg = f"Unable to parse package spec: {redact_url_credentials(spec)}"
+        raise PipxError(msg) from None
+    if not source.scheme:
+        msg = f"Preinstall direct references need an absolute URL: {redact_url_credentials(spec)}"
+        raise PipxError(msg)
+    if source.scheme.endswith("+file"):
+        msg = "Recorded preinstall packages from local version-control repositories need a built distribution."
+        raise PipxError(msg)
+    if source.scheme == "file":
+        path: Final[str] = urllib.parse.unquote(source.path)
+        if sys.platform == "win32":
+            if source.netloc and source.netloc.lower() != "localhost":
+                return Path(f"//{source.netloc}{path}")
+            return Path(path.removeprefix("/"))
+        return Path(path)
+    return None
+
+
 def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[str]:
     """Replace the index options of pip arguments with other ones.
 
@@ -1213,6 +1270,7 @@ __all__ = [
     "static_project_name",
     "translate_pip_args",
     "trusted_recorded_pip_args",
+    "trusted_recorded_preinstall_packages",
     "valid_pypi_name",
     "wheel_project_name",
     "with_recorded_index",

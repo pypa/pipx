@@ -1,2 +1,0 @@
-Replay packages passed to ``pipx install --preinstall`` when an environment is rebuilt, instead of installing those
-dependencies from the index.

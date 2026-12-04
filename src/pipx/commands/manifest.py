@@ -44,7 +44,7 @@ from pipx.commands.install import install
 from pipx.commands.uninstall import uninstall
 from pipx.fanout import uninterrupted
 from pipx.options import EnvironmentOptions, ExistingOptions, ExposureOptions, InstallOptions, RecordOptions
-from pipx.package_specifier import trusted_recorded_pip_args
+from pipx.package_specifier import trusted_recorded_pip_args, trusted_recorded_preinstall_packages
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.result import (
@@ -371,6 +371,11 @@ def _install_tool(
     state: _VenvState,
 ) -> str | None:
     try:
+        preinstall_packages: Final[list[str]] = (
+            trusted_recorded_preinstall_packages(state.recorded.main_package.preinstall_packages, venv_dir)
+            if tool.lock_file is None
+            else []
+        )
         if state.was_exposed:
             unexpose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
         # unexpose already removed what the environment held, so nothing else is the rebuild's to replace
@@ -385,7 +390,7 @@ def _install_tool(
                     environment=EnvironmentOptions(
                         python=options.python,
                         venv_args=state.recorded.venv_args,
-                        preinstall_packages=list(state.recorded.main_package.preinstall_packages),
+                        preinstall_packages=preinstall_packages,
                     ),
                     existing=ExistingOptions(force=state.existed, preserve=True),
                     pip_args=trusted_recorded_pip_args(state.recorded.main_package.pip_args, venv_dir),

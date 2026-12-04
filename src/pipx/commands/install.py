@@ -66,8 +66,10 @@ from pipx.package_specifier import (
     changeable_by_others,
     kept_recorded_pip_args,
     package_spec_satisfied,
+    resolve_local_path,
     translate_pip_args,
     trusted_recorded_pip_args,
+    trusted_recorded_preinstall_packages,
     with_recorded_index,
 )
 from pipx.paths import CTX
@@ -209,7 +211,11 @@ def _install_spec_venv(
                         python=interpreter,
                         venv_args=options.environment.venv_args or venv_metadata.venv_args,
                         python_flag_passed=options.environment.python_flag_passed,
-                        preinstall_packages=list(main_package.preinstall_packages),
+                        preinstall_packages=(
+                            trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
+                            if options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
+                            else None
+                        ),
                     ),
                     existing=ExistingOptions(force=options.existing.force),
                     pip_args=package_pip_args[0],
@@ -623,9 +629,6 @@ def _install_into_venv(
                 backend=BackendOptions(cli=options.backend.cli or PIP) if installs_pip else options.backend,
             )
             recorded_lock: Final[Path | None] = venv.pipx_metadata.main_package.lock_file
-            preinstall_packages: Final[list[str]] = _preinstall_to_replay(
-                venv.pipx_metadata.main_package.preinstall_packages, options.environment.preinstall_packages
-            )
             required_lock: Final[Path | None] = (
                 run.lock_file if options.record.replace_lock else run.lock_file or recorded_lock
             )
@@ -636,7 +639,7 @@ def _install_into_venv(
                     exposure_enabled=venv.pipx_metadata.exposure_enabled
                     if options.record.exposure_enabled is None
                     else options.record.exposure_enabled,
-                    preinstall_packages=preinstall_packages,
+                    preinstall_packages=_preinstall_for_install(options, required_lock),
                 ),
                 pip_args=options.pip_args,
                 package_name=package_name,
@@ -688,11 +691,6 @@ def _install_into_venv(
         return True
 
 
-def _preinstall_to_replay(recorded: list[str], requested: list[str] | None) -> list[str]:
-    # omitting --preinstall keeps the specs already recorded, so `pipx install --force` does not drop them
-    return list(recorded) if requested is None else list(requested)
-
-
 # holds everything needed to fill a venv, letting pipx repeat it when the first interpreter turns out unsupported
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _EnvironmentBuild:
@@ -713,12 +711,9 @@ class _EnvironmentBuild:
         venv.pipx_metadata.environment = venv.root.name
         # pipx writes the record last; a kill before it must not leave what looks like a pre-0.15 environment
         with marked_unfinished(venv.root):
-            # installed first so a build requirement is present, and again after --force-reinstall, which
-            # re-resolves the main package's dependencies and can replace the wheel this step just installed
-            specs: Final[list[str]] = list(self.creation.preinstall_packages or [])
-            for dependency in specs:
+            for dependency in self.creation.preinstall_packages or []:
                 venv.upgrade_package_no_metadata(dependency, self.pip_args, cooldown_days=self.cooldown_days)
-            installed: Final[VenvMetadata] = venv.install_package(
+            return venv.install_package(
                 package_name=self.package_name,
                 package_or_url=self.package_spec,
                 pip_args=self.pip_args,
@@ -729,12 +724,8 @@ class _EnvironmentBuild:
                 lock_file=self.lock_file,
                 cooldown_days=self.cooldown_days,
                 pinned=self.pinned,
-                preinstall_packages=specs,
+                preinstall_packages=self.creation.preinstall_packages,
             )
-            if self.force_reinstall:
-                for dependency in specs:
-                    venv.upgrade_package_no_metadata(dependency, self.pip_args, cooldown_days=self.cooldown_days)
-            return installed
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -743,6 +734,15 @@ class _VenvCreation:
     override_shared: bool
     exposure_enabled: bool
     preinstall_packages: list[str] | None
+
+
+def _preinstall_for_install(options: InstallOptions, lock_file: Path | None) -> list[str] | None:
+    if lock_file is not None:
+        if options.environment.preinstall_packages:
+            msg = "--lock cannot be combined with --preinstall"
+            raise PipxError(msg)
+        return []
+    return options.environment.preinstall_packages
 
 
 def _handle_existing_install(
@@ -927,9 +927,18 @@ def _build_and_expose(
     preserve_existing_venv: Final[bool] = exists and (
         options.existing.preserve
         or bool(build.expected_apps or options.exposure.include_resources_from)
+        or bool(build.creation.preinstall_packages or venv.pipx_metadata.main_package.preinstall_packages)
         or build.lock_file is not None
     )
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # one handler must roll back the whole build-and-expose sequence on failure
+        if build.creation.preinstall_packages:
+            build = replace(
+                build,
+                creation=replace(
+                    build.creation,
+                    preinstall_packages=[resolve_local_path(spec) for spec in build.creation.preinstall_packages],
+                ),
+            )
         with preserve_venv(venv_dir, enabled=exists, copy_upfront=preserve_existing_venv) as venv_backup:
             venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
             if exists and (build.lock_file is not None or (options.record.replace_lock and recorded_lock is not None)):
@@ -986,12 +995,22 @@ def _install_on_supported_python(
         python_flag_passed=options.environment.python_flag_passed,
         messages=messages,
     )
+    creation: Final[_VenvCreation] = (
+        replace(
+            build.creation,
+            preinstall_packages=trusted_recorded_preinstall_packages(
+                venv.pipx_metadata.main_package.preinstall_packages, venv.root
+            ),
+        )
+        if build.creation.preinstall_packages is None and venv.pipx_metadata.main_package.preinstall_packages
+        else build.creation
+    )
     venv_backup.remove_venv()
     # the rebuild deletes the recorded backend; resolving it again could switch installer and index
     rebuilt: Final[Venv] = Venv(
         venv.root, python=interpreter, verbose=options.verbose, backend=BackendOptions(cli=venv.backend_name)
     )
-    build.run(rebuilt)
+    replace(build, creation=creation, force_reinstall=False).run(rebuilt)
     return rebuilt
 
 

@@ -11,7 +11,7 @@ import pytest
 from flit_core.wheel import make_wheel_in
 from packaging.specifiers import SpecifierSet
 
-from harness import run_pipx_cli
+from harness import run_pipx_cli, write_wheel
 from pipx import standalone_python
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
@@ -260,21 +260,37 @@ def test_install_keeps_the_default_python_for_the_other_packages(project_excludi
     ],
 )
 @pytest.mark.usefixtures("older_python", "capsys")
-def test_install_force_moving_to_a_supported_python_keeps_the_recorded_backend(
+def test_install_force_moving_to_a_supported_python_keeps_recorded_install_options(
+    *,
     make_needs_project: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     recorded: str,
     other: str,
     backend_args: list[str],
 ) -> None:
     this_python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
-    assert not run_pipx_cli(["install", "--backend", recorded, str(make_needs_project(f">={this_python}"))])
+    toolkit: Final[Path] = write_wheel(tmp_path, "acme_toolkit", "1.0")
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        recorded,
+        "--preinstall",
+        str(toolkit),
+        str(make_needs_project(f">={this_python}")),
+    ])
     monkeypatch.setenv("PIPX_DEFAULT_BACKEND", other)
 
     assert not run_pipx_cli(["install", "--force", *backend_args, str(make_needs_project(f"<{this_python}"))])
 
-    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "needs-older")
-    assert (metadata.backend, (metadata.python_version or "").startswith(f"Python {this_python}.")) == (recorded, False)
+    venv_dir: Final[Path] = CTX.venvs / "needs-older"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    assert (
+        metadata.backend,
+        (metadata.python_version or "").startswith(f"Python {this_python}."),
+        metadata.main_package.preinstall_packages,
+        sorted(path.name for path in venv_dir.rglob("acme_toolkit-*.dist-info")),
+    ) == (recorded, False, [str(toolkit.resolve())], ["acme_toolkit-1.0.dist-info"])
 
 
 @_REQUIRES_UV
