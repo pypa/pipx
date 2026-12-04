@@ -29,6 +29,8 @@ from pipx.redact import redact_url_credentials
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pytest_mock import MockerFixture
+
 
 @pytest.mark.usefixtures("installed_pycowsay")
 def test_inject_json(capsys: pytest.CaptureFixture[str]) -> None:
@@ -417,6 +419,28 @@ def test_inject_include_apps_with_suffix() -> None:
 
     assert run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], "--include-deps"])
     assert not run_pipx_cli(["inject", "pycowsay_x", PKG["black"]["spec"], "--include-deps"])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_path_recovers_built_name_from_the_direct_url_this_install_wrote(
+    mocker: MockerFixture, empty_project_wheel: Path, project_ignoring_project_table: Path
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project_wheel)])
+    mocker.patch("pipx.commands.inject.package_name_from_spec", autospec=True, return_value="not-the-built-name")
+
+    assert not run_pipx_cli([
+        "inject",
+        "--include-apps",
+        "--backend",
+        "pip",
+        "empty-project",
+        str(project_ignoring_project_table),
+    ])
+
+    assert (
+        list(PipxMetadata(CTX.venvs / "empty-project").injected_packages),
+        (CTX.bin_dir / app_name("realapp")).exists(),
+    ) == (["real-pkg"], True)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

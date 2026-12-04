@@ -26,6 +26,7 @@ __lazy_modules__ = [
 
 import logging
 import shutil
+import stat
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -62,6 +63,7 @@ from pipx.package_specifier import (
     parse_specifier_for_install,
     parse_specifier_for_metadata,
     recordable_pip_args,
+    source_without_extras,
     valid_pypi_name,
     without_requirements,
 )
@@ -475,6 +477,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         install_pip_args: Final[list[str]] = self._with_cooldown(
             [*(install_only_pip_args or []), *pip_args], cooldown_days
         )
+        local_source: Final[Path | None] = (
+            Path(source_without_extras(package_or_url))
+            if lock_file is None and Path(package_or_url).is_absolute()
+            else None
+        )
+        previous_records: Final[dict[Path, tuple[int, int, int, int]]] = (
+            self._local_source_records() if local_source is not None else {}
+        )
 
         with installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec:
             if lock_file is None:
@@ -505,7 +515,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             else:
                 self._install_locked_package(package_name, install_spec, lock_file, install_pip_args)
 
-        if not self.has_package(package_name) and (installed := self._name_installed_from(package_or_url)) is not None:
+        if (
+            local_source is not None
+            and not self.has_package(package_name)
+            and (installed := self._name_installed_from(local_source, previous_records)) is not None
+        ):
             raise InstalledNameMismatchError(installed)
         venv_metadata: Final[VenvMetadata] = self.update_package_metadata(
             package_name=package_name,
@@ -529,6 +543,20 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
         return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
+
+    def _local_source_records(self) -> dict[Path, tuple[int, int, int, int]]:
+        records: Final[dict[Path, tuple[int, int, int, int]]] = {}
+        for directory in self._dist_info_dirs():
+            try:
+                status = (directory / "direct_url.json").stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(status.st_mode):
+                records[directory] = (status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size)
+        return records
+
+    def _dist_info_dirs(self) -> set[Path]:
+        return {path for directory in self.site_packages for path in directory.glob("*.dist-info")}
 
     @property
     def backend_name(self) -> str:
@@ -594,7 +622,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             msg = f"Lock file {lock_file} does not satisfy {package_name}: {error}"
             raise PipxError(msg, wrap_message=False)
 
-    def _distributions(self, name: str | None = None) -> Iterator[Distribution]:
+    def _distributions(self, name: str | None) -> Iterator[Distribution]:
         from importlib.metadata import Distribution  # ruff:ignore[import-outside-top-level]  # slows startup
 
         return iter(Distribution.discover(name=name, path=[str(path) for path in self.site_packages]))
@@ -607,18 +635,62 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         """
         return next(self._distributions(package_name), None) is not None
 
-    def _name_installed_from(self, package_or_url: str) -> str | None:
+    def _name_installed_from(self, source: Path, previous: dict[Path, tuple[int, int, int, int]]) -> str | None:
+        # Installed distributions can supply their own source records.
+        matches: Final[list[str]] = []
+        for directory, identity in self._local_source_records().items():
+            if previous.get(directory) == identity:
+                continue
+            if self._installed_local_source(directory) != source or (name := self._dist_info_name(directory)) is None:
+                continue
+            try:
+                normalized = canonicalize_name(name, validate=True)
+            except InvalidName:
+                continue
+            if normalized == self._distribution_name(directory):
+                matches.append(name)
+        return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def _installed_local_source(directory: Path) -> Path | None:
         import json  # ruff:ignore[import-outside-top-level]  # slows startup
         from urllib.parse import urlsplit  # ruff:ignore[import-outside-top-level]  # slows startup
         from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # slows startup
 
-        # installers record the local path a distribution came from (PEP 610), naming what the spec built
-        locations: Final[dict[str, str]] = {
-            url2pathname(urlsplit(json.loads(direct_url).get("url", "")).path): distribution.name
-            for distribution in self._distributions()
-            if (direct_url := distribution.read_text("direct_url.json")) is not None
-        }
-        return locations.get(package_or_url) or locations.get(package_or_url.rpartition("[")[0])
+        try:
+            data = json.loads((directory / "direct_url.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or not isinstance(url := data.get("url"), str):
+            return None
+        try:
+            parts = urlsplit(url)
+            if parts.scheme == "file" and not parts.query and not parts.fragment:
+                return Path(url2pathname(f"//{parts.netloc}{parts.path}" if parts.netloc else parts.path))
+        except (OSError, ValueError):
+            return None
+        return None
+
+    @staticmethod
+    def _dist_info_name(directory: Path) -> str | None:
+        try:
+            metadata: str = (directory / "METADATA").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        for line in metadata.splitlines():
+            if line.lower().startswith("name:"):
+                return line.partition(":")[2].strip()
+            if not line.strip():
+                return None
+        return None
+
+    @staticmethod
+    def _distribution_name(metadata_dir: Path) -> NormalizedName | None:
+        # an interrupted pip leaves `~name-1.0.dist-info` behind, and uv rejects such a name as an `--exclude` value
+        try:
+            return canonicalize_name(metadata_dir.name.partition("-")[0], validate=True)
+        except InvalidName:
+            return None
 
     def update_package_metadata(  # ruff:ignore[too-many-arguments]  # writes the full PackageInfo record from the CLI's install options
         self,
@@ -825,17 +897,6 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             venv_python=self._installer_python,
             not_required=not_required,
         )
-
-    def _dist_info_dirs(self) -> set[Path]:
-        return {path for directory in self.site_packages for path in directory.glob("*.dist-info")}
-
-    @staticmethod
-    def _distribution_name(metadata_dir: Path) -> NormalizedName | None:
-        # an interrupted pip leaves `~name-1.0.dist-info` behind, and uv rejects such a name as an `--exclude` value
-        try:
-            return canonicalize_name(metadata_dir.name.partition("-")[0], validate=True)
-        except InvalidName:
-            return None
 
     def list_outdated_packages(self, index_args: list[str], packages: Collection[str]) -> tuple[OutdatedPackage, ...]:
         """Return the installed packages that have a newer version in the index.
