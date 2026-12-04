@@ -33,6 +33,8 @@ __lazy_modules__ = [
 
 import contextlib
 import logging
+import os
+import stat
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -210,15 +212,18 @@ def _outcome(environment: str, message: OutputMessage, *, exit_code: ExitCode) -
 
 
 def _refuse_canonical_name_taken(venv_dir: Path) -> None:
-    # the rebuild of a legacy, non-canonical environment would replace the environment under the canonical name
     canonical_venv_dir: Final[Path] = venv_dir.with_name(canonicalize_name(venv_dir.name))
-    if canonical_venv_dir.name == venv_dir.name or not canonical_venv_dir.exists():
+    if canonical_venv_dir.name == venv_dir.name:
         return
-    if canonical_venv_dir.samefile(venv_dir):  # a case-insensitive file system
+    try:
+        destination: Final[os.stat_result] = canonical_venv_dir.lstat()
+    except FileNotFoundError:
+        return
+    # Case-only variants can name the same directory; separate links can share an inode.
+    if stat.S_ISDIR(destination.st_mode) and os.path.samestat(destination, venv_dir.lstat()):
         return
     msg: Final[str] = (
-        f"{ERROR} Not reinstalling {venv_dir.name}: it would be rebuilt as {canonical_venv_dir.name}, which is "
-        f"another environment. Remove {venv_dir} and, if you still need it, install its package again."
+        f"{ERROR} Not reinstalling {venv_dir.name}: another environment already uses {canonical_venv_dir.name}."
     )
     raise PipxError(msg)
 

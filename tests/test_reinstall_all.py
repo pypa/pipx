@@ -13,7 +13,7 @@ import time
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NoReturn
 
 import pytest
 
@@ -23,6 +23,7 @@ from harness import (
     hold_first_venv_until_others_start,
     mock_legacy_venv,
     run_pipx_cli,
+    write_wheel,
 )
 from package_info import PKG
 from pipx import constants, shared_libs
@@ -379,30 +380,111 @@ def test_reinstall_all_restores_running_venvs_on_sigint_to_pipx_alone(
     assert (exit_code, [(venv_dir / "marker").exists() for venv_dir in venv_dirs]) == (1, [True] * len(venv_dirs))
 
 
+@pytest.fixture
+def canonical_reinstall_environment(
+    tmp_path: Path,
+    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # CLI commands need the temporary environment
+) -> Path:
+    wheel: Final[Path] = write_wheel(tmp_path, "my_tool", "1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(wheel), "--pip-args=--no-cache-dir"])
+    return CTX.venvs / "my-tool"
+
+
+@pytest.fixture
+def legacy_reinstall_environment(canonical_reinstall_environment: Path, pin_canonical: bool) -> Path:
+    canonical_venv_dir: Final[Path] = canonical_reinstall_environment
+    legacy_venv_dir: Final[Path] = canonical_venv_dir.with_name("my_tool")
+    shutil.copytree(canonical_venv_dir, legacy_venv_dir, symlinks=True)
+    legacy: Final[PipxMetadata] = PipxMetadata(legacy_venv_dir)
+    legacy.main_package = replace(legacy.main_package, pip_args=[])
+    legacy.write()
+    if pin_canonical:
+        assert not run_pipx_cli(["pin", canonical_venv_dir.name])
+    return legacy_venv_dir
+
+
 @pytest.mark.parametrize(
-    "guard",
+    ("pin_canonical", "skip"),
     [
-        pytest.param([], id="plain"),
-        pytest.param(["pin"], id="pinned"),
-        pytest.param(["skip"], id="skipped"),
+        pytest.param(False, [], id="plain"),
+        pytest.param(True, [], id="pinned"),
+        pytest.param(False, ["--skip", "my-tool"], id="skipped"),
     ],
 )
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_reinstall_all_refuses_legacy_name_of_another_venv(guard: list[str]) -> None:
-    assert not run_pipx_cli(["install", "pycowsay", "--pip-args=--no-cache-dir"])
-    canonical_venv_dir: Final[Path] = CTX.venvs / "pycowsay"
-    legacy_venv_dir: Final[Path] = CTX.venvs / "PyCowsay"
-    if legacy_venv_dir.exists():
-        pytest.skip("the file system ignores case, so a legacy name cannot sit beside the canonical one")
-    shutil.copytree(canonical_venv_dir, legacy_venv_dir, symlinks=True)
-    legacy_record: Final[dict[str, Any]] = json.loads((legacy_venv_dir / PIPX_INFO_FILENAME).read_text())
-    legacy_record["main_package"]["pip_args"] = []
-    (legacy_venv_dir / PIPX_INFO_FILENAME).write_text(json.dumps(legacy_record))
-    if "pin" in guard:
-        assert not run_pipx_cli(["pin", "pycowsay"])
-    skip: Final[list[str]] = ["--skip", "pycowsay"] if "skip" in guard else []
+def test_reinstall_all_refuses_legacy_name_of_another_venv(
+    canonical_reinstall_environment: Path,
+    legacy_reinstall_environment: Path,
+    skip: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    legacy_record: Final[Path] = legacy_reinstall_environment / PIPX_INFO_FILENAME
+    original: Final[bytes] = legacy_record.read_bytes()
 
-    assert run_pipx_cli(["reinstall-all", "--python", sys.executable, *skip])
+    assert run_pipx_cli(["reinstall-all", "--python", sys.executable, *skip]) == 1
 
-    assert json.loads((legacy_venv_dir / PIPX_INFO_FILENAME).read_text()) == legacy_record
-    assert PipxMetadata(canonical_venv_dir).main_package.pip_args == ["--no-cache-dir"]
+    assert (
+        legacy_record.read_bytes(),
+        PipxMetadata(canonical_reinstall_environment).main_package.pip_args,
+        "Not reinstalling my_tool: another environment already uses my-tool." in capsys.readouterr().err,
+    ) == (
+        original,
+        ["--no-cache-dir"],
+        True,
+    )
+
+
+@SKIP_IF_WINDOWS
+def test_reinstall_all_refuses_distinct_link_to_canonical_venv(
+    canonical_reinstall_environment: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    canonical: Final[Path] = canonical_reinstall_environment
+    legacy: Final[Path] = canonical.with_name("my_tool")
+    legacy.symlink_to(canonical, target_is_directory=True)
+
+    assert run_pipx_cli(["reinstall-all", "--skip", canonical.name]) == 1
+
+    assert (
+        legacy.readlink(),
+        (canonical / PIPX_INFO_FILENAME).is_file(),
+        "Not reinstalling my_tool: another environment already uses my-tool." in capsys.readouterr().err,
+    ) == (canonical, True, True)
+
+
+@pytest.fixture
+def uppercase_reinstall_environment(canonical_reinstall_environment: Path) -> Path:
+    canonical: Final[Path] = canonical_reinstall_environment
+    uppercase: Final[Path] = canonical.with_name("MY-TOOL")
+    if not uppercase.is_dir():
+        pytest.skip("requires case-insensitive paths")
+    canonical.rename(canonical.with_name("reinstall-test-intermediate")).rename(uppercase)
+    return uppercase
+
+
+def test_reinstall_all_detects_case_variant_of_canonical_name(
+    uppercase_reinstall_environment: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    uppercase: Final[Path] = uppercase_reinstall_environment
+    legacy: Final[Path] = uppercase.with_name("my_tool")
+    shutil.copytree(uppercase, legacy, symlinks=True)
+    metadata: Final[PipxMetadata] = PipxMetadata(uppercase)
+    metadata.main_package = replace(metadata.main_package, pinned=True)
+    metadata.write()
+
+    assert run_pipx_cli(["reinstall-all", "--python", sys.executable]) == 1
+
+    error: Final[str] = capsys.readouterr().err
+    assert (
+        (legacy / PIPX_INFO_FILENAME).is_file(),
+        PipxMetadata(uppercase).main_package.pinned,
+        "Not reinstalling my_tool: another environment already uses my-tool." in error,
+        "Package MY-TOOL is pinned." in error,
+    ) == (True, True, True, True)
+
+
+def test_reinstall_all_migrates_legacy_name_when_destination_is_free(canonical_reinstall_environment: Path) -> None:
+    canonical: Final[Path] = canonical_reinstall_environment
+    legacy: Final[Path] = canonical.rename(canonical.with_name("my_tool"))
+
+    assert not run_pipx_cli(["reinstall-all", "--python", sys.executable])
+
+    assert ((canonical / PIPX_INFO_FILENAME).is_file(), legacy.exists()) == (True, False)
