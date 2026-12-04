@@ -724,21 +724,21 @@ def test_reinstall_injected_package_without_source_hides_url_credentials(capsys:
 
 
 @pytest.mark.parametrize(
-    "kill_during_main",
-    [pytest.param(False, id="kill-during-reinject"), pytest.param(True, id="kill-during-main")],
+    "kill_main",
+    [pytest.param("0", id="kill-during-reinject"), pytest.param("1", id="kill-during-main")],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_recovers_injected_packages_after_killed_reinstall(
     pipx_session_shared_dir: Path,
     root: Path,
-    kill_during_main: bool,
+    kill_main: str,
 ) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     index_url: Final[str] = os.environ["PIP_INDEX_URL"]
     assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], f"--pip-args=--index-url={index_url}"])
     assert not run_pipx_cli(["pin", "--injected-only", "pycowsay"])
     venv_dir: Final[Path] = CTX.venvs / "pycowsay"
-    recorded: Final[dict[str, object]] = {
+    recorded: Final[dict[str, tuple[str | None, list[str], bool]]] = {
         name: (package.package_or_url, package.pip_args, package.pinned)
         for name, package in PipxMetadata(venv_dir).injected_packages.items()
     }
@@ -769,7 +769,7 @@ def test_reinstall_recovers_injected_packages_after_killed_reinstall(
         "PIPX_COMPLETION_DIR": str(CTX.completion_dir),
         "PIPX_DEFAULT_PYTHON": sys.executable,
         "PIPX_TEST_SHARED_LIBS": str(pipx_session_shared_dir),
-        "PIPX_KILL_MAIN": "1" if kill_during_main else "0",
+        "PIPX_KILL_MAIN": kill_main,
         "PYTHONPATH": str(root / "src"),
     }
     killed: Final[subprocess.CompletedProcess[str]] = subprocess.run(
@@ -780,7 +780,7 @@ def test_reinstall_recovers_injected_packages_after_killed_reinstall(
     assert run_pipx_cli(["list"]) == 1
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
-    recovered: Final[dict[str, object]] = {
+    recovered: Final[dict[str, tuple[str | None, list[str], bool]]] = {
         name: (package.package_or_url, package.pip_args, package.pinned)
         for name, package in PipxMetadata(venv_dir).injected_packages.items()
     }
