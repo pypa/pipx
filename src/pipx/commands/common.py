@@ -638,7 +638,24 @@ def expose_resources_globally(
 
 def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool:
     # Win32 trims the final component. Fold case for case-relaxed Windows import lookups.
-    if (module := _shadowed_module(name.rstrip(". ").lower() if WINDOWS else name, path)) is None:
+    candidate: Final[str] = name.rstrip(". ").lower() if WINDOWS else name
+    # Launchers can import modules from their own directory before pipx removes it from the import path.
+    if path.is_dir():
+        modules = [candidate]
+    else:
+        modules = [candidate.removesuffix(suffix) for suffix in all_suffixes() if candidate.endswith(suffix)]
+        if extension := _CPYTHON_EXTENSION_SUFFIX.search(candidate):
+            modules.append(candidate[: extension.start()])
+    if (
+        module := next(
+            (
+                module
+                for module in modules
+                if module in _SHADOWED_MODULE_NAMES or (module.startswith("_sysconfigdata_") and "." not in module)
+            ),
+            None,
+        )
+    ) is None:
         return False
     _LOGGER.warning(
         "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import "
@@ -649,29 +666,6 @@ def _warn_if_shadowed_module(name: str, path: Path, local_bin_dir: Path) -> bool
         module,
     )
     return True
-
-
-def _shadowed_module(name: str, path: Path) -> str | None:
-    # a script started from the bin dir, such as pip's pipx launcher, searches that dir first, and the launcher imports
-    # re (and through it enum, functools and more) and then pipx itself before pipx can drop the entry from sys.path
-    if path.is_dir():
-        modules = [name]
-    else:
-        if WINDOWS:
-            # Windows import lookups fold suffix case and preserve module stem case.
-            stem, dot, suffix = name.partition(".")
-            name = f"{stem}{dot}{suffix.lower()}"
-        modules = [name.removesuffix(suffix) for suffix in all_suffixes() if name.endswith(suffix)]
-        if extension := _CPYTHON_EXTENSION_SUFFIX.search(name):
-            modules.append(name[: extension.start()])
-    return next(
-        (
-            module
-            for module in modules
-            if module in _SHADOWED_MODULE_NAMES or (module.startswith("_sysconfigdata_") and "." not in module)
-        ),
-        None,
-    )
 
 
 def _add_ignore_environment_to_python_shebang(path: Path) -> None:
