@@ -184,13 +184,13 @@ def _install_spec_venv(
             else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli, options.pip_args)
         )
         with locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock:
-            interpreter, python_from_snapshot = _snapshot_interpreter(venv_dir, venv_metadata, options)
             package_cooldown: Final[int | None] = _resolve_cooldown(
                 main_package.lock_file,
                 CooldownOptions(cli_days=options.cooldown.days),
                 main_package.cooldown_days,
                 modifies_existing=False,
             )
+            interpreter, python_from_snapshot = _snapshot_interpreter(venv_dir, venv_metadata, options)
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
                 None,
