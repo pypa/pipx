@@ -161,7 +161,7 @@ def _extract_venv_metadata(spec_metadata_file: Path) -> Iterator[PipxMetadata]:
     for package_path_name, entry in venvs_metadata_dict.items():
         venv_metadata = PipxMetadata(CTX.venvs.joinpath(package_path_name), read=False)
         try:
-            venv_metadata.from_dict(entry["metadata"])
+            venv_metadata.from_dict(entry["metadata"], from_snapshot=True)
         except KeyError as exc:
             msg = f"Entry {package_path_name!r} in the spec metadata file {spec_metadata_file} is missing {exc}."
             raise PipxError(msg) from exc

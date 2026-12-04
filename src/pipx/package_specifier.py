@@ -999,6 +999,24 @@ def wheel_project_name(package_spec: str) -> str | None:
     return _valid_name(name) if isinstance(name, str) else None
 
 
+def reject_relative_snapshot_config_paths(pip_args: list[str]) -> None:
+    """Keep snapshot configuration independent of the environment being built.
+
+    :param pip_args: the recorded installer arguments.
+    :raises PipxError: when an explicit uv configuration path is relative.
+    """
+    for argument in _parse_pip_args(pip_args):
+        if argument.name == "--":
+            break
+        if (
+            argument.name in {"--config-file", "--project"}
+            and argument.value
+            and not Path(argument.value).is_absolute()
+        ):
+            msg = f"Use an absolute path for {argument.name} in the snapshot, or move the option to --pip-args."
+            raise PipxError(msg)
+
+
 def package_spec_satisfied(package_spec: str, package_name: str, installed_version: str, installed_spec: str) -> bool:
     """Return whether an installed package already satisfies a package spec.
 
@@ -1307,6 +1325,7 @@ __all__ = [
     "preserve_editable_install",
     "recordable_pip_args",
     "reject_empty_path_options",
+    "reject_relative_snapshot_config_paths",
     "replace_index_options",
     "replayable_pip_args",
     "resolve_local_path",

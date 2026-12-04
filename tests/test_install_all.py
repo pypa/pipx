@@ -25,6 +25,38 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.parametrize(
+    ("flag", "recorded_args"),
+    [
+        pytest.param("--project", ["--project", "settings"], id="project-directory"),
+        pytest.param("--config-file", ["--config-file=settings.toml"], id="config-file"),
+    ],
+)
+def test_snapshot_rejects_relative_uv_configuration_of_injected_packages(
+    make_snapshot: Callable[[list[list[str]]], Path],
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    recorded_args: list[str],
+) -> None:
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", "pycowsay"],
+        ["inject", "pycowsay", PKG["black"]["spec"]],
+    ])
+    contents = json.loads(snapshot.read_text(encoding="utf-8"))
+    metadata = contents["venvs"]["pycowsay"]["metadata"]
+    metadata["backend"] = "uv"
+    metadata["injected_packages"]["black"]["pip_args"] = recorded_args
+    snapshot.write_text(json.dumps(contents), encoding="utf-8")
+    capsys.readouterr()
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+
+    assert (
+        f"Use an absolute path for {flag} in the snapshot" in " ".join(capsys.readouterr().err.split()),
+        (CTX.venvs / "pycowsay").exists(),
+    ) == (True, False)
+
+
+@pytest.mark.parametrize(
     ("install_all_args", "expected_cooldown"),
     [
         pytest.param([], 7, id="stored"),
