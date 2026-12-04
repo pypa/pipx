@@ -129,7 +129,8 @@ and installs the listed packages before running:
 pipx caches an environment keyed to the script's dependency list. Changing the dependencies builds a fresh one. Under
 the uv backend, when pipx can hand off to ``uv run --script``, it keys the environment to the script's path and uv
 syncs the dependencies into it on each run. Under both backends a changed ``--python``, ``--pip-args`` or
-``--cooldown`` also builds a fresh one. Use ``--refresh`` to rebuild it.
+``--cooldown`` also builds a fresh one. Use ``--refresh`` to rebuild it. When pipx manages the script environment, it
+reuses the environment only after installation completes. A retry after an interrupted install builds a fresh one.
 
 On Windows under the uv backend, a ``--refresh`` or ``--no-cache`` run of a script that another run is still executing
 leaves that run's environment alone: it builds a throwaway one for itself, and after ``--refresh`` the next run to find

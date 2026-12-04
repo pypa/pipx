@@ -1,1 +1,1 @@
-Rebuild a ``pipx run`` script environment left half-built by a kill instead of reusing it.
+Rebuild incomplete script environments managed by ``pipx run``. These caches rebuild once after upgrading.

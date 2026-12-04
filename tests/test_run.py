@@ -995,7 +995,7 @@ def test_run_with_relative_wheel_releases_script_cache_lock(
         bin_path: Final[Path] = Path(cmd[0]).parent
         venv_dir: Final[Path] = bin_path.parent
         assert (env["VIRTUAL_ENV"], env["PATH"].split(os.pathsep)[0]) == (str(venv_dir), str(bin_path))
-        with VenvContainer(CTX.venv_cache).venv_lock(venv_dir).acquire(timeout=0):
+        with VenvContainer(CTX.venv_cache).venv_lock(venv_dir.parent).acquire(timeout=0):
             raise SystemExit(0)
 
     mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
@@ -1059,12 +1059,13 @@ def test_run_with_refresh_keeps_the_environment_a_script_is_using(tmp_path: Path
     mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
     run_pipx_cli_exit([*args, str(script)], assert_exit=0)
     used: Final[Path] = environments[0]
-    with FileLock(used.with_name(f".{used.name}.run-test.lock")):
+    cache_dir: Final[Path] = used.parent
+    with FileLock(cache_dir.with_name(f".{cache_dir.name}.run-test.lock")):
         run_pipx_cli_exit([*args, "--refresh", str(script)], assert_exit=0)
 
     assert (
         environments[1] != used,
-        (used / "pipx_expired_venv").is_file(),
+        (cache_dir / "pipx_expired_venv").is_file(),
         environments[1].exists(),
     ) == (True, True, False)
 
@@ -1490,23 +1491,26 @@ def test_run_script_interrupted_venv_creation_expires_cache(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_run_script_rebuilds_venv_a_kill_left_unfinished(
+def test_run_script_rebuilds_incomplete_cached_environment(
     inline_script: Path, mocker: MockerFixture, capfd: pytest.CaptureFixture[str]
 ) -> None:
     mocker.patch("os.execvpe", autospec=True, side_effect=execvpe_via_subprocess)
     run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
-    [venv_dir] = [path for path in CTX.venv_cache.iterdir() if path.is_dir()]
-    # SIGKILL runs no handler, so the environment stays as the installer left it: unfinished, with a dependency missing
-    (venv_dir / "pipx_unfinished").touch()
-    for installed in venv_dir.rglob("pycowsay*"):
-        if installed.is_dir():
-            shutil.rmtree(installed)
-        else:
-            installed.unlink()
+    [ready] = list(CTX.venv_cache.glob("*/venv-*.ready"))
+    prior_dir: Final[Path] = ready.with_suffix("")
+
+    run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
+    assert list(ready.parent.glob("venv-*.ready")) == [ready]
+    ready.unlink()
 
     run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
 
-    assert capfd.readouterr().out.splitlines()[-1] == "installed"
+    [replacement] = list(ready.parent.glob("venv-*.ready"))
+    assert (
+        prior_dir.is_dir(),
+        replacement != ready,
+        capfd.readouterr().out.splitlines()[-1],
+    ) == (True, True, "installed")
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
