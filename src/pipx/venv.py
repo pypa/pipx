@@ -65,6 +65,7 @@ from pipx.package_specifier import (
     recordable_pip_args,
     source_without_extras,
     valid_pypi_name,
+    with_installer_options,
     without_requirements,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
@@ -546,7 +547,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         return venv_metadata
 
     def _with_cooldown(self, pip_args: list[str], cooldown_days: int | None) -> list[str]:
-        return [*pip_args, *self.backend.cooldown_args(cooldown_days)]
+        return with_installer_options(pip_args, self.backend.cooldown_args(cooldown_days))
 
     def _local_source_records(self) -> dict[Path, tuple[int, int, int, int]]:
         records: Final[dict[Path, tuple[int, int, int, int]]] = {}
