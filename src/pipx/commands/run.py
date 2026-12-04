@@ -463,13 +463,14 @@ def _write_cache_secret(secret_path: Path) -> bytes:
 
 @contextmanager
 def _running_script_venv(
-    venv_dir: Path, *, use_cache: bool, refresh: bool, initialize: Callable[[Path], None] | None = None
+    venv_dir: Path, *, use_cache: bool, refresh: bool, initialize: Callable[[Path], Path] | None = None
 ) -> Generator[Path]:
     from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     # on Windows exec_app waits for the script, so holding the cache lock across it would block every concurrent run of
     # this script, including one the script starts itself; a lock file of each run's own lets those through while
     # keeping a wipe or an expiry sweep away from an environment a script still runs in
+    run_venv_dir = venv_dir
     with _locked_venv_cache(venv_dir):
         if _in_use(venv_dir) and (refresh or not use_cache):
             if refresh and venv_dir.is_dir():
@@ -479,20 +480,18 @@ def _running_script_venv(
         else:
             _prepare_venv_cache(venv_dir, use_cache=use_cache, refresh=refresh)
             if initialize is not None:
-                initialize(venv_dir)
+                run_venv_dir = initialize(venv_dir)
             (running := FileLock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))).acquire()
     if running is None:
         _LOGGER.info("Another run uses the cached venv %s, so this run builds one of its own", venv_dir)
         private_venv_dir: Final[Path] = venv_dir.with_name(f"{venv_dir.name}-{secrets.token_hex(4)}")
         try:
-            if initialize is not None:
-                initialize(private_venv_dir)
-            yield private_venv_dir
+            yield initialize(private_venv_dir) if initialize is not None else private_venv_dir
         finally:
             rmdir(private_venv_dir)
         return
     try:
-        yield venv_dir
+        yield run_venv_dir
     finally:
         running.release()
         Path(running.lock_file).unlink(missing_ok=True)
@@ -581,7 +580,8 @@ def _run_managed_script(
     # environment; read_script_metadata normalizes them so spacing differences do not split the cache
     pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd())
     venv_dir: Final[Path] = _get_temporary_venv_path(
-        ["--managed-script", *cache_requirements],
+        # Older cache entries may still be in use and have a different layout.
+        ["--managed-script-v2", *cache_requirements],
         python,
         pip_args,
         options.venv_args,
@@ -589,10 +589,14 @@ def _run_managed_script(
         cooldown_days=options.cooldown.days,
     )
 
-    def install_dependencies(run_venv_dir: Path) -> None:
-        if run_venv_dir.exists():
-            _LOGGER.info("Reusing cached venv %s", run_venv_dir)
-            return
+    def install_dependencies(cache_dir: Path) -> Path:
+        for ready in cache_dir.glob("venv-*.ready"):
+            if (cached := ready.with_suffix("")).is_dir():
+                _LOGGER.info("Reusing cached venv %s", cached)
+                return cached
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        # An installer can outlive pipx. A retry must use a path the earlier installer never received.
+        run_venv_dir: Final[Path] = Path(tempfile.mkdtemp(prefix="venv-", dir=cache_dir))
         venv: Final[Venv] = Venv(run_venv_dir, python=python, verbose=options.verbose, backend=options.backend)
         venv.check_upgrade_shared_libs(pip_args=pip_args, verbose=options.verbose)
         install_args = list(pip_args)
@@ -603,10 +607,12 @@ def _run_managed_script(
         try:
             venv.create_venv(options.venv_args, pip_args)
             venv.install_unmanaged_packages(script_requirements, install_args, cooldown_days=options.cooldown.days)
+            run_venv_dir.with_suffix(".ready").touch(exist_ok=False)
         except (OSError, PipxError, KeyboardInterrupt):
             # expire the cache so the next run reinstalls the requirements instead of reusing a broken venv
-            (run_venv_dir / _VENV_EXPIRED_FILENAME).touch()
+            (cache_dir / _VENV_EXPIRED_FILENAME).touch()
             raise
+        return run_venv_dir
 
     with _running_script_venv(
         venv_dir,
