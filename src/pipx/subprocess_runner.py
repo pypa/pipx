@@ -40,7 +40,7 @@ from typing import (
     TextIO,
 )
 
-from pipx.constants import WINDOWS
+from pipx.constants import MINGW, WINDOWS
 from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt
 from pipx.redact import redact_command_line, redact_url_credentials
 from pipx.util import PipxError
@@ -136,7 +136,7 @@ def get_site_packages(python: Path) -> list[Path]:
     """
     venv: Final[Path] = python.parent.parent
     # reading the directories a CPython venv creates spares starting its interpreter; any other layout asks sysconfig
-    if (windows_site_packages := venv / "Lib" / "site-packages").is_dir():
+    if WINDOWS and not MINGW and (windows_site_packages := venv / "Lib" / "site-packages").is_dir():
         return [windows_site_packages]
     match list(venv.glob("lib/python3*/site-packages")):
         case [purelib_dir]:
