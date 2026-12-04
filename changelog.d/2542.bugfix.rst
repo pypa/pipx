@@ -1,1 +1,0 @@
-``pipx run`` under the uv backend rejects a direct reference with no URL scheme, such as ``demo@main`` or ``--with dep@1.0``, instead of building that path from the working directory.

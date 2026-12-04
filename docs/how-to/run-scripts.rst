@@ -23,6 +23,9 @@ extras:
 
 Quote any specifier that contains ``>``, ``<``, or spaces.
 
+When pipx hands a tool to uv, use an absolute URL for a direct reference, such as
+``name @ https://example.org/package.whl``. Use ``name==1.2`` to ask for a release by version.
+
 ***********************
  Add extra dependencies
 ***********************

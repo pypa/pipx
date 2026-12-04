@@ -3,27 +3,35 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "contextlib",
+    "packaging.requirements",
     "packaging.utils",
+    "packaging.version",
+    "pathlib",
     "pipx.backends.uv",
-    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.subprocess_runner",
     "pipx.util",
     "pipx.wrap",
     "shutil",
+    "urllib.parse",
 ]
 
 import logging
 import os
+import urllib.parse
+from contextlib import suppress
+from pathlib import Path
 from shutil import which
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NoReturn
 
-from packaging.utils import canonicalize_name
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import InvalidName, canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from pipx.backends.uv import PIP_TO_UV_INDEX_FLAGS, UvBackend, resolve_uv_binary
-from pipx.package_specifier import parse_specifier_for_install
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.subprocess_runner import exec_app
@@ -32,7 +40,6 @@ from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from pipx.options import RunOptions
 
@@ -64,13 +71,11 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
     :param app: the app name.
     :param package_or_url: the package spec or URL to install.
     :param options: the options of the run.
-    :raises PipxError: when venv arguments are given, which ``uv tool run`` cannot take, or a direct reference has no
-        URL scheme.
+    :raises PipxError: when given venv arguments or a named reference without a supported absolute URL.
     """
     _reject_venv_args(options.venv_args)
-    _require_installable_spec(package_or_url)
-    for dependency in options.dependencies:
-        _require_installable_spec(dependency)
+    package_or_url = _uv_requirement(package_or_url, tool=True)
+    dependencies: Final[list[str]] = [_uv_requirement(dependency) for dependency in options.dependencies]
     if not options.lookup.no_path_check and (existing_app_path := which(app)):
         _LOGGER.warning(
             pipx_wrap(
@@ -87,7 +92,7 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
         cmd += ["--from", package_or_url]
     if options.interpreter.python:
         cmd += ["--python", options.interpreter.python]
-    for dependency in options.dependencies:
+    for dependency in dependencies:
         cmd += ["--with", dependency]
     if not options.use_cache:
         cmd.append("--no-cache")
@@ -112,9 +117,58 @@ def _reject_venv_args(venv_args: list[str]) -> None:
         raise PipxError(msg)
 
 
-def _require_installable_spec(spec: str) -> None:
-    # install refuses a direct reference with no URL scheme; uv tool run would build it from the working directory
-    parse_specifier_for_install(spec, [])
+def _uv_requirement(spec: str, *, tool: bool = False) -> str:
+    name, separator, reference = spec.partition("@")
+    if not separator:
+        return spec
+    # uv accepts more whitespace and local path spellings than packaging.
+    try:
+        canonicalize_name(name.partition("[")[0].strip(), validate=True)
+    except InvalidName:
+        return spec
+    if tool and name == name.strip() and reference == reference.strip():
+        with suppress(InvalidRequirement, InvalidVersion):
+            Requirement(name)
+            if reference == "latest":
+                return spec
+            return f"{name}@{Version(reference)}"
+    with suppress(ValueError):
+        reference = reference.strip()
+        url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(reference)
+        # uv classifies URL schemes case-sensitively before it tries a local path.
+        normalized: Final[str] = f"{name.strip()} @ {url.scheme}{reference[len(url.scheme) :]}"
+        if url.scheme in {"file", "git+file", "hg+file", "bzr+file", "svn+file"}:
+            if (
+                url.netloc in {"", "localhost"}
+                and url.path.startswith("/")
+                and (os.name != "nt" or Path(urllib.parse.unquote(url.path).removeprefix("/")).is_absolute())
+            ):
+                return normalized
+        elif url.netloc and url.scheme in {
+            "http",
+            "https",
+            "git+http",
+            "git+https",
+            "git+ssh",
+            "git+git",
+            "hg+http",
+            "hg+https",
+            "hg+ssh",
+            "hg+static-http",
+            "bzr+http",
+            "bzr+https",
+            "bzr+ssh",
+            "bzr+sftp",
+            "bzr+ftp",
+            "bzr+lp",
+            "svn+http",
+            "svn+https",
+            "svn+ssh",
+            "svn+svn",
+        }:
+            return normalized
+    msg = f"Expected an absolute URL in {redact_url_credentials(spec)!r}."
+    raise PipxError(msg)
 
 
 def translate_pip_args_for_uv(pip_args: list[str]) -> list[str]:
@@ -210,12 +264,10 @@ def run_script_via_uv_run(script_path: Path, venv_dir: Path, options: RunOptions
     :param script_path: the script to run, whose inline metadata may declare its requirements.
     :param venv_dir: the directory of the environment, unused by uv.
     :param options: the options of the run.
-    :raises PipxError: when venv arguments are given, which ``uv run`` cannot take, or a direct reference has no URL
-        scheme.
+    :raises PipxError: when given venv arguments or a named reference without a supported absolute URL.
     """
     _reject_venv_args(options.venv_args)
-    for dependency in options.dependencies:
-        _require_installable_spec(dependency)
+    dependencies: Final[list[str]] = [_uv_requirement(dependency) for dependency in options.dependencies]
     # uv searches for project config from --project, or else from the script's directory, which another account may own
     cmd: list[str] = [str(resolve_uv_binary()), "run", "--active", "--script", "--project", str(CTX.home)]
     if options.interpreter.python:
@@ -226,7 +278,7 @@ def run_script_via_uv_run(script_path: Path, venv_dir: Path, options: RunOptions
         cmd.append("--refresh")
     if options.verbose:
         cmd.append("--verbose")
-    for dependency in options.dependencies:
+    for dependency in dependencies:
         cmd += ["--with", dependency]
     cmd += translate_pip_args_for_uv(options.pip_args)
     cmd += UvBackend.cooldown_args(options.cooldown.days)

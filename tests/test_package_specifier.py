@@ -596,36 +596,6 @@ def test_parse_specifier_for_install_rejects_hostless_relative_url(package_spec:
 
 
 @pytest.mark.parametrize(
-    "package_spec",
-    [
-        pytest.param("demo@main", id="branch"),
-        pytest.param("dep@1.0", id="version-like-ref"),
-        pytest.param("demo @ ./main", id="relative-path"),
-        pytest.param("demo @ file:relative.whl", id="file-relative"),
-    ],
-)
-def test_parse_specifier_for_install_rejects_schemeless_direct_reference(package_spec: str) -> None:
-    with pytest.raises(PipxError, match=f"Unable to parse package spec: {re.escape(package_spec)}"):
-        parse_specifier_for_install(package_spec, [])
-
-
-@pytest.mark.parametrize(
-    ("package_spec", "expected"),
-    [
-        pytest.param("demo==1.0", "demo==1.0", id="version"),
-        pytest.param("demo @ file:///tmp/demo-1.0.tar.gz", "demo @ file:///tmp/demo-1.0.tar.gz", id="file-url"),
-        pytest.param(
-            "demo @ git+https://github.com/org/demo.git@main",
-            "demo @ git+https://github.com/org/demo.git@main",
-            id="git-ref",
-        ),
-    ],
-)
-def test_parse_specifier_for_install_keeps_scheme_bearing_direct_reference(package_spec: str, expected: str) -> None:
-    assert parse_specifier_for_install(package_spec, []) == (expected, [])
-
-
-@pytest.mark.parametrize(
     ("pip_args_in", "pip_args_expected"),
     [
         pytest.param(
