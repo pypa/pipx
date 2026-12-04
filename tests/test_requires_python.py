@@ -19,6 +19,7 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.requires_python import interpreter_for, rejected_constraint, unsatisfied_constraint
 from pipx.util import PipxError
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -275,6 +276,31 @@ def test_install_force_moving_to_a_supported_python_keeps_the_recorded_backend(
 
     metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "needs-older")
     assert (metadata.backend, (metadata.python_version or "").startswith(f"Python {this_python}.")) == (recorded, False)
+
+
+@_REQUIRES_UV
+def test_install_force_restores_existing_package_when_no_python_matches(
+    make_needs_project: Callable[[str], Path], mocker: MockerFixture
+) -> None:
+    python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    assert not run_pipx_cli(["install", "--backend", "uv", str(make_needs_project(f">={python}"))])
+    project: Final[Path] = make_needs_project(f"<{python}")
+    pyproject: Final[Path] = project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace('version = "0.1"', 'version = "0.2"'), encoding="utf-8"
+    )
+    lookup = mocker.patch(
+        "pipx.commands.install.interpreter_for", autospec=True, side_effect=PipxError("No compatible Python")
+    )
+
+    assert run_pipx_cli(["install", "--force", str(project)]) == 1
+
+    lookup.assert_called_once()
+    venv_dir: Final[Path] = CTX.venvs / "needs-older"
+    assert (
+        PipxMetadata(venv_dir).main_package.package_version,
+        Venv(venv_dir).get_venv_metadata_for_package("needs-older", set()).package_version,
+    ) == ("0.1", "0.1")
 
 
 @_REQUIRES_UV
