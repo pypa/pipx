@@ -546,6 +546,20 @@ class _PipArgument:
         return [f"{self.name}{self.separator}{self.value}"]
 
 
+def with_installer_options(pip_args: list[str], options: list[str]) -> list[str]:
+    """Add installer options without separating an editable flag from its package operand.
+
+    :param pip_args: the installer arguments that precede the package operand.
+    :param options: additional installer options to apply.
+    :returns: the combined arguments.
+    """
+    if options and pip_args:
+        last: Final[_PipArgument] = _parse_pip_args(pip_args)[-1]
+        if last.name in {"-e", "--editable"} and last.value is None:
+            return [*pip_args[:-1], *options, pip_args[-1]]
+    return [*pip_args, *options]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Pep508:
     requirement: Requirement
@@ -1215,6 +1229,7 @@ __all__ = [
     "trusted_recorded_pip_args",
     "valid_pypi_name",
     "wheel_project_name",
+    "with_installer_options",
     "with_recorded_index",
     "without_requirements",
 ]

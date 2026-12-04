@@ -447,6 +447,30 @@ def test_install_cooldown(
 
 
 @pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_editable_install_with_cooldown(empty_project: Path, package_cache_dir: Path, backend: str) -> None:
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        "--editable",
+        "--cooldown",
+        "7",
+        f"--pip-args=--no-index --find-links={package_cache_dir}",
+        str(empty_project),
+    ])
+
+    metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert ("--editable" in metadata.pip_args, metadata.cooldown_days) == (True, 7)
+
+
+@pytest.mark.parametrize(
     ("cli_args", "expected_days"),
     [
         pytest.param([], 7, id="env"),
