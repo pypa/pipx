@@ -104,12 +104,14 @@ def inspect_venv(
     ]
     if WINDOWS:
         for dep, dep_paths in resources_of_dependencies.app_paths.items():
-            resources_of_dependencies.app_paths[dep] = _windows_extra_app_paths(dep_paths)
+            resources_of_dependencies.app_paths[dep] = _windows_extra_app_paths(
+                venv_inspect_info.distributions[dep], dep_paths
+            )
 
     return VenvMetadata(
         resources=PackageResources(
             apps=apps,
-            app_paths=_windows_extra_app_paths(app_paths) if WINDOWS else app_paths,
+            app_paths=_windows_extra_app_paths(root_dist, app_paths) if WINDOWS else app_paths,
             apps_of_dependencies=apps_of_dependencies,
             app_paths_of_dependencies=resources_of_dependencies.app_paths,
             man_pages=man_pages,
@@ -542,15 +544,19 @@ def _get_man_section_from_data_files_target(target_dir: str) -> str | None:
     return parts[-1]
 
 
-def _windows_extra_app_paths(app_paths: list[Path]) -> list[Path]:
-    # an editable app on Windows runs only with its *-script.py and *.exe.manifest companions in the same directory, so
-    # they join app_paths while staying out of the listed apps
-    app_paths_output: Final[list[Path]] = app_paths.copy()
+def _windows_extra_app_paths(dist: metadata.Distribution, app_paths: list[Path]) -> list[Path]:
+    # A wheel RECORD already lists the companions the distribution installed.
+    if not app_paths or dist.read_text("RECORD") is not None:
+        return app_paths
+    # Legacy launchers can need adjacent files even when metadata has no inventory.
+    app_paths_output = dict.fromkeys(app_paths)
     for app_path in app_paths:
+        if app_path.suffix.lower() != ".exe":
+            continue
         for companion_suffix in ("-script.py", ".exe.manifest"):
-            if (companion := app_path.parent / f"{app_path.stem}{companion_suffix}").exists():
-                app_paths_output.append(companion)
-    return app_paths_output
+            if (companion := app_path.parent / f"{app_path.stem}{companion_suffix}").is_file():
+                app_paths_output.setdefault(companion, None)
+    return list(app_paths_output)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
