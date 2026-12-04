@@ -673,7 +673,8 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
             case "--default-index" | "--constraints":
                 translated.extend([spelling[to_pip], value])
             case "--allow-insecure-host" if "://" not in value:
-                translated.extend([spelling[to_pip], value])
+                # An empty uv host grants no exception, and pip rejects it.
+                translated.extend((spelling[to_pip], value) if value else ())
             case "--keyring-provider" if value in {"disabled", "subprocess"}:
                 translated.extend([flag, value])
             case "--index-strategy" if value == "unsafe-best-match":

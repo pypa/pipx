@@ -489,25 +489,25 @@ def test_with_recorded_index_accepts_replaced_index_others_can_change(shared_dir
         pytest.param(
             ["--allow-insecure-host=", "--default-index", "https://i.example"],
             PIP,
-            ["--trusted-host", "", "--index-url", "https://i.example"],
+            ["--index-url", "https://i.example"],
             id="empty-insecure-host-to-pip",
         ),
         pytest.param(
             ["--allow-insecure-host=", "--no-index", "--find-links", "/wheels"],
             PIP,
-            ["--trusted-host", "", "--no-index", "--find-links", "/wheels"],
+            ["--no-index", "--find-links", "/wheels"],
             id="empty-insecure-host-offline-to-pip",
         ),
         pytest.param(
             ["--allow-insecure-host=", "--default-index=/local/path"],
             PIP,
-            ["--trusted-host", "", "--index-url", "/local/path"],
+            ["--index-url", "/local/path"],
             id="empty-insecure-host-local-index-to-pip",
         ),
         pytest.param(
             ["--trusted-host=", "--index-url", "https://i.example"],
             UV,
-            ["--allow-insecure-host", "", "--default-index", "https://i.example"],
+            ["--default-index", "https://i.example"],
             id="empty-trusted-host-to-uv",
         ),
         pytest.param(
