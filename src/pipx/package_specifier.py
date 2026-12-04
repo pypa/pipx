@@ -186,6 +186,7 @@ _PIP_ONE_SHOT_OPTIONS: Final[frozenset[str]] = frozenset({
     "--target",
     "--root",
     "--prefix",
+    "--user",
     "--src",
     "--source",
     "--source-dir",
@@ -218,7 +219,7 @@ _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
     "--project",
 })
 # --group accepts a group name, optionally preceded by a pyproject.toml path
-_PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group"}
+_PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group", "--user"}
 # value-taking options a recorded snapshot may carry, as their (uv, pip) spellings
 _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     **dict.fromkeys(("--default-index", "--index-url", "-i"), ("--default-index", "--index-url")),
