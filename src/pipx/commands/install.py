@@ -910,6 +910,7 @@ def _build_and_expose(
     )
     preserve_existing_venv: Final[bool] = exists and (
         options.existing.preserve
+        or options.existing.force
         or bool(build.expected_apps or options.exposure.include_resources_from)
         or build.lock_file is not None
     )
