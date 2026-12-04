@@ -11,6 +11,7 @@ from harness import SKIP_IF_WINDOWS
 from pipx.backends import PIP, UV
 from pipx.package_specifier import (
     absolute_path_pip_args,
+    changeable_by_others,
     extract_index_options,
     kept_recorded_pip_args,
     recordable_pip_args,
@@ -216,6 +217,35 @@ def test_absolute_path_pip_args_keeps_group_name(tmp_path: Path) -> None:
 
 
 @SKIP_IF_WINDOWS
+def test_recorded_uv_directory_checks_config_ancestors(tmp_path: Path) -> None:
+    (parent := tmp_path / "shared").mkdir()
+    parent.chmod(0o1777)
+    (directory := parent / "project").mkdir(mode=0o700)
+
+    with pytest.raises(PipxError, match=rf"another account can change {re.escape(str(parent))}"):
+        trusted_recorded_pip_args(["--directory", str(directory)], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("config_name", ["uv.toml", "pyproject.toml"])
+def test_recorded_uv_directory_checks_configuration_file(
+    tmp_path: Path, mocker: MockerFixture, config_name: str
+) -> None:
+    (directory := tmp_path / "project").mkdir()
+    config = tmp_path / config_name
+    config.touch()
+    config.chmod(0o660)
+    mocker.patch(
+        "pipx.package_specifier.changeable_by_others",
+        autospec=True,
+        side_effect=lambda path, **kwargs: None if path == directory else changeable_by_others(path, **kwargs),
+    )
+
+    with pytest.raises(PipxError, match=rf"another account can change {re.escape(str(config))}"):
+        trusted_recorded_pip_args(["--directory", str(directory)], tmp_path)
+
+
+@SKIP_IF_WINDOWS
 def test_replayable_pip_args_keeps_path_others_can_change(shared_dir: Path) -> None:
     pip_args: Final[list[str]] = ["--find-links", str(shared_dir / "wheels")]
 
@@ -399,6 +429,8 @@ def test_trusted_recorded_pip_args_keeps_value_without_shared_source(shared_dir:
         pytest.param(["--default-index=https://n.example"], ["--index-url", "https://i.example"], [], id="uv-index"),
         pytest.param(["--pypi-url", "https://n.example"], ["--index-url", "https://i.example"], [], id="pypi-url"),
         pytest.param(["--no-index", "-f", "/wheels"], ["--extra-index-url", "https://e.example"], [], id="no-index"),
+        pytest.param(["--no-cache-dir"], ["--directory", "/project"], ["--directory", "/project"], id="uv-directory"),
+        pytest.param(["--directory=/new"], ["--directory", "/project"], [], id="replace-uv-directory"),
     ],
 )
 def test_kept_recorded_pip_args(pip_args: list[str], recorded: list[str], expected: list[str]) -> None:
