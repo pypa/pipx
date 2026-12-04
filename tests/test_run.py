@@ -1930,6 +1930,54 @@ def test_run_with() -> None:
     assert list(CTX.venv_cache.rglob("black-*.dist-info"))
 
 
+@pytest.mark.parametrize(
+    ("requirement", "installed"),
+    [
+        pytest.param("helper @ {wheel}", ["helper-1.0.dist-info"], id="direct-reference"),
+        pytest.param("helper @ {wheel} ; python_version < '3.0'", [], id="direct-reference-with-false-marker"),
+        pytest.param("helper ; sys_platform == 'inactive,disabled'", [], id="comma-in-marker"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_with_uv_keeps_a_comma_in_a_requirement(
+    tmp_path: Path, package_cache_dir: Path, monkeypatch: pytest.MonkeyPatch, requirement: str, installed: list[str]
+) -> None:
+    shutil.copy(next(package_cache_dir.glob("pycowsay-*.whl")), tmp_path)
+    wheel: Final[Path] = write_wheel(tmp_path / "with,comma", "helper", "1.0")
+    write_wheel(tmp_path, "helper", "2.0")
+    monkeypatch.setenv("UV_NO_INDEX", "1")
+    monkeypatch.setenv("UV_FIND_LINKS", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    local_app: Final[Path] = (
+        tmp_path / "__pypackages__" / f"{sys.version_info.major}.{sys.version_info.minor}" / "lib" / "bin" / "pycowsay"
+    )
+    local_app.parent.mkdir(parents=True)
+    local_app.touch()
+
+    run_pipx_cli_exit(
+        [
+            "run",
+            "--backend",
+            "uv",
+            "--pip-args=--pre --only-binary=pycowsay",
+            "--with",
+            requirement.format(wheel=wheel.as_uri().replace("%2C", ",")),
+            "pycowsay",
+            "hello",
+        ],
+        assert_exit=0,
+    )
+
+    assert [path.name for path in CTX.venv_cache.rglob("helper-*.dist-info")] == installed
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_with_uv_rejects_more_than_one_requirement_per_argument(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_pipx_cli(["run", "--backend", "uv", "--with", "helper==1.0,other", "pycowsay"])
+
+    assert "Unable to parse package spec: helper==1.0,other" in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_with_cooldown(
     package_cache_dir: Path, empty_project_wheel: Path, caplog: pytest.LogCaptureFixture

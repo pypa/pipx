@@ -56,7 +56,11 @@ from packaging.utils import canonicalize_name
 from pipx.backends import UV
 from pipx.backends.registry import resolve_backend_name
 from pipx.commands.common import package_name_from_spec
-from pipx.commands.run_uv import run_script_via_uv_run, run_via_uv_tool_run
+from pipx.commands.run_uv import (
+    prepare_uv_tool_fallback_args,
+    run_script_via_uv_run,
+    run_via_uv_tool_run,
+)
 from pipx.options import ExposureOptions
 from pipx.package_specifier import absolute_path_pip_args, resolve_local_path
 from pipx.paths import CTX
@@ -106,7 +110,7 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
     # the resolved backend only picks the route, uv tool run or a venv; the venv still gets the CLI and environment
     # values apart, so it attributes the backend to the right source
     resolved_backend, _ = resolve_backend_name(cli_value=options.backend.cli, env_value=options.backend.env)
-    # uv cannot discover inferred app names or pipx.run entry points before installing the package
+    # uv cannot discover inferred app names or pipx.run entry points before installing the package.
     use_uvx: Final[bool] = (
         resolved_backend == UV
         and not options.lookup.pypackages
@@ -122,16 +126,16 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
             resolved_backend=resolved_backend,
             script_source=Path(app) if isinstance(content, Path) else None,
         )
-    elif use_uvx:
+    if use_uvx and all(_uv_tool_preserves_requirement(dependency) for dependency in options.dependencies):
         run_via_uv_tool_run(package_name if spec is None else app, spec if spec is not None else app, options)
-    else:
-        run_package(
-            package_name,
-            spec if spec is not None else app,
-            options,
-            infer_app_name=infer_app_name,
-            resolved_backend=resolved_backend,
-        )
+    run_package(
+        package_name,
+        spec if spec is not None else app,
+        _uv_tool_fallback_options(options) if use_uvx else options,
+        infer_app_name=infer_app_name,
+        resolved_backend=resolved_backend,
+        uv_tool_fallback=use_uvx,
+    )
 
 
 def _can_use_uvx_for_spec(app: str, spec: str | None) -> bool:
@@ -699,13 +703,25 @@ def _resolve_script_extra(spec: str, expanded: str) -> str:
     return spec
 
 
-def run_package(
+def _uv_tool_preserves_requirement(spec: str) -> bool:
+    if "," not in spec:
+        return True
+    try:
+        requirement: Final[Requirement] = Requirement(spec)
+    except InvalidRequirement:
+        return False
+    # uv recognizes comma-separated extras and bounds, but also splits commas in URLs and markers.
+    return "," not in (requirement.url or "") and "," not in str(requirement.marker or "")
+
+
+def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also controls local lookup and PATH.
     app: str,
     package_or_url: str,
     options: RunOptions,
     *,
     infer_app_name: bool,
     resolved_backend: str,
+    uv_tool_fallback: bool = False,
 ) -> NoReturn:
     """Run an app of a package in a temporary or cached environment, replacing the current process.
 
@@ -714,6 +730,7 @@ def run_package(
     :param options: the options of the run.
     :param infer_app_name: whether the app name is inferred from the package.
     :param resolved_backend: the backend that installs the package.
+    :param uv_tool_fallback: preserve the lookup and PATH behavior of a native uv tool run.
     :raises PipxError: when the app cannot run, such as with ``--pypackages`` and no local bin directory.
     """
     if not options.lookup.no_path_check and (app_path := which(app)):
@@ -730,7 +747,7 @@ def run_package(
     app, app_filename = _app_names(app)
 
     pypackage_bin_path: Final[Path] = get_pypackage_bin_path(app)
-    if pypackage_bin_path.exists():
+    if not uv_tool_fallback and pypackage_bin_path.exists():
         if options.interpreter.python_args:
             msg = "--python-args cannot run applications from __pypackages__."
             raise PipxError(msg)
@@ -747,10 +764,13 @@ def run_package(
     # ``--with`` packages share this venv, so they belong in its key, else ``pipx run foo`` and
     # ``pipx run --with bar foo`` would share one cache dir; the installer resolves local paths against the working
     # directory, so the key does too
+    installer_dependencies, cache_dependencies = _prepare_script_requirements(
+        list(options.dependencies), len(options.dependencies), use_uv=resolved_backend == UV
+    )
     venv_dir: Final[Path] = _get_temporary_venv_path(
         [
-            str(script) if (script := local_script(spec)) is not None else resolve_local_path(spec)
-            for spec in (package_or_url, *options.dependencies)
+            str(script) if (script := local_script(package_or_url)) is not None else resolve_local_path(package_or_url),
+            *cache_dependencies,
         ],
         options.interpreter.python,
         absolute_path_pip_args(options.pip_args, Path.cwd()),
@@ -774,7 +794,11 @@ def run_package(
         else:
             _LOGGER.info("venv location is %s", venv_dir)
             venv, app, app_filename = _prepare_venv(
-                venv_dir, package_or_url, (app, app_filename), options, infer_app_name=infer_app_name
+                venv_dir,
+                package_or_url,
+                (app, app_filename),
+                replace(options, dependencies=installer_dependencies),
+                infer_app_name=infer_app_name,
             )
         venv.run_app(
             app,
@@ -782,6 +806,9 @@ def run_package(
             options.app_args,
             python_args=options.interpreter.python_args,
             app_inferred=infer_app_name,
+            env={**os.environ, "PATH": os.pathsep.join((str(venv.bin_path), os.environ.get("PATH", os.defpath)))}
+            if uv_tool_fallback
+            else None,
         )
 
 
@@ -825,17 +852,26 @@ def _prepare_venv(
     if infer_app_name:
         app, app_filename = _app_names(package_name)
 
+    install_flags: Final[list[str]] = (
+        [
+            flag
+            for flag, enabled in (("--refresh", options.refresh), ("--no-cache", not options.use_cache))
+            if enabled and flag not in pip_args
+        ]
+        if venv.backend_name == UV
+        else []
+    )
     try:
         venv.create_venv(options.venv_args, pip_args, override_shared=package_name == "pip")
         venv.install_package(
             package_name=package_name,
             package_or_url=package_or_url,
             pip_args=pip_args,
+            # Pass resolved extras as requirements alongside the app so the installer can evaluate their markers.
+            install_only_pip_args=[*install_flags, *options.dependencies],
             exposure=ExposureOptions(),
             is_main_package=True,
             cooldown_days=options.cooldown.days,
-            # resolved with the app so a pin or cap on one of its dependencies takes effect
-            extra_requirements=options.dependencies,
         )
     except (OSError, PipxError, KeyboardInterrupt):
         # a half-built venv has no record of its backend, so the next run must start from scratch; a missing app below
@@ -871,6 +907,16 @@ class _PreparedVenv(NamedTuple):
     venv: Venv
     app: str
     app_filename: str
+
+
+def _uv_tool_fallback_options(options: RunOptions) -> RunOptions:
+    pip_args: Final[list[str]] = prepare_uv_tool_fallback_args(options)
+    return replace(
+        options,
+        pip_args=pip_args,
+        refresh=options.refresh or "--upgrade" in pip_args,
+        use_cache=options.use_cache and "--no-cache" not in pip_args,
+    )
 
 
 __all__ = [
