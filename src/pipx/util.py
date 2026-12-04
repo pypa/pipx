@@ -166,9 +166,21 @@ def reject_empty_index(pip_args: Sequence[str]) -> None:
             raise PipxError(msg)
 
 
+def cli_operand_path(path: Path) -> str:
+    """Return ``path`` in a form a command-line parser will not treat as an option.
+
+    :param path: the filesystem path to pass as a command operand.
+    :returns: the path with a relative prefix added when its first character is a dash.
+    """
+    rendered: Final[str] = str(path)
+    # pathlib drops the current-directory prefix, which keeps a dash from being parsed as an option.
+    return f".{os.sep}{rendered}" if rendered.startswith("-") else rendered
+
+
 __all__ = [
     "InstalledNameMismatchError",
     "PipxError",
+    "cli_operand_path",
     "full_package_description",
     "get_pypackage_bin_path",
     "get_venv_paths",

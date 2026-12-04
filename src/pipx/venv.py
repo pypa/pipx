@@ -870,6 +870,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         app_args: list[str],
         *,
         python_args: list[str],
+        app_inferred: bool = False,
     ) -> NoReturn:
         """Run an app of the environment, replacing the current process.
 
@@ -877,9 +878,10 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param filename: the file name of the app in the bin directory.
         :param app_args: the arguments to pass to the app.
         :param python_args: the arguments to pass to the Python interpreter.
+        :param app_inferred: whether the app name was inferred from the package rather than given by the user.
         :raises PipxError: when Python arguments are given for an app that is not a Python entry point.
         """
-        entry_point = self._find_entry_point(app, "pipx.run")
+        entry_point = self._find_entry_point(app, "pipx.run", app_inferred=app_inferred)
         if entry_point is None and python_args:
             entry_point = self._find_entry_point(app, "console_scripts")
 
@@ -898,18 +900,24 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         )
         exec_app([str(self.python_path), "-P", *python_args, "-c", code, *app_args])
 
-    def _find_entry_point(self, app: str, group: str) -> EntryPoint | None:
+    def _find_entry_point(self, app: str, group: str, *, app_inferred: bool = False) -> EntryPoint | None:
         if not self.python_path.exists():
             return None
+        fallback: EntryPoint | None = None
         for dist in self._distributions(self.main_package_name):
             for entry_point in dist.entry_points:
-                if entry_point.group == group:
-                    if entry_point.name == app:
-                        return entry_point
-                    # a local project path does not name an app, so its matching pipx.run entry point stands in
-                    if group == "pipx.run" and Path(app).exists() and dist.metadata["Name"] == entry_point.name:
-                        return entry_point
-        return None
+                if entry_point.group != group:
+                    continue
+                if entry_point.name == app:
+                    return entry_point
+                if (
+                    fallback is None
+                    and group == "pipx.run"
+                    and app_inferred
+                    and dist.metadata["Name"] == entry_point.name
+                ):
+                    fallback = entry_point
+        return fallback
 
     @property
     def main_package_name(self) -> str:
@@ -919,14 +927,15 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             return self.root.name
         return package
 
-    def has_app(self, app: str, filename: str) -> bool:
+    def has_app(self, app: str, filename: str, *, app_inferred: bool = False) -> bool:
         """Return whether the environment provides an app.
 
         :param app: the name of the app.
         :param filename: the file name of the app in the bin directory.
+        :param app_inferred: whether the app name was inferred from the package rather than given by the user.
         :returns: whether the app is provided.
         """
-        if self._find_entry_point(app, "pipx.run") is not None:
+        if self._find_entry_point(app, "pipx.run", app_inferred=app_inferred) is not None:
             return True
         return (self.bin_path / filename).is_file()
 

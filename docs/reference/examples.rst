@@ -101,6 +101,8 @@ A bare filename is ambiguous: pipx runs it as a local file when the file exists,
 A requirement with a version, extras, an environment marker or a direct URL always selects the package, even when the
 working directory contains a file with the same name. Use ``--path`` or an explicit relative path to run such a file.
 
+Prefix a relative script path that starts with a dash with ``./``, as in ``pipx run --path ./-helper.py``.
+
 Scripts can declare dependencies with :pep:`723` inline metadata; pipx installs them into the temporary environment. See
 :doc:`Run scripts <../how-to/run-scripts>`.
 
