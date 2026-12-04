@@ -532,6 +532,54 @@ def test_reinstall_keeps_injected_pin() -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_keeps_the_version_of_a_pinned_injection(tmp_path: Path) -> None:
+    write_wheel(tmp_path, "plugin", "1.0")
+    app: Final[Path] = write_wheel(tmp_path, "mytool", "1.0")
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{tmp_path}"'
+    assert not run_pipx_cli(["install", "--backend", "pip", str(app)])
+    assert not run_pipx_cli(["inject", "mytool", "plugin>=1", pip_args])
+    assert not run_pipx_cli(["pin", "mytool", "--injected-only"])
+    write_wheel(tmp_path, "plugin", "2.0")
+    write_wheel(tmp_path, "plugin", "1.0+local")
+
+    assert not run_pipx_cli(["reinstall", "--python", sys.executable, "mytool"])
+
+    pinned: Final[PackageInfo] = PipxMetadata(CTX.venvs / "mytool").injected_packages["plugin"]
+    assert (pinned.pinned, pinned.package_version, pinned.package_or_url, pinned.pip_args) == (
+        True,
+        "1.0",
+        "plugin>=1",
+        ["--no-index", f"--find-links={tmp_path.resolve()}"],
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_keeps_previous_environment_when_a_pin_conflicts(tmp_path: Path, package_cache_dir: Path) -> None:
+    for wheel in package_cache_dir.glob("pip-*.whl"):
+        shutil.copy(wheel, tmp_path)
+    write_wheel(tmp_path, "plugin", "1.0")
+    write_wheel(tmp_path, "mytool", "1.0", requires=("plugin>=1",))
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{tmp_path}"'
+    assert not run_pipx_cli(["install", "--backend", "pip", "--include-deps", "mytool>=1", pip_args])
+    assert not run_pipx_cli(["inject", "mytool", "plugin>=1", "--force", pip_args])
+    assert not run_pipx_cli(["pin", "mytool", "--injected-only"])
+    write_wheel(tmp_path, "plugin", "2.0")
+    write_wheel(tmp_path, "helper", "1.0")
+    write_wheel(tmp_path, "mytool", "2.0", requires=("plugin>=2", "helper"))
+
+    assert run_pipx_cli(["reinstall", "--python", sys.executable, "mytool"])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "mytool")
+    helper: Final[Path] = CTX.bin_dir / app_name("helper")
+    assert (
+        metadata.main_package.package_version,
+        metadata.injected_packages["plugin"].package_version,
+        helper.exists(),
+        helper.is_symlink(),
+    ) == ("1.0", "1.0", False, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_all_quiet_says_nothing(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     capsys.readouterr()

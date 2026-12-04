@@ -511,9 +511,13 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
                 """
             raise PipxError(msg)
 
+    actions: Final[list[Callable[[], tuple[OutputMessage, ...]]] | None] = _POST_INSTALL_ACTIONS.get()
+
     def publish() -> tuple[OutputMessage, ...]:
+        if actions is not None:
+            venv.pipx_metadata.read()
         if venv.pipx_metadata.exposure_enabled:
-            expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force)
+            expose_package_resources(venv.package_metadata[package_name], local_bin_dir, local_man_dir, force=force)
             remove_stale_venv_resources(previous_resource_paths, venv, local_bin_dir, local_man_dir)
 
         package_summary, _ = get_venv_summary(venv_dir, package_name=package_name, new_install=True)
@@ -540,7 +544,7 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
         messages.append(OutputMessage(text=f"done! {STARS}", stream=OutputStream.STDERR))
         return tuple(messages)
 
-    if (actions := _POST_INSTALL_ACTIONS.get()) is not None:
+    if actions is not None:
         actions.append(publish)
         return ()
     return publish()

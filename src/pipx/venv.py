@@ -14,6 +14,7 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.pipx_metadata_file",
     "pipx.redact",
+    "pipx.replay_constraints",
     "pipx.requires_python",
     "pipx.script",
     "pipx.shared_libs",
@@ -33,7 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Generator, Iterable, Iterator, Sequence
+    from collections.abc import Collection, Generator, Iterable, Iterator, Mapping, Sequence
     from importlib.metadata import Distribution, EntryPoint
     from subprocess import CompletedProcess
 
@@ -69,6 +70,7 @@ from pipx.package_specifier import (
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import add_replay_constraints
 from pipx.requires_python import IncompatiblePythonError, rejected_constraint
 from pipx.script import installable_script, local_script
 from pipx.shared_libs import (
@@ -449,6 +451,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         *,
         exposure: ExposureOptions,
         is_main_package: bool,
+        replay_constraints: Path | None = None,
         install_only_pip_args: list[str] | None = None,
         expected_apps: Sequence[str] | None = None,
         lock_file: Path | None = None,
@@ -463,6 +466,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param pip_args: extra arguments for the installer.
         :param exposure: the apps and resources to expose.
         :param is_main_package: whether it is the environment's main package.
+        :param replay_constraints: transient constraints for the versions pinned in a replay.
         :param install_only_pip_args: extra arguments for this install only.
         :param expected_apps: the apps the package must provide, or None to check nothing.
         :param lock_file: the lock file the package is installed from.
@@ -483,6 +487,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         install_pip_args: Final[list[str]] = self._with_cooldown(
             [*(install_only_pip_args or []), *pip_args], cooldown_days
         )
+        add_replay_constraints(install_pip_args, replay_constraints)
         local_source: Final[Path | None] = (
             Path(source_without_extras(package_or_url))
             if lock_file is None and Path(package_or_url).is_absolute()
@@ -706,6 +711,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         *,
         exposure: ExposureOptions,
         is_main_package: bool,
+        pin_versions: Mapping[str, str] | None = None,
         pinned: bool | None = None,
         expected_apps: Sequence[str] | None = None,
         lock_file: Path | None = None,
@@ -718,6 +724,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param pip_args: the pip arguments to record.
         :param exposure: the apps and resources to expose.
         :param is_main_package: whether it is the environment's main package.
+        :param pin_versions: pinned dependency versions to validate before saving replayed resources.
         :param pinned: whether to pin it, or None to keep its state.
         :param expected_apps: the apps the package must provide, or None to check nothing.
         :param lock_file: the lock file it was installed from.
@@ -726,7 +733,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :raises PipxError: when a dependency whose resources are requested is not installed.
         """
         venv_package_metadata: Final[VenvMetadata] = self.get_venv_metadata_for_package(
-            package_name, get_extras(package_or_url)
+            package_name, get_extras(package_or_url), pin_versions=pin_versions
         )
         if self.pipx_metadata.python_version is None:
             self.pipx_metadata.python_version = venv_package_metadata.python_version
@@ -777,18 +784,21 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         self.pipx_metadata.write()
         return venv_package_metadata
 
-    def get_venv_metadata_for_package(self, package_name: str, package_extras: set[str]) -> VenvMetadata:
+    def get_venv_metadata_for_package(
+        self, package_name: str, package_extras: set[str], *, pin_versions: Mapping[str, str] | None = None
+    ) -> VenvMetadata:
         """Inspect the environment for the apps and resources of a package.
 
         :param package_name: the package whose recorded metadata is read.
         :param package_extras: the extras the package was installed with.
+        :param pin_versions: restored pins whose versions must satisfy dependency requirements.
         :returns: the metadata found.
         """
         from pipx.venv_inspect import inspect_venv  # ruff:ignore[import-outside-top-level]  # pulls in packaging.requirements, slows startup
 
         data_start: Final[float] = time.time()
         venv_metadata: Final[VenvMetadata] = inspect_venv(
-            package_name, package_extras, self.bin_path, self.python_path, self.man_path
+            package_name, package_extras, self.bin_path, self.python_path, self.man_path, pin_versions=pin_versions
         )
         _LOGGER.info("get_venv_metadata_for_package: %.0fms", 1e3 * (time.time() - data_start))
         return venv_metadata
