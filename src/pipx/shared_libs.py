@@ -281,7 +281,9 @@ class _SharedLibs:
 
     def _create(self, pip_args: list[str], *, verbose: bool, reinstall_pip: bool | None = None) -> None:
         if not self.is_valid:
-            python: Final[str] = get_default_python()
+            from pipx.interpreter import absolute_python_path  # ruff:ignore[import-outside-top-level]  # shared setup only
+
+            python: Final[str] = absolute_python_path(get_default_python())
             if unsatisfied_by_interpreter(">=3.10", python) is not None:
                 msg = (
                     "Shared pip requires Python 3.10 or newer. Set PIPX_DEFAULT_PYTHON to a compatible interpreter "

@@ -310,9 +310,21 @@ def read_pyvenv_cfg(pyvenv_cfg: Path) -> dict[str, str]:
     return dict(config["DEFAULT"])
 
 
+def absolute_python_path(interpreter: str | Path) -> str:
+    """Anchor a resolved interpreter path before a subprocess changes its working directory.
+
+    :param interpreter: the interpreter path returned by lookup.
+    :returns: the absolute interpreter path, preserving symlinks.
+    """
+    if WINDOWS:
+        return os.path.abspath(interpreter)  # ruff:ignore[os-path-abspath]  # Python 3.11 leaves drive paths relative
+    return str(Path(interpreter).absolute())
+
+
 __all__ = [
     "DEFAULT_PYTHON",
     "InterpreterResolutionError",
+    "absolute_python_path",
     "find_py_launcher_python",
     "find_python_interpreter",
     "get_default_python",

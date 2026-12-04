@@ -51,7 +51,7 @@ from pipx.backends.registry import (
     get_backend,
     resolve_backend_name,
 )
-from pipx.interpreter import get_default_python, recordable_interpreter
+from pipx.interpreter import absolute_python_path, get_default_python, recordable_interpreter
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions, ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
@@ -335,6 +335,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         _LOGGER.info("Creating virtual environment")
         if override_shared:
             assert_not_pip_under_uv("pip", self._backend.name)
+        if (interpreter := Path(self.python)).name != self.python:
+            self.python = absolute_python_path(interpreter)
         self.backend.create_venv(
             self.root,
             python=self.python,
