@@ -89,9 +89,10 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
         ``-c``/``--constraint``, ``--build-constraint``, ``--cert``, ``--client-cert``, `uv
         <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
         ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
-        path another account could change, because it or a directory above it is writable by others or owned by another
-        user. The record stays as it is; passing the options again with ``--pip-args`` uses them for that run. ``pipx
-        list --outdated`` reports such an environment as failed rather than checking it against that path.
+        path that another account can change. pipx checks the path and its parents for group or world write permission
+        and ownership by someone other than you or root. A sticky directory can protect an existing entry you or root
+        own. Commands that accept ``--pip-args`` can take those options again for a single run. ``pipx list --outdated``
+        reports the environment as failed when a recorded source fails these checks.
     - - ``include_dependencies``
       - Whether pipx exposes apps and man pages from all dependencies.
     - - ``include_resources_from``

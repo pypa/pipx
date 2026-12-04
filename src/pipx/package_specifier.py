@@ -994,8 +994,9 @@ def changeable_by_others(path: Path) -> Path | None:
             status = location.stat()
         except OSError:
             continue
+        writable_by_others = status.st_mode & (stat.S_IWOTH | stat.S_IWGRP)
         if status.st_uid not in trusted or (
-            status.st_mode & stat.S_IWOTH and not (has_existing_child and status.st_mode & stat.S_ISVTX)
+            writable_by_others and not (has_existing_child and status.st_mode & stat.S_ISVTX)
         ):
             return location
         has_existing_child = True

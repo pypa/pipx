@@ -189,6 +189,7 @@ replace the recorded options.
 pipx skips the recorded interpreter, says why, and uses the default Python when that interpreter is gone, sits inside a
 virtual environment, or, on Unix, can be changed by another account through the file or a directory above it. Pass
 ``--python`` to pick one yourself.
+Group write permissions count here, as they do for :doc:`recorded installer options <metadata>`.
 
 Up to eight environments install at once, with their output printed in snapshot order:
 
