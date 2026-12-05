@@ -5,6 +5,7 @@ __lazy_modules__ = [
     "packaging.utils",
     "packaging.version",
     "pathlib",
+    "pipx.backends",
     "pipx.fanout",
     "pipx.interpreter",
     "pipx.package_specifier",
