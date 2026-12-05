@@ -2127,6 +2127,7 @@ def test_preinstall_uses_relative_find_links(
     ("backend", "variable"),
     [
         pytest.param("pip", "PIP_FIND_LINKS", id="pip"),
+        pytest.param("pip", "PIP_find-links", id="pip-lowercase-and-hyphen"),
         pytest.param(
             "uv", "UV_FIND_LINKS", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
         ),

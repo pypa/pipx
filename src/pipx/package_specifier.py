@@ -1008,12 +1008,9 @@ def installer_source_environment(backend: str, directory: Path | None = None) ->
     paths = ["PIP_CONFIG_FILE", "PIP_CERT", "PIP_CLIENT_CERT"]
     if backend == UV:
         paths += ["UV_CONFIG_FILE", "UV_WORKING_DIR", "UV_WORKING_DIRECTORY"]
-    for name in paths:
-        if (value := os.environ.get(name)) and not Path(value).is_absolute() and os.path.normcase(value) != os.devnull:
-            directory_base = Path.cwd() if name in {"UV_WORKING_DIR", "UV_WORKING_DIRECTORY"} else base
-            overrides[name] = str((directory_base / value).absolute())
     locations = {
         "PIP_INDEX_URL": "",
+        "PIP_PYPI_URL": "",
         "PIP_EXTRA_INDEX_URL": " ",
         "PIP_FIND_LINKS": " ",
         "PIP_CONSTRAINT": " ",
@@ -1031,11 +1028,17 @@ def installer_source_environment(backend: str, directory: Path | None = None) ->
             "UV_BUILD_CONSTRAINT": " ",
             "UV_OVERRIDE": " ",
         })
-    for name, separator in locations.items():
-        if (value := os.environ.get(name)) and (
-            normalized := _source_environment_value(name, value, base, separator)
-        ) != value:
-            overrides[name] = normalized
+    for key, value in os.environ.items():
+        if not value:
+            continue
+        name = key.upper().replace("-", "_") if key.startswith("PIP_") else key
+        if name in paths and not Path(value).is_absolute() and os.path.normcase(value) != os.devnull:
+            directory_base = Path.cwd() if name in {"UV_WORKING_DIR", "UV_WORKING_DIRECTORY"} else base
+            overrides[key] = str((directory_base / value).absolute())
+        elif (
+            name in locations and (normalized := _source_environment_value(name, value, base, locations[name])) != value
+        ):
+            overrides[key] = normalized
     return overrides
 
 
