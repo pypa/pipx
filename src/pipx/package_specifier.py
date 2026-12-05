@@ -1578,7 +1578,7 @@ def uv_local_project(spec: str, base: Path) -> Path | None:
     """
     match _parse_specifier(spec, base=base):
         case _LocalPath():
-            project = _specifier_path(_split_path_extras(spec, base=base)[0], base)
+            project = _specifier_path(split_path_extras(spec)[0], base)
         case _Pep508(requirement=requirement):
             if not requirement.url:
                 return None
