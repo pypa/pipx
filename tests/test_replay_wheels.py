@@ -263,6 +263,7 @@ def test_uv_consumes_anonymous_wheel_with_a_different_index(
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_uv_config_prevents_transferring_between_index_profiles(config: str) -> None:
     CTX.home.mkdir(parents=True, exist_ok=True)
+    (CTX.home / "pyproject.toml").write_text('[project]\nname = "config-test"\nversion = "1"\n', encoding="utf-8")
     (CTX.home / "uv.toml").write_text(config, encoding="utf-8")
     with pytest.raises(PipxError, match="matching installer transport settings"):
         check_replay_wheel_transport(

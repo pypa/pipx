@@ -49,6 +49,7 @@ def test_uv_backend_install_reads_config_from_explicit_directory(
     index: Final[Path] = directory / "simple"
     wheel: Final[Path] = write_wheel(index / "mytool", "mytool", "1.0")
     wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    (directory / "pyproject.toml").write_text('[project]\nname = "config-test"\nversion = "1"\n', encoding="utf-8")
     (directory / "uv.toml").write_text(f'[[index]]\nurl = "{index.as_uri()}"\ndefault = true\n', encoding="utf-8")
     for variable in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL"):
         monkeypatch.delenv(variable, raising=False)
