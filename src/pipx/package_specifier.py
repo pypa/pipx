@@ -55,6 +55,17 @@ _LOCAL_FILE_URL_PREFIX: Final[re.Pattern[str]] = re.compile(
     """,
     re.VERBOSE,
 )
+_REQUIREMENT_PREFIX: Final[re.Pattern[str]] = re.compile(
+    r"""
+    ^\s* [A-Za-z0-9] [A-Za-z0-9._-]* \s*  # project name
+    (?: [!<>=~;@(]                         # version, marker or direct reference
+      | \[ (?: [^/\\]* $                  # extras on a bare operand
+             | [^\]/\\]* \] \s* [!<>=~;@(] # extras followed by requirement syntax
+           )
+    )
+    """,
+    re.VERBOSE,
+)
 _METADATA_PATH: Final[re.Pattern[str]] = re.compile(r"[^/]+\.dist-info/METADATA")
 _TRAILING_EXTRAS: Final[re.Pattern[str]] = re.compile(
     r"""
@@ -304,7 +315,7 @@ def _parse_specifier(package_spec: str, *, base: Path | None = None) -> _ParsedP
             msg = f"Only extras can follow the local archive {package_path}"
             raise PipxError(msg)
         # keep the extras as typed so the bare and ./ spellings store the same spec
-        return _LocalPath(path=f"{package_path.resolve()}{_split_path_extras(package_spec.strip(), base=base)[1]}")
+        return _LocalPath(path=f"{package_path.resolve()}{split_path_extras(package_spec.strip())[1]}")
 
     try:
         parsed_url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(package_spec)
@@ -316,16 +327,11 @@ def _parse_specifier(package_spec: str, *, base: Path | None = None) -> _ParsedP
     ):
         return _Url(url=package_spec)
 
-    package_path_str, package_extras_str = _split_path_extras(package_spec, base=base)
-    if (package_path := _specifier_path(package_path_str, base)).exists():
-        from pipx.script import local_script  # ruff:ignore[import-outside-top-level]  # only local file specs can use a script alias
+    if (parsed_url.scheme and not Path(package_spec).drive) or looks_like_requirement(package_spec):
+        msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"
+        raise PipxError(msg)
 
-        if local_script(package_path_str if base is None else str(package_path)) is not None:
-            return _LocalPath(path=f"{package_path.absolute()}{package_extras_str}")
-        return _LocalPath(path=f"{package_path.resolve()}{package_extras_str}")
-
-    msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"
-    raise PipxError(msg)
+    return _parse_local_path(package_spec, base)
 
 
 def _requirement(package_spec: str) -> Requirement | None:
@@ -359,13 +365,25 @@ def _is_archive_name(name: str) -> bool:
 
 
 def _absolute_direct_reference(source: str | None, base: Path | None) -> str | None:
-    if source is None or base is None:
+    if source is None:
+        return None
+    try:
+        url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(source)
+    except ValueError:
+        msg = f"Unable to parse package spec: {redact_url_credentials(source)}"
+        raise PipxError(msg) from None
+    drive: Final[str] = os.path.splitdrive(source)[0] if url.scheme else ""
+    if drive and Path(source).is_absolute():
         return source
-    path, separator, fragment = source.partition("#")
-    location: Final[Path] = Path(path)
-    if location.is_absolute() or urllib.parse.urlsplit(path).scheme:
+    if not drive and (url.netloc or (url.scheme and (url.scheme != "file" or url.path.startswith("/")))):
         return source
-    return (base / location).resolve().as_uri() + separator + fragment
+    if not url.path:
+        msg = "A local direct reference must name a file or directory."
+        raise PipxError(msg)
+    absolute: Final[str] = (
+        _specifier_path(drive + os.fsdecode(urllib.parse.unquote_to_bytes(url.path)), base).resolve().as_uri()
+    )
+    return urllib.parse.urlsplit(absolute)._replace(query=url.query, fragment=url.fragment).geturl()
 
 
 def _specifier_path(package_spec: str, base: Path | None) -> Path:
@@ -373,13 +391,40 @@ def _specifier_path(package_spec: str, base: Path | None) -> Path:
     return path if base is None else base / path
 
 
-def _split_path_extras(package_spec: str, *, base: Path | None = None) -> tuple[str, str]:
-    # a bracket can be part of a directory name, so only a trailing group on a path that does not exist is extras
-    if _specifier_path(package_spec, base).exists():
-        return package_spec, ""
-    if extras_match := _TRAILING_EXTRAS.search(package_spec):
-        return extras_match["path"], extras_match["extras"]
+def split_path_extras(package_spec: str) -> tuple[str, str]:
+    """Split valid extras from the end of a local path regardless of its directory entries.
+
+    :param package_spec: a path with optional extras.
+    :returns: the path and the original bracketed extras, if present.
+    """
+    if (match := _TRAILING_EXTRAS.fullmatch(package_spec)) and _requirement(f"project{match['extras']}") is not None:
+        return match["path"], match["extras"]
     return package_spec, ""
+
+
+def looks_like_requirement(value: str) -> bool:
+    """Return whether an operand starts with a distribution name and requirement syntax.
+
+    :param value: the operand as entered on the command line.
+    :returns: whether local file discovery must leave the operand to the requirement parser.
+    """
+    return _REQUIREMENT_PREFIX.match(value) is not None
+
+
+def _parse_local_path(package_spec: str, base: Path | None) -> _LocalPath:
+    package_path_str, package_extras_str = split_path_extras(package_spec)
+    if (package_path := _specifier_path(package_path_str, base)).exists():
+        from pipx.script import local_script  # ruff:ignore[import-outside-top-level]  # only local file specs can use a script alias
+
+        if local_script(package_path_str if base is None else str(package_path)) is not None:
+            return _LocalPath(path=f"{package_path.absolute()}{package_extras_str}")
+        resolved: Final[Path] = package_path.resolve()
+        # A trailing separator keeps a literal bracketed directory name distinct from extras on replay.
+        separator: Final[str] = os.sep if split_path_extras(str(resolved))[1] and resolved.is_dir() else ""
+        return _LocalPath(path=f"{resolved}{separator}{package_extras_str}")
+
+    msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"
+    raise PipxError(msg)
 
 
 def _parsed_package_to_package_or_url(parsed_package: _ParsedPackage, *, remove_version_specifiers: bool) -> str:
@@ -432,7 +477,7 @@ def _is_implicit_editable(argument: _PipArgument) -> bool:
         return False
     value: Final[str | None] = argument.value
     return value is None or (
-        value.startswith("--") and Path(value).name == value and not Path(_split_path_extras(value)[0]).is_dir()
+        value.startswith("--") and Path(value).name == value and not Path(split_path_extras(value)[0]).is_dir()
     )
 
 
@@ -1021,7 +1066,12 @@ def resolve_local_path(package_spec: str) -> str:
     :param package_spec: the spec, which may name a local path that the path form resolves.
     :returns: the path or the spec.
     """
-    return parsed.path if isinstance(parsed := _parse_specifier(package_spec), _LocalPath) else package_spec
+    parsed: Final[_ParsedPackage] = _parse_specifier(package_spec)
+    if isinstance(parsed, _LocalPath):
+        return parsed.path
+    if isinstance(parsed, _Pep508) and parsed.requirement.url:
+        return str(parsed.requirement)
+    return package_spec
 
 
 def parse_specifier_for_metadata(package_spec: str, *, base: Path | None = None) -> str:
@@ -1056,7 +1106,7 @@ def source_without_extras(package_spec: str) -> str:
         case _Url(url=url):
             return url
         case _LocalPath(path=path):
-            return _split_path_extras(path)[0]
+            return split_path_extras(path)[0]
 
 
 def add_extras(package_or_url: str, package_name: str, extras: set[str]) -> str:
@@ -1074,7 +1124,7 @@ def add_extras(package_or_url: str, package_name: str, extras: set[str]) -> str:
     merged: Final[str] = ",".join(sorted(_merge_extras(get_extras(package_or_url), extras)))
     if isinstance(parsed_package, _Url):
         return f"{package_name}[{merged}] @ {parsed_package.url}"
-    return f"{_split_path_extras(parsed_package.path)[0]}[{merged}]"
+    return f"{split_path_extras(parsed_package.path)[0]}[{merged}]"
 
 
 def _merge_extras(current: set[str], added: set[str]) -> set[str]:
@@ -1095,7 +1145,7 @@ def get_extras(package_spec: str) -> set[str]:
         case _LocalPath(path=path):
             from packaging.requirements import Requirement  # ruff:ignore[import-outside-top-level]  # parser slows startup
 
-            return Requirement(f"notapackage{_split_path_extras(path)[1]}").extras
+            return Requirement(f"notapackage{split_path_extras(path)[1]}").extras
         case _Url():
             return set()
 
@@ -1145,7 +1195,7 @@ def static_project_name(package_spec: str) -> str | None:
     :returns: the normalized project name, or None when the file has no static name.
     """
     try:
-        with (Path(_split_path_extras(package_spec)[0]) / "pyproject.toml").open("rb") as file:
+        with (Path(split_path_extras(package_spec)[0]) / "pyproject.toml").open("rb") as file:
             pyproject: Final[dict[str, JsonValue]] = tomllib.load(file)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
@@ -1217,7 +1267,7 @@ def wheel_project_name(package_spec: str) -> str | None:
     :param package_spec: the path of the wheel.
     :returns: the normalized project name, or None when the file is not a readable wheel.
     """
-    if (wheel := Path(_split_path_extras(package_spec)[0])).suffix != ".whl":
+    if (wheel := Path(split_path_extras(package_spec)[0])).suffix != ".whl":
         return None
     import zipfile  # ruff:ignore[import-outside-top-level]  # slows startup
     from email.parser import BytesHeaderParser  # ruff:ignore[import-outside-top-level]  # slows startup
@@ -1247,7 +1297,7 @@ def validate_wheel_source_name(package_spec: str, name: str) -> None:
     """
     match _parse_specifier(package_spec):
         case _LocalPath(path=path):
-            location: Final[Path] = Path(_split_path_extras(path)[0])
+            location: Final[Path] = Path(split_path_extras(path)[0])
             if location.is_dir():
                 return
             filename = location.name
@@ -1316,7 +1366,7 @@ def validate_uv_local_source(spec: str) -> None:
         return
     match parsed:
         case _LocalPath(path=path):
-            contains_hash = "#" in _split_path_extras(path)[0] or "#" in _split_path_extras(spec)[0]
+            contains_hash = "#" in split_path_extras(path)[0] or "#" in split_path_extras(spec)[0]
         case _Url(url=url):
             contains_hash = _uv_reference_contains_path_hash(url)
         case _Pep508(requirement=requirement):
@@ -1700,7 +1750,7 @@ def trusted_recorded_preinstall_packages(specs: list[str], venv_dir: Path) -> li
 def _preinstall_local_source(spec: str) -> Path | None:
     match _parse_specifier(spec):
         case _LocalPath():
-            return Path(_split_path_extras(spec)[0])
+            return Path(split_path_extras(spec)[0])
         case _Pep508(requirement=requirement):
             if requirement.url is None:
                 return None
@@ -1837,6 +1887,7 @@ __all__ = [
     "installs_editable",
     "kept_recorded_pip_args",
     "local_project_name",
+    "looks_like_requirement",
     "package_spec_satisfied",
     "parse_specifier_for_install",
     "parse_specifier_for_metadata",
@@ -1850,6 +1901,7 @@ __all__ = [
     "replayable_pip_args",
     "resolve_local_path",
     "source_without_extras",
+    "split_path_extras",
     "split_pip_upload_cutoff",
     "static_project_name",
     "translate_pip_args",

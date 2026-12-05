@@ -79,6 +79,8 @@ Use ``--spec`` when the executable name differs from the package name or when in
 
     $ pipx run --spec https://github.com/psf/black/archive/18.9b0.zip black
 
+Use an absolute file URL in a named direct reference when running through ``uv tool run``.
+
 The app name after ``--spec`` selects the app from the package even if a file with that name exists in the working
 directory.
 
@@ -107,6 +109,9 @@ and for apps run with ``--python-args``.
 *****************************************
  Run a script with dependencies (PEP 723)
 *****************************************
+
+Use an explicit path such as ``./report=final.py`` or pass ``--path`` when a local script name resembles a requirement.
+Running a project directory selects an entry point from that project. The ``--pypackages`` option requires an app name.
 
 A script can declare its own dependencies with `inline script metadata
 <https://packaging.python.org/en/latest/specifications/inline-script-metadata/>`_. pipx reads the ``# /// script`` block

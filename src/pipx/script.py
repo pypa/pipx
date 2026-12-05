@@ -5,6 +5,7 @@ __lazy_modules__ = [
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
+    "pipx.package_specifier",
     "pipx.redact",
     "pipx.util",
     "tempfile",
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Final, cast
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
+from pipx.package_specifier import looks_like_requirement, split_path_extras
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
 
@@ -111,7 +113,7 @@ def is_script_spec(package_spec: str) -> bool:
         parsed: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(package_spec)
     except ValueError:
         return False
-    return parsed.scheme in {"http", "https"} and parsed.path.lower().endswith(".py")
+    return bool(parsed.netloc) and parsed.scheme in {"http", "https"} and parsed.path.lower().endswith(".py")
 
 
 def local_script(package_spec: str) -> Path | None:
@@ -120,24 +122,14 @@ def local_script(package_spec: str) -> Path | None:
     :param package_spec: the package spec to check.
     :returns: the resolved path of the script, or None when the spec names no local file.
     """
-    # a single-letter scheme is a Windows drive; any longer one is a URL, whose path must not resolve below the cwd
     try:
         scheme = urllib.parse.urlsplit(package_spec).scheme
     except ValueError:
         return None
-    if len(scheme) > 1:
+    if scheme and not Path(package_spec).drive:
         return None
-    if "@" in package_spec:
-        from packaging.requirements import (  # ruff:ignore[import-outside-top-level]  # parser slows startup
-            InvalidRequirement,
-            Requirement,
-        )
-
-        try:
-            if Requirement(package_spec).url is not None:
-                return None
-        except InvalidRequirement:
-            pass
+    if looks_like_requirement(package_spec) or split_path_extras(package_spec)[1]:
+        return None
     path: Final[Path] = Path(package_spec).expanduser()
     # a bare name is a package on the index, as pip reads it, so a file in the working directory must not shadow it
     if path.is_file() and (

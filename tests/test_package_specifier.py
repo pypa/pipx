@@ -28,6 +28,7 @@ from pipx.package_specifier import (
     preserve_editable_install,
     raw_install_index_args,
     replace_index_options,
+    resolve_local_path,
     source_without_extras,
     static_project_name,
     translate_pip_args,
@@ -677,6 +678,63 @@ def test_parse_specifier_bare_archive_matches_explicit_path(bare_archive: Path, 
     assert parse_specifier_for_metadata(f"{bare_archive.name}{extras}") == parse_specifier_for_metadata(
         f"./{bare_archive.name}{extras.lstrip()}"
     )
+
+
+def test_local_path_extras_keep_the_project_directory(tmp_path: Path) -> None:
+    (project := tmp_path / "project").mkdir()
+    (tmp_path / "project[docs]").mkdir()
+    spec: Final[str] = f"{project}[docs]"
+
+    assert (source_without_extras(spec), get_extras(spec)) == (str(project), {"docs"})
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("../my%20project", id="path"),
+        pytest.param("file:../my%20project", id="file-url"),
+    ],
+)
+def test_named_local_reference_keeps_the_callers_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    (caller := tmp_path / "caller").mkdir()
+    monkeypatch.chdir(caller)
+    spec: Final[str] = f"demo[docs] @ {source}#subdirectory=app"
+    expected: Final[str] = f"demo[docs] @ {(tmp_path / 'my project').as_uri()}#subdirectory=app"
+
+    assert (parse_specifier_for_install(spec, []), resolve_local_path(spec)) == ((expected, []), expected)
+
+
+@SKIP_IF_WINDOWS
+def test_named_local_reference_preserves_filename_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert resolve_local_path("demo @ ./source%FF") == f"demo @ {tmp_path.as_uri()}/source%FF"
+
+
+def test_trailing_separator_keeps_a_literal_directory_name(tmp_path: Path) -> None:
+    (project := tmp_path / "project[docs]").mkdir()
+    spec: Final[str] = f"{project}{os.sep}"
+
+    assert (parse_specifier_for_metadata(spec), get_extras(spec)) == (spec, set())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive-relative paths are specific to Windows")
+def test_named_local_reference_on_current_drive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert resolve_local_path(f"demo @ {tmp_path.drive}project") == f"demo @ {(tmp_path / 'project').as_uri()}"
+
+
+@pytest.mark.parametrize(
+    ("reference", "message"),
+    [
+        pytest.param("#subdirectory=app", "must name a file or directory", id="empty-path"),
+        pytest.param("https://[host/project", "Unable to parse package spec", id="malformed-authority"),
+    ],
+)
+def test_named_local_reference_requires_a_valid_source(reference: str, message: str) -> None:
+    with pytest.raises(PipxError, match=message):
+        parse_specifier_for_install(f"project @ {reference}", [])
 
 
 def test_parse_specifier_bare_archive_extras_before_trailing_space(bare_archive: Path) -> None:

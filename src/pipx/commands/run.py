@@ -65,7 +65,9 @@ from pipx.options import ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
     assert_single_pip_cutoff,
+    looks_like_requirement,
     resolve_local_path,
+    split_path_extras,
     uses_uv_no_cache,
 )
 from pipx.paths import CTX
@@ -101,17 +103,7 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
     :param options: the options of the run.
     :param spec: the package spec to install, derived from the app when None.
     """
-    try:
-        requirement_name = Requirement(app).name
-        is_path_or_url = False
-    except InvalidRequirement:
-        requirement_name = app
-        is_path_or_url = "/" in app or os.sep in app or Path(app).expanduser().exists()
-    package_name: Final[str] = canonicalize_name(requirement_name) if spec is None else requirement_name
-    # a path or URL (`dist/my-app`, a VCS URL) names no script at all, and a normalized name is no longer the one on
-    # disk (`pip_search` installs a `pip_search` script but canonicalizes to `pip-search`), so pipx picks the app from
-    # the installed entry points
-    infer_app_name: Final[bool] = spec is None and (is_path_or_url or package_name != requirement_name)
+    package_name, infer_app_name = _run_app_name(app, spec, pypackages=options.lookup.pypackages)
 
     # the resolved backend only picks the route, uv tool run or a venv; the venv still gets the CLI and environment
     # values apart, so it attributes the backend to the right source
@@ -125,7 +117,11 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
         and _can_use_uvx_for_spec(app, spec)
     )
 
-    if spec is None and (content := maybe_script_content(app, is_path=options.lookup.is_path)) is not None:
+    if (
+        spec is None
+        and not options.lookup.pypackages
+        and (content := maybe_script_content(app, is_path=options.lookup.is_path)) is not None
+    ):
         _run_script(
             content,
             options,
@@ -142,6 +138,29 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
         resolved_backend=resolved_backend,
         uv_tool_fallback=use_uvx,
     )
+
+
+def _run_app_name(app: str, spec: str | None, *, pypackages: bool) -> tuple[str, bool]:
+    if spec is not None or pypackages:
+        if Path(app).name != app or app in {"", ".."}:
+            option = "--pypackages" if pypackages else "--spec"
+            msg = f"{option} requires an app name without a directory."
+            raise PipxError(msg)
+        return app, False
+
+    try:
+        name = Requirement(app).name
+        is_source = False
+    except InvalidRequirement:
+        name = app
+        # A project directory names an installation source. Its app comes from the installed entry points.
+        is_source = (
+            "/" in app
+            or os.sep in app
+            or (":" not in app and not looks_like_requirement(app) and Path(app).expanduser().is_dir())
+        )
+    normalized: Final[str] = canonicalize_name(name)
+    return normalized, is_source or normalized != name
 
 
 def _can_use_uvx_for_spec(app: str, spec: str | None) -> bool:
@@ -162,20 +181,20 @@ def maybe_script_content(app: str, *, is_path: bool) -> str | Path | None:
     :raises PipxError: when a path is missing, a pipe cannot be read, or a URL does not end with ``.py``.
     """
     app_path: Final[Path] = Path(app)
-    if not is_path:
-        try:
-            requirement: Final[Requirement] = Requirement(app)
-            if requirement.extras or requirement.specifier or requirement.marker or requirement.url:
-                return None
-        except InvalidRequirement:
-            pass
-
     try:
         parsed: Final[urllib.parse.ParseResult] = urllib.parse.urlparse(app)
+        if not is_path and looks_like_requirement(app):
+            Requirement(app)
+            return None
+        if not is_path and split_path_extras(app)[1]:
+            return None
     except ValueError:
         msg = f"Unable to parse package spec: {redact_url_credentials(app)}"
         raise PipxError(msg) from None
-    local_path: Final[bool] = is_path or not (parsed.scheme and "://" in app)
+    if not is_path and parsed.scheme in {"http", "https"} and not parsed.netloc:
+        msg = f"Unable to parse package spec: {redact_url_credentials(app)}"
+        raise PipxError(msg)
+    local_path: Final[bool] = is_path or not parsed.scheme or bool(app_path.drive)
     if local_path and app_path.is_file():
         return app_path
     # a named pipe yields its content once, so read it here for both the metadata check and the interpreter
@@ -186,9 +205,7 @@ def maybe_script_content(app: str, *, is_path: bool) -> str | Path | None:
         msg = f"The specified path {app} does not exist"
         raise PipxError(msg)
 
-    if parsed.scheme:
-        if _is_vcs_url(app):
-            return None
+    if not local_path and not _is_vcs_url(app):
         # match on the URL path so a query string such as ``script.py?raw=1`` is still recognised
         if not parsed.path.lower().endswith(".py"):
             msg = """
@@ -787,7 +804,7 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
     :param uv_tool_fallback: preserve the lookup and PATH behavior of a native uv tool run.
     :raises PipxError: when the app cannot run, such as with ``--pypackages`` and no local bin directory.
     """
-    if not options.lookup.no_path_check and (app_path := which(app)):
+    if not infer_app_name and not options.lookup.no_path_check and (app_path := which(app)):
         _LOGGER.warning(
             pipx_wrap(
                 f"""
@@ -798,10 +815,7 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
             )
         )
 
-    app, app_filename = _app_names(app)
-
-    pypackage_bin_path: Final[Path] = get_pypackage_bin_path(app)
-    if not uv_tool_fallback and pypackage_bin_path.exists():
+    if not infer_app_name and not uv_tool_fallback and (pypackage_bin_path := get_pypackage_bin_path(app)).is_file():
         if options.interpreter.python_args:
             msg = "--python-args cannot run applications from __pypackages__."
             raise PipxError(msg)
@@ -809,12 +823,13 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
         run_pypackage_bin(pypackage_bin_path, options.app_args)
     if options.lookup.pypackages:
         msg = f"""
-            '--pypackages' flag was passed, but '{pypackage_bin_path}' was
+            '--pypackages' flag was passed, but '{get_pypackage_bin_path(app)}' was
             not found. See https://github.com/cs01/pythonloc to learn how to
             install here, or omit the flag.
             """
         raise PipxError(msg)
 
+    app, app_filename = _app_names(app)
     if resolved_backend == PIP:
         assert_single_pip_cutoff(options.pip_args, options.cooldown.days)
 
@@ -842,7 +857,9 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
         cached: Final[PackageInfo] = venv.pipx_metadata.main_package
         if infer_app_name and cached.package is not None:
             app, app_filename = _app_names(cached.package)
-        cache_has_app = venv.has_app(app, app_filename, app_inferred=infer_app_name)
+        cache_has_app = (not infer_app_name or cached.package is not None) and venv.has_app(
+            app, app_filename, app_inferred=infer_app_name
+        )
         if not cache_has_app and infer_app_name and cached.package is not None and len(cached.resources.apps) == 1:
             app, app_filename = _app_names(cached.resources.apps[0])
             cache_has_app = venv.has_app(app, app_filename, app_inferred=True)

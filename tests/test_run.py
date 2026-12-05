@@ -2247,6 +2247,71 @@ def test_run_with_cache(caplog: pytest.LogCaptureFixture) -> None:
     assert "Reusing cached venv" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "operand",
+    [pytest.param("project=1.0", id="incomplete-operator"), pytest.param("https:/example.org/app.py", id="http-url")],
+)
+def test_run_rejects_invalid_package_syntax_before_file_lookup(operand: str, mocker: MockerFixture) -> None:
+    is_file: Final[MockType] = mocker.patch.object(Path, "is_file", autospec=True)
+    with pytest.raises(PipxError, match="Unable to parse package spec"):
+        maybe_script_content(operand, is_path=False)
+    is_file.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [pytest.param(["--pypackages"], id="pypackages"), pytest.param(["--spec", "demo"], id="explicit-source")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_requires_an_app_name_for_local_lookup(
+    empty_project: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    assert run_pipx_cli(["run", *flags, str(empty_project)]) == 1
+
+    assert f"{flags[0]} requires an app name without a directory" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("filename", [pytest.param("my_cli", id="underscore"), pytest.param("my_cli.exe", id="exe")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_pypackages_selects_the_requested_filename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, filename: str
+) -> None:
+    app: Final[Path] = (
+        Path("__pypackages__") / f"{sys.version_info.major}.{sys.version_info.minor}" / "lib/bin" / filename
+    )
+    monkeypatch.chdir(tmp_path)
+    app.parent.mkdir(parents=True)
+    app.touch()
+    handover: Final[MockType] = mocker.patch(
+        "pipx.commands.run.run_pypackage_bin", autospec=True, side_effect=SystemExit(0)
+    )
+
+    run_pipx_cli_exit(["run", "--pypackages", filename, "argument"], assert_exit=0)
+
+    handover.assert_called_once_with(app, ["argument"])
+
+
+def test_run_leaves_project_extras_for_the_installer(tmp_path: Path, mocker: MockerFixture) -> None:
+    is_file: Final[MockType] = mocker.patch.object(Path, "is_file", autospec=True)
+    assert maybe_script_content(f"{tmp_path}[docs]", is_path=False) is None
+    is_file.assert_not_called()
+
+
+def test_run_leaves_a_version_constraint_for_the_package_installer() -> None:
+    assert maybe_script_content("demo~=1.2", is_path=False) is None
+
+
+def test_run_leaves_an_absolute_directory_for_project_installation(tmp_path: Path) -> None:
+    assert maybe_script_content(str(tmp_path), is_path=False) is None
+
+
+def test_run_reads_a_short_file_url_through_the_url_loader(mocker: MockerFixture) -> None:
+    download: Final[MockType] = mocker.patch("pipx.commands.run.download_script", autospec=True, return_value="content")
+
+    assert maybe_script_content("file:/scripts/app.py", is_path=False) == "content"
+    download.assert_called_once_with("file:/scripts/app.py")
+
+
 def test_maybe_script_content_accepts_url_query_string(mocker: MockerFixture) -> None:
     mocker.patch("pipx.commands.run.download_script", autospec=True, return_value="print('hi')")
 

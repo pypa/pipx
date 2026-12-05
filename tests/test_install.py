@@ -66,6 +66,19 @@ def test_install_wheel_from_file_url(dotted_app_wheel: Path, tmp_path: Path, bac
     ) == (package_spec, True)
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_named_wheel_from_relative_reference(
+    dotted_app_wheel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    (caller := tmp_path / "caller").mkdir()
+    monkeypatch.chdir(caller)
+    wheel: Final[Path] = dotted_app_wheel.rename(tmp_path / dotted_app_wheel.name)
+
+    assert not run_pipx_cli(["install", "--backend", backend, f"foo-bar-x @ ../{wheel.name}"])
+    assert PipxMetadata(CTX.venvs / "foo-bar-x").main_package.package_or_url == f"foo-bar-x @ {wheel.as_uri()}"
+
+
 @pytest.mark.parametrize(
     ("package_name", "package_spec"),
     [
