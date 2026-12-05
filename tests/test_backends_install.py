@@ -67,6 +67,22 @@ def uv_installed_pycowsay(
 
 
 @_REQUIRES_UV
+@pytest.mark.parametrize("form", [pytest.param("path", id="path"), pytest.param("url", id="file-url")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_backend_refuses_a_local_wheel_under_a_hash_in_the_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], form: str
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "release #1", "demo", "1.0")
+
+    spec: Final[str] = {"path": str(wheel), "url": wheel.as_uri()}[form]
+    assert run_pipx_cli(["install", "--backend", "uv", spec]) == 1
+
+    error: Final[str] = " ".join(capsys.readouterr().err.split())
+    assert ("Use --backend pip." in error, (CTX.venvs / "demo").exists()) == (True, False)
+    assert not run_pipx_cli(["install", "--backend", "pip", spec])
+
+
+@_REQUIRES_UV
 def test_uv_backend_install_records_backend(uv_installed_pycowsay: Path) -> None:
     assert '"backend": "uv"' in uv_installed_pycowsay.read_text(encoding="utf-8")
 

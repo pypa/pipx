@@ -282,6 +282,7 @@ def _run_script(
                 native_script,
                 run_venv_dir,
                 replace(options, interpreter=replace(options.interpreter, python=python)),
+                script_dependencies=requirements,
             )
     # URL and named-pipe content has no path on disk to hand to ``uv run --script``
     if uses_uv_script and script_source is None:

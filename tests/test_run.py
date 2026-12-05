@@ -891,6 +891,16 @@ def test_run_with_requirements(script_text: str, expected_output: str, tmp_path:
     assert out.read_text() == expected_output
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_uv_script_rejects_an_inline_local_hash_path(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "release #1", "tool", "1.0")
+    script: Final[Path] = tmp_path / "script.py"
+    script.write_text(f'# /// script\n# dependencies = ["tool @ {wheel.as_uri()}"]\n# ///\n', encoding="utf-8")
+
+    assert run_pipx_cli(["run", "--backend", "uv", str(script)]) == 1
+    assert "Use --backend pip." in " ".join(capsys.readouterr().err.split())
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_script_with_uv_ignores_uv_toml_beside_script(tmp_path: Path) -> None:
     # uv fails on a malformed config file it discovers, so success proves it never read the one beside the script; a

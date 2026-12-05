@@ -61,7 +61,7 @@ def tool_run(mocker: MockerFixture) -> partial[NoReturn]:
 @pytest.fixture
 def script_run(tmp_path: Path) -> partial[NoReturn]:
     (script := tmp_path / "demo.py").write_text("print('hi')\n")
-    return partial(run_script_via_uv_run, script, tmp_path / "venv")
+    return partial(run_script_via_uv_run, script, tmp_path / "venv", script_dependencies=[])
 
 
 @pytest.fixture
@@ -251,6 +251,29 @@ def test_run_via_uv_tool_run_rejects_relative_direct_reference(
 ) -> None:
     with pytest.raises(PipxError, match=re.escape(f"Expected an absolute URL in {rejected!r}.")):
         run_via_uv_tool_run("tool", package_or_url, replace(_RUN_OPTIONS, dependencies=dependencies))
+
+    exec_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("source", "dependencies"),
+    [pytest.param("{wheel}", [], id="from"), pytest.param("tool", ["{wheel}"], id="with")],
+)
+@pytest.mark.usefixtures("fake_uv")
+def test_run_via_uv_tool_run_refuses_local_hash_paths(
+    exec_mock: MockType, tmp_path: Path, source: str, dependencies: list[str]
+) -> None:
+    wheel: Final[Path] = tmp_path / "release #1" / "tool-1.0-py3-none-any.whl"
+    wheel.parent.mkdir()
+    wheel.touch()
+
+    spec: Final[str] = wheel.as_uri()
+    with pytest.raises(PipxError, match=r"Use\s+--backend pip"):
+        run_via_uv_tool_run(
+            "tool",
+            source.format(wheel=spec),
+            replace(_RUN_OPTIONS, dependencies=[item.format(wheel=spec) for item in dependencies]),
+        )
 
     exec_mock.assert_not_called()
 

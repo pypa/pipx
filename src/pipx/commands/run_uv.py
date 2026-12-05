@@ -9,6 +9,7 @@ __lazy_modules__ = [
     "packaging.version",
     "pathlib",
     "pipx.backends.uv",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.subprocess_runner",
@@ -32,6 +33,7 @@ from packaging.utils import InvalidName, canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from pipx.backends.uv import PIP_TO_UV_INDEX_FLAGS, UvBackend, resolve_uv_binary
+from pipx.package_specifier import validate_uv_local_source
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.subprocess_runner import exec_app
@@ -75,6 +77,7 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
     """
     _reject_venv_args(options.venv_args)
     package_or_url = _uv_requirement(package_or_url, tool=True)
+    validate_uv_local_source(package_or_url)
     dependencies: Final[list[str]] = [_uv_requirement(dependency) for dependency in options.dependencies]
     if not options.lookup.no_path_check and (existing_app_path := which(app)):
         _LOGGER.warning(
@@ -93,6 +96,7 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
     if options.interpreter.python:
         cmd += ["--python", options.interpreter.python]
     for dependency in dependencies:
+        validate_uv_local_source(dependency)
         cmd += ["--with", dependency]
     if not options.use_cache:
         cmd.append("--no-cache")
@@ -264,15 +268,20 @@ def _update_format_control(flag: str, value: str, target: set[str], other: set[s
             target.add(name)
 
 
-def run_script_via_uv_run(script_path: Path, venv_dir: Path, options: RunOptions) -> NoReturn:
+def run_script_via_uv_run(
+    script_path: Path, venv_dir: Path, options: RunOptions, *, script_dependencies: list[str] | None
+) -> NoReturn:
     """Run a script through ``uv run``, replacing the current process.
 
     :param script_path: the script to run, whose inline metadata may declare its requirements.
     :param venv_dir: the directory of the environment, unused by uv.
     :param options: the options of the run.
+    :param script_dependencies: the requirements declared by the script.
     :raises PipxError: when given venv arguments or a named reference without a supported absolute URL.
     """
     _reject_venv_args(options.venv_args)
+    for requirement in script_dependencies or ():
+        validate_uv_local_source(requirement)
     dependencies: Final[list[str]] = [_uv_requirement(dependency) for dependency in options.dependencies]
     # uv searches for project config from --project, or else from the script's directory, which another account may own
     cmd: list[str] = [str(resolve_uv_binary()), "run", "--active", "--script", "--project", str(CTX.home)]
@@ -285,6 +294,7 @@ def run_script_via_uv_run(script_path: Path, venv_dir: Path, options: RunOptions
     if options.verbose:
         cmd.append("--verbose")
     for dependency in dependencies:
+        validate_uv_local_source(dependency)
         cmd += ["--with", dependency]
     cmd += translate_pip_args_for_uv(options.pip_args)
     cmd += UvBackend.cooldown_args(options.cooldown.days)
