@@ -68,8 +68,9 @@ Install it, then generate the declared locks:
 ``pipx manifest lock`` passes the manifest to ``nab`` once per locked dependency group, and records that group as the
 lock's default so installers select it. Existing locks seed their replacements, and pipx overwrites the declared files
 only after every resolution succeeds. Entries without ``lock`` stay unlocked. ``pipx manifest lock`` refuses to run
-when a ``lock`` path resolves outside the manifest directory, through ``..``, ``~``, an absolute path, or a symlink;
-``pipx manifest sync`` still reads locks kept elsewhere.
+when a ``lock`` path resolves outside the manifest directory. On POSIX, keep the manifest and lock files in locations
+that other accounts cannot modify. A private project directory under ``/tmp`` works. If you edit a lock during
+resolution, pipx leaves your edit in place. ``pipx manifest sync`` can read locks kept elsewhere.
 
 *******************
  Apply the manifest

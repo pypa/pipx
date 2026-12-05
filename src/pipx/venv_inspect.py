@@ -267,22 +267,12 @@ def _dfs_package_resources(
     dep_visited: dict[str, set[str]],
 ) -> None:
     share_path: Final[Path] = venv_inspect_info.man_path.parent
-    for dep_req in _get_package_dependencies(dist, package_req.extras, venv_inspect_info.env):
+    for dep_req in get_package_dependencies(dist, package_req.extras, venv_inspect_info.env):
         dep_name = canonicalize_name(dep_req.name)
-        if (
-            venv_inspect_info.pin_versions is not None
-            and (version := venv_inspect_info.pin_versions.get(dep_name)) is not None
-            and not dep_req.specifier.contains(version, prereleases=True)
-        ):
-            msg = f"Cannot pin {dep_name} at {version}: {package_req.name} requires {dep_req.specifier}."
-            raise PipxError(msg)
+        dep_dist: Final[metadata.Distribution] = _dependency_distribution(venv_inspect_info, package_req, dep_req)
         if dep_name in dep_visited and dep_req.extras <= dep_visited[dep_name]:
-            # revisiting a dependency with no new extras would recurse forever and repeat its resources
+            # A repeated dependency can carry a different version requirement.
             continue
-
-        if (dep_dist := venv_inspect_info.distributions.get(dep_name)) is None:
-            msg = f"Pipx Internal Error: cannot find package {dep_req.name!r} metadata."
-            raise PipxError(msg)
         if dep_name not in dep_visited:
             app_names, man_names, completion_names = _get_resources(
                 dep_dist, venv_inspect_info.bin_path, venv_inspect_info.man_path
@@ -297,7 +287,14 @@ def _dfs_package_resources(
         _dfs_package_resources(dep_dist, dep_req, venv_inspect_info, resources, dep_visited)
 
 
-def _get_package_dependencies(dist: metadata.Distribution, extras: set[str], env: dict[str, str]) -> list[Requirement]:
+def get_package_dependencies(dist: metadata.Distribution, extras: set[str], env: dict[str, str]) -> list[Requirement]:
+    """Read direct dependency requirements active for these extras and the target interpreter.
+
+    :param dist: the installed distribution.
+    :param extras: the requested extras.
+    :param env: the target interpreter's marker environment.
+    :returns: the active dependency requirements.
+    """
     eval_env: Final[dict[str, str]] = env.copy()
     # an empty extra selects the base dependencies, which pip installs beside those of every requested extra
     marker_extras: Final[set[str]] = extras | {""}
@@ -313,6 +310,26 @@ def _get_package_dependencies(dist: metadata.Distribution, extras: set[str], env
                     break
 
     return dependencies
+
+
+def _dependency_distribution(
+    info: _VenvInspectInformation, package: Requirement, dependency: Requirement
+) -> metadata.Distribution:
+    dep_name: Final[str] = canonicalize_name(dependency.name)
+    if (
+        info.pin_versions is not None
+        and (version := info.pin_versions.get(dep_name)) is not None
+        and not dependency.specifier.contains(version, prereleases=True)
+    ):
+        msg = f"Cannot pin {dep_name} at {version}: {package.name} requires {dependency.specifier}."
+        raise PipxError(msg)
+    if (dep_dist := info.distributions.get(dep_name)) is None:
+        msg = f"Pipx Internal Error: cannot find package {dependency.name!r} metadata."
+        raise PipxError(msg)
+    if info.pin_versions is not None and not dependency.specifier.contains(dep_dist.version, prereleases=True):
+        msg = f"Cannot restore {package.name}: it requires {dependency}, but {dep_name} has version {dep_dist.version}."
+        raise PipxError(msg)
+    return dep_dist
 
 
 def _get_resources(dist: metadata.Distribution, bin_path: Path, man_path: Path) -> _Resources:
@@ -666,7 +683,7 @@ def get_required_dependency_names(dist: metadata.Distribution, env: dict[str, st
     # removable while the package declaring it is installed
     return {
         canonicalize_name(req.name)
-        for req in _get_package_dependencies(dist, set(dist.metadata.get_all("Provides-Extra") or []), env)
+        for req in get_package_dependencies(dist, set(dist.metadata.get_all("Provides-Extra") or []), env)
     }
 
 
@@ -674,6 +691,7 @@ __all__ = [
     "VenvMetadata",
     "fetch_info_in_venv",
     "get_distributions_by_name",
+    "get_package_dependencies",
     "get_required_dependency_names",
     "inspect_venv",
     "list_not_required_packages",

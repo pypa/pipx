@@ -279,6 +279,51 @@ def test_uninstall_removes_link_to_uv_symlinked_resource(exposure_dir: str, rela
     assert not file_or_symlink(path)
 
 
+@pytest.mark.parametrize(
+    ("exposure_dir", "relative"),
+    [
+        pytest.param("man_dir", "man1/tool.1", id="man-page"),
+        pytest.param("completion_dir", "bash-completion/completions/tool", id="completion"),
+    ],
+)
+@pytest.mark.usefixtures("uv_symlinked_install")
+def test_uninstall_keeps_personal_resource_alias(exposure_dir: str, relative: str) -> None:
+    exposed: Final[Path] = getattr(CTX, exposure_dir) / relative
+    alias: Final[Path] = exposed.with_name("personal-alias")
+    alias.symlink_to(exposed.readlink())
+
+    assert not run_pipx_cli(["uninstall", "foo-bar-x"])
+
+    assert (alias.is_symlink(), exposed.is_symlink()) == (True, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "kept"),
+    [pytest.param(0o777, True, id="shared"), pytest.param(0o1777, False, id="sticky")],
+)
+@pytest.mark.usefixtures("uv_symlinked_install")
+def test_uninstall_checks_shared_resource_directory(mode: int, *, kept: bool) -> None:
+    manual: Final[Path] = CTX.man_dir / "man1" / "tool.1"
+    manual.parent.chmod(mode)
+
+    assert not run_pipx_cli(["uninstall", "foo-bar-x"])
+
+    assert (manual.is_symlink(), (CTX.venvs / "foo-bar-x").exists()) == (kept, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("uv_symlinked_install")
+def test_uninstall_preserves_another_users_resource(monkeypatch: pytest.MonkeyPatch) -> None:
+    manual: Final[Path] = CTX.man_dir / "man1" / "tool.1"
+    owner: Final[int] = manual.lstat().st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+
+    assert not run_pipx_cli(["uninstall", "foo-bar-x"])
+
+    assert (manual.is_symlink(), (CTX.venvs / "foo-bar-x").exists()) == (True, False)
+
+
 @pytest.fixture
 def unc_tmp_path(tmp_path: Path) -> Path:
     # the administrative share reaches the local disk through a UNC path

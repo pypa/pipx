@@ -30,6 +30,7 @@ import pipx.main
 from harness import PACKAGE_CACHE_DIR_NAME, WIN, pipx_subprocess_env, run_pipx_cli, unwrap_log_text, write_wheel
 from package_info import PKG
 from pipx import shared_libs
+from pipx.backends.uv import resolve_uv_binary
 from pipx.commands.run import maybe_script_content, run_package
 from pipx.constants import FetchPythonOptions
 from pipx.options import (
@@ -67,6 +68,7 @@ def execvpe_via_subprocess(_cmd_path: str, cmd_args: Sequence[str], env: Mapping
             [str(arg) for arg in cmd_args],
             env=env,
             capture_output=False,
+            close_fds=False,
             encoding="utf-8",
             text=True,
             check=False,
@@ -479,6 +481,106 @@ def test_run_script_from_url(served_script: str) -> None:
     run_pipx_cli_exit(["run", served_script], assert_exit=0)
 
 
+@pytest.mark.parametrize("dependencies", [pytest.param([], id="plain"), pytest.param(["pycowsay"], id="managed")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_downloaded_script_keeps_its_input_and_arguments(
+    served_script: str, tmp_path: Path, dependencies: list[str]
+) -> None:
+    (tmp_path / "pipx-demo.py").write_text(
+        f"# /// script\n# dependencies = {dependencies!r}\n# ///\n"
+        "import sys\n"
+        "print('source marker' in repr(sys.orig_argv), sys.argv, sys.flags.optimize, input())\n",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pipx",
+            "run",
+            "--verbose",
+            "--backend",
+            "pip",
+            "--python-args=-O",
+            served_script,
+            "--example",
+        ],
+        input="hello\n",
+        capture_output=True,
+        text=True,
+        check=True,
+        env=pipx_subprocess_env(),
+    )
+    assert completed.stdout.splitlines()[-1] == "False ['-c', '--example'] 1 hello"
+    (log_file,) = CTX.logs.glob("cmd_*.log")
+    log = log_file.read_text(encoding="utf-8")
+    assert "exec_app:" in log
+    assert "source marker" not in log
+    assert "source marker" not in completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_exit", "expected_output"),
+    [
+        pytest.param("python3.12", 1, "", id="keep-indent"),
+        pytest.param("python3.14", 0, "'one\\n  two\\n\\nthree'\n", id="dedent"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_downloaded_script_uses_its_interpreters_command_indentation(
+    served_script: str,
+    tmp_path: Path,
+    command_python: str,
+    expected_exit: int,
+    expected_output: str,
+    *,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "pipx-demo.py").write_bytes(b"    print(repr('''one\n      two\n     \n    three'''))\n")
+
+    run_pipx_cli_exit(["run", "--python", command_python, served_script], assert_exit=expected_exit)
+
+    captured = capfd.readouterr()
+    assert (captured.out, "IndentationError" in captured.err) == (expected_output, bool(expected_exit))
+
+
+@pytest.fixture
+def command_python(command: str) -> str:
+    if command == f"python{sys.version_info.major}.{sys.version_info.minor}":
+        return sys.executable
+    if (python := shutil.which(command, path=os.environ["PATH_ORIG"])) is not None:
+        return python
+    pytest.skip(f"{command} unavailable")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b" \t\n\t  \n", id="whitespace"),
+        pytest.param(b"  # first comment\n\t# second comment\n", id="mixed-indent-comments"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_downloaded_script_accepts_empty_programs(served_script: str, tmp_path: Path, content: bytes) -> None:
+    (tmp_path / "pipx-demo.py").write_bytes(content)
+
+    run_pipx_cli_exit(["run", served_script], assert_exit=0)
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_downloaded_script_preserves_crlf_and_blank_literal_lines(
+    served_script: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pipx-demo.py").write_bytes(
+        b"value = 'one' \\\r\n    'two'\r\nprint(value, repr('''a\r\n  \t\r\nb'''))\r\n"
+    )
+
+    run_pipx_cli_exit(["run", served_script], assert_exit=0)
+
+    assert capfd.readouterr().out.splitlines() == ["onetwo 'a\\n  \\t\\nb'"]
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_script_from_url_with_metadata_under_uv(
     served_script: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -488,6 +590,17 @@ def test_run_script_from_url_with_metadata_under_uv(
     run_pipx_cli_exit(["run", "--backend", "uv", served_script.replace("pipx-demo.py", "inline.py")], assert_exit=0)
 
     assert "Script content is not a local file" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_url_with_inline_uv_settings_needs_a_file(
+    served_script: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "inline.py").write_text("# /// script\n# dependencies = []\n# [tool.uv]\n# no-index = true\n# ///\n")
+
+    assert run_pipx_cli(["run", "--backend", "uv", served_script.replace("pipx-demo.py", "inline.py")]) == 1
+
+    assert "Save the script to a file so uv can apply its inline settings." in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "planted_json_cwd", "exec_via_subprocess")
@@ -976,6 +1089,72 @@ def test_run_with_refuses_to_discard_script_uv_settings(
     assert "--with cannot preserve inline uv settings or a uv script lockfile." in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_script_preserves_uv_source_and_python_flags(tmp_path: Path) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "inline_helper", "2.0")
+    (script := tmp_path / "demo.py").write_text(
+        f'# /// script\n# dependencies = ["inline-helper"]\n# [tool.uv.sources]\n'
+        f'# inline-helper = {{ path = "{wheel.name}" }}\n# ///\n'
+        "import sys\nfrom importlib.metadata import version\nfrom pathlib import Path\n"
+        'Path(sys.argv[1]).write_text(str(sys.flags.bytes_warning) + " " + version("inline-helper"))\n',
+        encoding="utf-8",
+    )
+    result: Final[Path] = tmp_path / "result"
+    run_pipx_cli_exit(["run", "--backend", "uv", "--python-args=-bb", str(script), str(result)], assert_exit=0)
+
+    assert (result.read_text(), script.with_suffix(".py.lock").exists()) == ("2 2.0", False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_uses_its_lock_with_python_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wheels: Final[Path] = tmp_path / "wheels"
+    write_wheel(wheels, "locked_helper", "3.0")
+    (script := tmp_path / "demo.py").write_text(
+        '# /// script\n# dependencies = ["locked-helper"]\n# ///\n'
+        "from importlib.metadata import version\nfrom pathlib import Path\nimport sys\n"
+        'Path(sys.argv[1]).write_text(version("locked-helper"))\n',
+        encoding="utf-8",
+    )
+    subprocess.run([resolve_uv_binary(), "lock", "--script", script, "--no-index", "--find-links", wheels], check=True)
+    monkeypatch.setenv("UV_FROZEN", "1")
+
+    result: Final[Path] = tmp_path / "result"
+    run_pipx_cli_exit(["run", "--backend", "uv", "--python-args=-bb", str(script), str(result)], assert_exit=0)
+    assert result.read_text() == "3.0"
+
+
+@pytest.mark.skipif(WIN, reason="Creating symlinks may require privileges on Windows")
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_resolves_sources_beside_its_real_path(tmp_path: Path) -> None:
+    (scripts := tmp_path / "scripts").mkdir()
+    wheel: Final[Path] = write_wheel(scripts, "inline_helper", "1.3")
+    (script := scripts / "demo.py").write_text(
+        f'# /// script\n# dependencies = ["inline-helper"]\n# [tool.uv.sources]\n'
+        f'# inline-helper = {{ path = "{wheel.name}" }}\n# ///\n'
+        "from importlib.metadata import version\nfrom pathlib import Path\nimport sys\n"
+        'Path(sys.argv[1]).write_text(version("inline-helper"))\n',
+        encoding="utf-8",
+    )
+    (alias := tmp_path / "shortcut.py").symlink_to(script)
+    result: Final[Path] = tmp_path / "result"
+
+    run_pipx_cli_exit(["run", "--backend", "uv", str(alias), str(result)], assert_exit=0)
+
+    assert result.read_text() == "1.3"
+
+
+@pytest.mark.skipif(WIN, reason="POSIX directory permissions")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_script_needs_a_private_lock_location(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (shared := tmp_path / "shared").mkdir()
+    shared.chmod(0o1777)
+    (script := shared / "demo.py").write_text("# /// script\n# dependencies = []\n# ///\n")
+
+    assert run_pipx_cli(["run", "--backend", "uv", str(script)]) == 1
+
+    assert "uv needs a script lock location only you can change" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "settings",
     [
@@ -1083,6 +1262,21 @@ def test_run_with_passes_cache_option_to_uv(tmp_path: Path, flag: str, caplog: p
         for record in caplog.records
         if " pip install --python " in record.getMessage()
     ] == [True]
+
+
+@pytest.mark.parametrize("extra", [pytest.param([], id="uv-run"), pytest.param(["--with", "{wheel}"], id="managed")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_run_accepts_no_cache_and_its_pip_alias(tmp_path: Path, extra: list[str]) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "helper", "1.0")
+    output: Final[Path] = tmp_path / "output.txt"
+    (script := tmp_path / "demo.py").write_text(
+        f"# /// script\n# dependencies = []\n# ///\nfrom pathlib import Path\nPath({str(output)!r}).write_text('ran')\n"
+    )
+    flags: Final[list[str]] = [*(arg.format(wheel=wheel) for arg in extra), "--no-cache", "--pip-args=--no-cache-dir"]
+
+    run_pipx_cli_exit(["run", "--backend", "uv", *flags, str(script)], assert_exit=0)
+
+    assert output.read_text() == "ran"
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1243,6 +1437,71 @@ def test_run_script_uv_rebuilds_for_new_request(
     assert out.read_text() == "2.0"
 
 
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_cache_tracks_relative_wheelhouses(
+    demodep_version_script: tuple[Path, Path],
+    publish_demodep: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script, out = demodep_version_script
+    command = ["run", "--backend", "uv", "--pip-args=--no-index --find-links=wheels", str(script)]
+    monkeypatch.chdir(publish_demodep("first/wheels", "1.1").parent)
+    run_pipx_cli_exit(command, assert_exit=0)
+    monkeypatch.chdir(publish_demodep("second/wheels", "2.2").parent)
+    run_pipx_cli_exit(command, assert_exit=0)
+
+    assert out.read_text() == "2.2"
+
+
+@pytest.mark.parametrize("flags", [pytest.param([], id="native"), pytest.param(["--python-args=-bb"], id="managed")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_uses_a_single_wheelhouse(
+    demodep_version_script: tuple[Path, Path], publish_demodep: Callable[[str, str], Path], flags: list[str]
+) -> None:
+    script, out = demodep_version_script
+    links: Final[Path] = publish_demodep("local, wheels", "2.1")
+
+    run_pipx_cli_exit(
+        ["run", "--backend", "uv", *flags, f'--pip-args=--no-index --find-links "{links}"', str(script)], 0
+    )
+
+    assert out.read_text() == "2.1"
+
+
+@pytest.mark.parametrize("flags", [pytest.param([], id="native"), pytest.param(["--python-args=-bb"], id="managed")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_script_requires_a_wheelhouse_operand(
+    demodep_version_script: tuple[Path, Path], flags: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    script, _ = demodep_version_script
+
+    assert run_pipx_cli(["run", "--backend", "uv", *flags, "--pip-args=--find-links --no-index", str(script)]) == 1
+
+    assert "Missing value for '--find-links' in --pip-args." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [pytest.param([], id="native"), pytest.param(["--python-args=-bb"], id="managed")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_uses_a_configured_default_index(
+    demodep_version_script: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    script, out = demodep_version_script
+    index: Final[Path] = tmp_path / "indexes" / "packages"
+    wheel: Final[Path] = write_wheel(index / "demodep", "demodep", "3.3")
+    wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    (config := tmp_path / "uv.toml").write_text(
+        f'[[index]]\nname = "team"\nurl = "{index.as_uri()}"\nexplicit = true\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("UV_CONFIG_FILE", str(config))
+    monkeypatch.setenv("UV_PREVIEW_FEATURES", "index-by-name")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "team").mkdir()
+
+    run_pipx_cli_exit(["run", "--backend", "uv", *flags, "--index-url", "team", str(script)], 0)
+
+    assert out.read_text() == "3.3"
+
+
 @pytest.fixture
 def demodep_version_script(tmp_path: Path) -> tuple[Path, Path]:
     out: Final[Path] = tmp_path / "output.txt"
@@ -1275,6 +1534,34 @@ def test_run_rebuilds_after_installer_env_changes(
     run_pipx_cli_exit(["run", "--backend", "pip", str(script)])
 
     assert out.read_text() == "2.0"
+
+
+@pytest.mark.parametrize(
+    ("backend", "variable"),
+    [
+        pytest.param("pip", "PIP_FIND_LINKS", id="pip"),
+        pytest.param("uv", "UV_FIND_LINKS", id="uv"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_cache_follows_a_relative_installer_source(
+    demodep_version_script: tuple[Path, Path],
+    publish_demodep: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    variable: str,
+) -> None:
+    script, output = demodep_version_script
+    first: Final[Path] = publish_demodep("first/links", "1.0").parent
+    second: Final[Path] = publish_demodep("second/links", "2.0").parent
+    monkeypatch.setenv(variable, "./links")
+    args: Final[list[str]] = ["run", "--backend", backend, "--python-args=-bb", str(script)]
+    monkeypatch.chdir(first)
+    run_pipx_cli_exit(args, assert_exit=0)
+    assert output.read_text() == "1.0"
+    monkeypatch.chdir(second)
+    run_pipx_cli_exit(args, assert_exit=0)
+    assert output.read_text() == "2.0"
 
 
 @pytest.fixture
@@ -2004,10 +2291,13 @@ def test_run_dash_prefixed_script_is_not_an_option(
 
     run_pipx_cli_exit(["run", "--backend", backend, *run_args], assert_exit=0)
 
-    assert (exec_mock.call_args.args[0][-2:], exec_mock.call_args.kwargs.get("env") is not None) == (
-        [f".{os.sep}-q", "example"],
-        backend == "uv",
-    )
+    operand, argument = exec_mock.call_args.args[0][-2:]
+    assert (
+        Path(operand).resolve(),
+        str(operand).startswith("-"),
+        argument,
+        exec_mock.call_args.kwargs.get("env") is not None,
+    ) == (tmp_path / "-q", False, "example", backend == "uv")
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
@@ -2129,6 +2419,71 @@ def test_run_with_cache(caplog: pytest.LogCaptureFixture) -> None:
     caplog.clear()
     run_pipx_cli_exit(["run", "--verbose", "--with", "black", "pycowsay", "args"], assert_exit=0)
     assert "Reusing cached venv" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "operand",
+    [pytest.param("project=1.0", id="incomplete-operator"), pytest.param("https:/example.org/app.py", id="http-url")],
+)
+def test_run_rejects_invalid_package_syntax_before_file_lookup(operand: str, mocker: MockerFixture) -> None:
+    is_file: Final[MockType] = mocker.patch.object(Path, "is_file", autospec=True)
+    with pytest.raises(PipxError, match="Unable to parse package spec"):
+        maybe_script_content(operand, is_path=False)
+    is_file.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [pytest.param(["--pypackages"], id="pypackages"), pytest.param(["--spec", "demo"], id="explicit-source")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_requires_an_app_name_for_local_lookup(
+    empty_project: Path, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    assert run_pipx_cli(["run", *flags, str(empty_project)]) == 1
+
+    assert f"{flags[0]} requires an app name without a directory" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("filename", [pytest.param("my_cli", id="underscore"), pytest.param("my_cli.exe", id="exe")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_pypackages_selects_the_requested_filename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, filename: str
+) -> None:
+    app: Final[Path] = (
+        Path("__pypackages__") / f"{sys.version_info.major}.{sys.version_info.minor}" / "lib/bin" / filename
+    )
+    monkeypatch.chdir(tmp_path)
+    app.parent.mkdir(parents=True)
+    app.touch()
+    handover: Final[MockType] = mocker.patch(
+        "pipx.commands.run.run_pypackage_bin", autospec=True, side_effect=SystemExit(0)
+    )
+
+    run_pipx_cli_exit(["run", "--pypackages", filename, "argument"], assert_exit=0)
+
+    handover.assert_called_once_with(app, ["argument"])
+
+
+def test_run_leaves_project_extras_for_the_installer(tmp_path: Path, mocker: MockerFixture) -> None:
+    is_file: Final[MockType] = mocker.patch.object(Path, "is_file", autospec=True)
+    assert maybe_script_content(f"{tmp_path}[docs]", is_path=False) is None
+    is_file.assert_not_called()
+
+
+def test_run_leaves_a_version_constraint_for_the_package_installer() -> None:
+    assert maybe_script_content("demo~=1.2", is_path=False) is None
+
+
+def test_run_leaves_an_absolute_directory_for_project_installation(tmp_path: Path) -> None:
+    assert maybe_script_content(str(tmp_path), is_path=False) is None
+
+
+def test_run_reads_a_short_file_url_through_the_url_loader(mocker: MockerFixture) -> None:
+    download: Final[MockType] = mocker.patch("pipx.commands.run.download_script", autospec=True, return_value="content")
+
+    assert maybe_script_content("file:/scripts/app.py", is_path=False) == "content"
+    download.assert_called_once_with("file:/scripts/app.py")
 
 
 def test_maybe_script_content_accepts_url_query_string(mocker: MockerFixture) -> None:
@@ -2292,7 +2647,7 @@ def test_run_cache_key_ignores_unrelated_env(
 @pytest.fixture
 def cache_lock_path(mocker: MockerFixture) -> Callable[[list[str], list[str], list[str]], Path]:
     # stop at the filesystem boundary before installing conflicting argument sets
-    lock: Final[MockType] = mocker.patch("filelock.FileLock", autospec=True)
+    lock: Final[MockType] = mocker.patch("pipx.venv.owner_only_file_lock", autospec=True)
     # Python before 3.14 does not configure a dunder of an autospec through keyword arguments
     lock.return_value.__enter__.side_effect = OSError("cache lock unavailable")
 
@@ -2406,27 +2761,6 @@ def test_run_cache_secret_replaces_foreign_owned(
     cache_lock_path(["black"], [], [])
 
     assert secret_path.read_bytes() != b"a" * 32
-
-
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_run_cache_secret_keeps_the_one_a_concurrent_run_wrote(
-    cache_lock_path: Callable[[list[str], list[str], list[str]], Path],
-    plant_secret: Callable[[bytes], Path],
-    mocker: MockerFixture,
-) -> None:
-    plant_secret(b"a" * 32)
-    expected: Final[Path] = cache_lock_path(["black"], [], [])
-    plant_secret(b"b" * 32)
-    own: Final[Path] = cache_lock_path(["black"], [], [])
-    (CTX.venv_cache / ".run-key").unlink()
-
-    def concurrent_run_wins(size: int) -> bytes:
-        plant_secret(b"a" * 32)
-        return b"b" * size
-
-    mocker.patch("secrets.token_bytes", side_effect=concurrent_run_wins, autospec=True)
-
-    assert cache_lock_path(["black"], [], []) == expected != own
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

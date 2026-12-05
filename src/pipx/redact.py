@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 _URL_START: Final[re.Pattern[str]] = re.compile(
     r"""
     (?<![a-zA-Z0-9+.-])         # scan each run of scheme characters once
-    [a-zA-Z][a-zA-Z0-9+.-]*://  # scheme and authority delimiter
+    -?[a-zA-Z][a-zA-Z0-9+.-]*://  # scheme and authority delimiter
     """,
     re.VERBOSE,
 )
@@ -55,13 +55,17 @@ _SECRET_QUERY_KEYS: Final[frozenset[str]] = frozenset({
 })
 
 
-def redact_command_line(cmd: Sequence[str | Path]) -> str:
-    """Redact the credentials in each argument of a command line.
+def has_url_credentials(text: str) -> bool:
+    """Return whether masking authentication data would change an argument.
 
-    :param cmd: the command line, as a sequence of arguments.
-    :returns: the command line as a single string with the credentials masked.
+    :param text: the argument to inspect.
+    :returns: whether the argument contains embedded URL credentials.
     """
-    return " ".join(redact_url_credentials(str(c)) for c in cmd)
+    if "://" not in text:
+        return False
+    # A literal password consisting of the masking characters is still a credential.
+    candidate: Final[str] = text.replace("****", "xxxx")
+    return redact_url_credentials(candidate) != candidate
 
 
 def redact_url_credentials(text: str) -> str:
@@ -142,7 +146,17 @@ def _redact_query_field(field: str) -> str:
     return field
 
 
+def redact_command_line(cmd: Sequence[str | Path]) -> str:
+    """Redact the credentials in each argument of a command line.
+
+    :param cmd: the command line, as a sequence of arguments.
+    :returns: the command line as a single string with the credentials masked.
+    """
+    return " ".join(redact_url_credentials(str(c)) for c in cmd)
+
+
 __all__ = [
+    "has_url_credentials",
     "redact_command_line",
     "redact_url_credentials",
 ]

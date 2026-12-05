@@ -6,6 +6,7 @@ __lazy_modules__ = [
     "concurrent.futures",
     "fcntl",
     "itertools",
+    "json",
     "pathlib",
     "pipx.fanout",
     "pipx.redact",
@@ -20,6 +21,7 @@ __lazy_modules__ = [
 
 import codecs
 import errno
+import json
 import logging
 import os
 import re
@@ -43,7 +45,7 @@ from typing import (
 
 from pipx.constants import MINGW, WINDOWS
 from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt, uninterrupted
-from pipx.redact import redact_command_line, redact_url_credentials
+from pipx.redact import has_url_credentials, redact_command_line, redact_url_credentials
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -59,7 +61,16 @@ if not WINDOWS:
     import termios
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_VCS_SCHEME: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?:^|^-[ie]|[@=\s])        # bare, attached or named requirement
+    (?:git|hg|svn|bzr) \+     # version control backend
+    [-a-z0-9.]+ $              # transport before ://
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
 _StartedProcess = TypeVar("_StartedProcess", bound="subprocess.Popen[str] | subprocess.Popen[bytes]")
+_PRIVATE_INSTALL_DIR: Final[ContextVar[Path | None]] = ContextVar("private_install_dir", default=None)
 _STREAM_STDOUT_TO_STDERR: Final[ContextVar[bool]] = ContextVar("stream_stdout_to_stderr", default=False)
 _TERMINAL_ESCAPE: Final[re.Pattern[str]] = re.compile(
     r"""
@@ -135,12 +146,13 @@ def get_site_packages(python: Path) -> list[Path]:
 
     :param python: the interpreter.
     :returns: the directories, the pure and the platform ones when they differ.
+    :raises PipxError: when the interpreter cannot identify site-packages inside its environment.
     """
     venv: Final[Path] = python.parent.parent
     # reading the directories a CPython venv creates spares starting its interpreter; any other layout asks sysconfig
     if WINDOWS and not MINGW and (windows_site_packages := venv / "Lib" / "site-packages").is_dir():
         return [windows_site_packages]
-    match list(venv.glob("lib/python3*/site-packages")):
+    match [path for path in venv.glob("lib/python3*/site-packages") if path.is_dir()]:
         case [purelib_dir]:
             lib64_dir: Final[Path] = venv / "lib64" / purelib_dir.parent.name / "site-packages"
             return (
@@ -148,24 +160,19 @@ def get_site_packages(python: Path) -> list[Path]:
                 if lib64_dir.is_dir() and not lib64_dir.samefile(purelib_dir)
                 else [purelib_dir]
             )
-    purelib, _, platlib = (
-        run_subprocess(
-            [
-                python,
-                "-c",
-                "import sysconfig; print(sysconfig.get_path('purelib')); print(sysconfig.get_path('platlib'))",
-            ],
-            capture_stderr=False,
-        )
-        .stdout.strip()
-        .partition("\n")
+    probe: Final[subprocess.CompletedProcess[str]] = run_subprocess(
+        [
+            python,
+            "-I",
+            "-c",
+            "import json, sysconfig; print(json.dumps([sysconfig.get_path(key) for key in ('purelib', 'platlib')]))",
+        ],
+        capture_stderr=False,
     )
-
-    purelib_path: Final[Path] = Path(purelib)
-    # some Linux layouts symlink lib64 to lib, so compare the resolved targets rather than the scheme strings
-    if (platlib_path := Path(platlib)).resolve() == purelib_path.resolve():
-        return [purelib_path]
-    return [purelib_path, platlib_path]
+    if not probe.returncode and (paths := _site_packages_from_probe(venv, probe.stdout)) is not None:
+        return paths
+    msg = f"Could not determine site-packages for {python}."
+    raise PipxError(msg)
 
 
 def run_subprocess(  # ruff:ignore[too-many-arguments]  # thin wrapper over subprocess.run exposing its capture and logging switches
@@ -208,6 +215,9 @@ def run_subprocess(  # ruff:ignore[too-many-arguments]  # thin wrapper over subp
     if cmd_str_list and "python" in Path(cmd_str_list[0]).name.lower():
         env.setdefault("PYTHONSAFEPATH", "1")
 
+    if cmd_str_list[1:3] == ["-m", "pip"]:
+        _protect_pip_arguments(cmd_str_list, env)
+
     if stream_output:
         completed_process = _run_streaming_subprocess(
             cmd_str_list,
@@ -220,6 +230,7 @@ def run_subprocess(  # ruff:ignore[too-many-arguments]  # thin wrapper over subp
         completed_process = subprocess.run(
             cmd_str_list,
             env=env,
+            umask=0o077 if _PRIVATE_INSTALL_DIR.get() is not None else -1,
             stdout=subprocess.PIPE if capture_stdout else None,
             stderr=subprocess.PIPE if capture_stderr else None,
             encoding="utf-8",
@@ -253,7 +264,38 @@ def _subprocess_env(env_overrides: dict[str, str | None] | None) -> dict[str, st
             env.pop(key, None)
         else:
             env[key] = value
+    if (directory := _PRIVATE_INSTALL_DIR.get()) is not None:
+        env.pop("PYTHONPYCACHEPREFIX", None)
+        env.update(
+            TMPDIR=str(directory), TEMP=str(directory), TMP=str(directory), PIP_LOG=os.devnull, PIP_REPORT=os.devnull
+        )
     return env
+
+
+def _protect_pip_arguments(cmd: list[str], env: dict[str, str]) -> None:
+    private: Final[list[str]] = [arg for arg in cmd[3:] if has_url_credentials(arg)]
+    if not private:
+        return
+    if any(_VCS_SCHEME.search(arg.partition("://")[0]) for arg in private):
+        msg = "Use your version control credential helper for repository URLs with credentials."
+        raise PipxError(msg)
+    env["PIPX_PRIVATE_PIP_ARGS"] = json.dumps(cmd[3:])
+    # Load only pipx's two stdlib-only modules from its installation, including when pipx runs as a zipapp.
+    cmd[1:] = [
+        "-c",
+        """\
+import sys
+if sys.path[:1] == [""]:
+    del sys.path[0]
+from types import ModuleType
+package = ModuleType("_pipx_installer")
+package.__path__ = [sys.argv.pop(1)]
+sys.modules[package.__name__] = package
+import runpy
+runpy.run_module("_pipx_installer._private_pip", run_name="__main__", alter_sys=True)
+""",
+        str(Path(__file__).parent),
+    ]
 
 
 def _run_streaming_subprocess(
@@ -286,6 +328,7 @@ def _run_streaming_subprocess(
                 lambda: subprocess.Popen(
                     cmd,
                     env=env,
+                    umask=0o077 if _PRIVATE_INSTALL_DIR.get() is not None else -1,
                     stdin=subprocess.DEVNULL,
                     stdout=channels["stdout"].child if capture_stdout else None,
                     stderr=channels["stderr"].child if capture_stderr else None,
@@ -455,6 +498,7 @@ def _run_captured(
         lambda: subprocess.Popen(
             cmd_str_list,
             env=env,
+            umask=0o077 if _PRIVATE_INSTALL_DIR.get() is not None else -1,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if capture_stdout else None,
             stderr=subprocess.PIPE if capture_stderr or hold_stderr else None,
@@ -482,6 +526,20 @@ def _run_captured(
         _without_terminal_escapes(stdout),
         None if hold_stderr else _without_terminal_escapes(stderr),
     )
+
+
+def _site_packages_from_probe(venv: Path, output: str) -> list[Path] | None:
+    with suppress(OSError, RuntimeError, ValueError):  # decoding or resolving malformed paths can fail
+        match json.loads(output):
+            case [str(purelib), str(platlib)] if (purelib_path := Path(purelib)).is_absolute() and (
+                platlib_path := Path(platlib)
+            ).is_absolute():
+                root: Final[Path] = venv.resolve()
+                resolved_purelib, resolved_platlib = purelib_path.resolve(), platlib_path.resolve()
+                if resolved_purelib.parent.is_relative_to(root) and resolved_platlib.parent.is_relative_to(root):
+                    # Some layouts point both scheme names at the same directory through symlinks.
+                    return [purelib_path] if resolved_purelib == resolved_platlib else [purelib_path, platlib_path]
+    return None
 
 
 @contextmanager
@@ -516,9 +574,24 @@ def subprocess_post_check(completed_process: subprocess.CompletedProcess[str], *
     raise PipxError(msg)
 
 
+@contextmanager
+def private_installer_staging(directory: Path | None) -> Generator[None]:
+    """Place installer temporary files inside an owner-only directory.
+
+    :param directory: the private staging directory, or None to restore ordinary installer permissions.
+    :yields: while installer subprocesses use the directory.
+    """
+    token: Final[Token[Path | None]] = _PRIVATE_INSTALL_DIR.set(directory)
+    try:
+        yield
+    finally:
+        _PRIVATE_INSTALL_DIR.reset(token)
+
+
 __all__ = [
     "exec_app",
     "get_site_packages",
+    "private_installer_staging",
     "run_pypackage_bin",
     "run_subprocess",
     "stream_subprocess_stdout_to_stderr",

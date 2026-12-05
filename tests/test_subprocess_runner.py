@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import gc
+import hashlib
+import json
 import logging
 import os
 import signal
@@ -596,6 +598,47 @@ def test_get_site_packages_asks_the_interpreter_when_the_layout_is_ambiguous(tmp
     assert get_site_packages(interpreter) == [purelib, platlib][: len(distinct_dirs)]
 
 
+def test_get_site_packages_preserves_distinct_paths_from_the_scheme(tmp_path: Path, mocker: MockerFixture) -> None:
+    interpreter: Final[Path] = tmp_path / "bin" / "python"
+    paths: Final[list[Path]] = [tmp_path / "àéîöü" / "purelib", tmp_path / "platlib"]
+    mocker.patch(
+        "pipx.subprocess_runner.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess([], 0, json.dumps(list(map(str, paths))), ""),
+    )
+
+    assert get_site_packages(interpreter) == paths
+
+
+@pytest.mark.parametrize(
+    ("status", "output"),
+    [
+        pytest.param(1, ["{env}/purelib", "{env}/platlib"], id="failed-probe"),
+        pytest.param(0, [], id="no-paths"),
+        pytest.param(0, ["{env}/purelib"], id="missing-platlib"),
+        pytest.param(0, ["purelib", "platlib"], id="relative-paths"),
+        pytest.param(0, ["{env}/purelib", "{other}/platlib"], id="outside-environment"),
+    ],
+)
+def test_get_site_packages_refuses_unusable_probe_results(
+    tmp_path: Path, mocker: MockerFixture, status: int, output: list[str]
+) -> None:
+    env: Final[Path] = tmp_path / "env"
+    interpreter: Final[Path] = env / "bin" / "python"
+    mocker.patch(
+        "pipx.subprocess_runner.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(
+            [], status, json.dumps([path.format(env=env, other=tmp_path) for path in output]), ""
+        ),
+    )
+
+    with pytest.raises(PipxError) as error:
+        get_site_packages(interpreter)
+
+    assert error.value.raw_message == f"Could not determine site-packages for {interpreter}."
+
+
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
@@ -621,6 +664,58 @@ def test_subprocess_post_check_reports_failed_command_without_credentials(args: 
         subprocess_post_check(subprocess.CompletedProcess(args, 1, "", ""))
 
     assert error.value.raw_message == expected
+
+
+def test_pip_loads_private_arguments_inside_the_installer(tmp_path: Path) -> None:
+    # A local stand-in records what the installer receives without contacting a package index.
+    (tmp_path / "pip.py").write_text(
+        "import hashlib, json, os, sys\n"
+        "print(json.dumps([sys.argv[1:-1], hashlib.sha256(sys.argv[-1].encode()).hexdigest(), "
+        "'PIPX_PRIVATE_PIP_ARGS' in os.environ]))",
+        encoding="utf-8",
+    )
+    url: Final[str] = "https://demo:fixture@example.invalid/git+artifacts/simple"
+    args: Final[list[str]] = ["list", "--index-url", url]
+    process = run_subprocess([sys.executable, "-m", "pip", *args], env_overrides={"PYTHONPATH": str(tmp_path)})
+    assert (process.returncode, url in process.args, json.loads(process.stdout)) == (
+        0,
+        False,
+        [
+            ["list", "--index-url"],
+            hashlib.sha256(url.encode()).hexdigest(),
+            False,
+        ],
+    )
+
+
+@pytest.mark.parametrize("version", ["23.3.2", "26.2.2"])
+def test_private_index_reaches_the_bundled_pip_resolver(version: str, package_cache_dir: Path) -> None:
+    index: Final[str] = "https://example.invalid/simple?token=fixture"
+    process = run_subprocess(
+        [sys.executable, "-m", "pip", "install", "--no-index", "--index-url", index, "pip>=22"],
+        env_overrides={"PYTHONPATH": str(package_cache_dir / f"pip-{version}-py3-none-any.whl")},
+    )
+    assert (process.returncode, "Requirement already satisfied: pip>=22" in process.stdout, index in process.args) == (
+        0,
+        True,
+        False,
+    )
+
+
+def test_pip_refuses_to_forward_private_urls_to_a_second_interpreter() -> None:
+    url: Final[str] = "https://index.invalid/simple?token=fixture"
+    process = run_subprocess([sys.executable, "-m", "pip", "--python", sys.executable, "list", "--index-url", url])
+
+    assert (process.returncode != 0, "Use a credential helper" in process.stderr, url in process.stderr) == (
+        True,
+        True,
+        False,
+    )
+
+
+def test_pip_refuses_embedded_vcs_credentials() -> None:
+    with pytest.raises(PipxError, match="version control credential helper"):
+        run_subprocess([sys.executable, "-m", "pip", "install", "demo @ git+https://demo:fixture@example.invalid/repo"])
 
 
 @pytest.mark.parametrize("stream", [pytest.param("stdout", id="stdout"), pytest.param("stderr", id="stderr")])

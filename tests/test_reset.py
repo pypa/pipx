@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import app_name, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, app_name, run_pipx_cli
 from pipx import paths
 from pipx.paths import CTX
 
@@ -88,6 +88,16 @@ def test_reset_dry_run_lists_what_it_would_remove(
         f"Would remove {CTX.venvs}" in reported,
         f"Would remove {CTX.bin_dir / app_name('pycowsay')}" in reported,
     ) == (True, True)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_dry_run_omits_resources_in_a_writable_directory(capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.bin_dir.chmod(0o777)
+    assert not run_pipx_cli(["reset", "--dry-run", "--output", "json"])
+
+    removed = json.loads(capsys.readouterr().out)["data"]["removed"]
+    assert (str(CTX.venvs) in removed, str(CTX.bin_dir / app_name("pycowsay")) in removed) == (True, False)
 
 
 @pytest.mark.usefixtures("installed_pycowsay")

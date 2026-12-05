@@ -9,7 +9,6 @@ __lazy_modules__ = [
     "functools",
     "packaging.requirements",
     "packaging.utils",
-    "packaging.version",
     "pathlib",
     "pipx.commands.common",
     "pipx.commands.install",
@@ -22,6 +21,7 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
+    "pipx.replay_constraints",
     "pipx.script",
     "pipx.shared_libs",
     "pipx.subprocess_runner",
@@ -42,7 +42,6 @@ from typing import TYPE_CHECKING, Final
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
-from packaging.version import Version
 
 from pipx.commands.common import (
     defer_post_install_actions,
@@ -56,7 +55,7 @@ from pipx.commands.common import (
 )
 from pipx.commands.install import install as install_package
 from pipx.commands.outdated import inspect_outdated
-from pipx.commands.reinstall import reinstall
+from pipx.commands.reinstall import RebuildPublication, reinstall
 from pipx.commands.transaction import (
     find_reinstall_backup,
     is_unfinished,
@@ -81,10 +80,12 @@ from pipx.package_specifier import (
     installs_editable,
     parse_specifier_for_upgrade,
     valid_pypi_name,
+    validate_recorded_source,
     with_recorded_index,
 )
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import add_replay_constraints, preserve_injection_sources, verify_injection_dependencies
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.script import is_script_spec
 from pipx.shared_libs import SHARED_LIBS
@@ -234,6 +235,7 @@ def _repaired_venv(
                     python=base_python,
                     verbose=options.verbose,
                     backend=options.backend,
+                    prefer_recorded_injections=False,
                     # the rebuild installs what the upgrade then keeps, so it obeys the upgrade's index and cooldown
                     pip_args=options.pip_args,
                     cooldown=options.cooldown,
@@ -295,17 +297,39 @@ def _upgrade_venv_packages(
         else main_package.pip_args
     )
 
+    check_injections: Final[bool] = upgrading and bool(venv.pipx_metadata.injected_packages)
     rollback: Final[bool] = upgrading and (
-        runs_from_venv(venv.root) or any(package.expected_apps for package in venv.package_metadata.values())
+        check_injections
+        or runs_from_venv(venv.root)
+        or any(package.expected_apps for package in venv.package_metadata.values())
+    )
+    publication: Final[RebuildPublication | None] = (
+        RebuildPublication.capture(venv, CTX.bin_dir, CTX.man_dir)
+        if rollback and venv.pipx_metadata.exposure_enabled
+        else None
     )
     with (
-        preserve_venv(venv.root, enabled=rollback),
+        preserve_venv(venv.root, enabled=rollback) as backup,
         marked_unfinished(venv.root),
         defer_post_install_actions(enabled=rollback),
     ):
-        return _upgrade_packages(
+        results: Final[tuple[_PackageUpgradeResult, ...]] = _upgrade_packages(
             venv, main_pip_args, options, packages_to_upgrade=packages_to_upgrade, main_specifier=main_specifier
         )
+        if check_injections:
+            verify_injection_dependencies(venv)
+        if publication is not None:
+            packages: Final[list[str]] = [
+                name
+                for result in results
+                if result.status in {_UpgradeStatus.UPGRADED, _UpgradeStatus.UNCHANGED}
+                and (
+                    (name := result.package.removesuffix(result.suffix)) in (packages_to_upgrade or ())
+                    or packages_to_upgrade is None
+                )
+            ]
+            publication.commit(backup, venv, packages, force_packages=set(packages) if options.force else set())
+        return results
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -348,14 +372,17 @@ def _upgrade_packages(
         set(package_names) if packages_to_upgrade is None else set(package_names).intersection(packages_to_upgrade)
     )
     # checked before the cooldown write and the first upgrade, so a refused source changes nothing
-    selected_pip_args: Final[dict[str, list[str]]] = {
-        package_name: main_pip_args
-        if package_name == venv.main_package_name
-        else with_recorded_index(
-            options.pip_args, venv.package_metadata[package_name].pip_args, venv.root, venv.backend_name
+    selected_pip_args: Final[dict[str, list[str]]] = {}
+    packages = venv.package_metadata
+    for name in selected:
+        package = packages[name]
+        if not package.pinned:
+            validate_recorded_source(package.package_or_url, venv.root)
+        selected_pip_args[name] = (
+            main_pip_args
+            if name == venv.main_package_name
+            else with_recorded_index(options.pip_args, package.pip_args, venv.root, venv.backend_name)
         )
-        for package_name in selected
-    }
     cooldown_days: Final[int | None] = options.cooldown.days
     venv.check_upgrade_cutoffs(selected_pip_args, cooldown_days)
     if cooldown_days is not None:
@@ -404,12 +431,14 @@ def _upgrade_selected_packages(
                 results.append(_package_result(venv, package_name, status))
                 continue
             results.append(
-                _upgrade_package(venv, package_name, selected_pip_args[package_name], options, constraint_file)
+                _upgrade_package(
+                    venv,
+                    package_name,
+                    selected_pip_args[package_name],
+                    options,
+                    constraint_file if package_name == venv.main_package_name else None,
+                )
             )
-            if constraint_file is not None and package_name == venv.main_package_name and len(selected_pip_args) > 1:
-                # An injected package's resolver must keep the main version selected by this upgrade.
-                version: Final[Version] = Version(venv.pipx_metadata.main_package.package_version)
-                constraint_file.write_text(f"{package_name}==={version}\n", encoding="utf-8")
     return tuple(results)
 
 
@@ -457,16 +486,22 @@ def _upgrade_package(
         raise PipxError(msg)
     previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir)
     cooldown_days: Final[int | None] = options.cooldown.days
-    venv.upgrade_package(
-        package_name,
-        package_spec,
-        pip_args,
-        exposure=package_metadata.exposure,
-        is_main_package=is_main,
-        upgrade_only_pip_args=None if constraint_file is None else ["--constraint", str(constraint_file)],
-        expected_apps=package_metadata.expected_apps,
-        cooldown_days=cooldown_days if cooldown_days is not None else package_metadata.cooldown_days,
-    )
+    with preserve_injection_sources(
+        venv, package_name, enabled=bool(venv.pipx_metadata.injected_packages)
+    ) as protected:
+        constraints: Final[list[str]] = []
+        add_replay_constraints(constraints, constraint_file)
+        add_replay_constraints(constraints, protected)
+        venv.upgrade_package(
+            package_name,
+            package_spec,
+            pip_args,
+            exposure=package_metadata.exposure,
+            is_main_package=is_main,
+            upgrade_only_pip_args=constraints,
+            expected_apps=package_metadata.expected_apps,
+            cooldown_days=cooldown_days if cooldown_days is not None else package_metadata.cooldown_days,
+        )
 
     upgraded_metadata: Final[PackageInfo] = venv.package_metadata[package_name]
     validate_expected_apps(venv, package_name, upgraded_metadata.expected_apps)

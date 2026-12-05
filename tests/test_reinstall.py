@@ -27,13 +27,15 @@ from harness import (
     write_wheel,
 )
 from package_info import PKG
-from pipx import paths, venv_inspect
+from pipx import paths
 from pipx.commands import common, transaction
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import ReplaySource, bind_replay_sources, replay_source_args, replay_source_constraint
 from pipx.trash import rmdir
-from pipx.util import get_venv_paths
+from pipx.util import PipxError, get_venv_paths
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -47,6 +49,50 @@ if TYPE_CHECKING:
 def test_reinstall() -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    ("source", "target", "command"),
+    [
+        pytest.param(("uv", "--default-index"), ("pip", "--index-url"), ["reinstall", "pycowsay"], id="uv-to-pip"),
+        pytest.param(
+            ("pip", "--progress-bar off --index-url"), ("uv", "--default-index"), ["reinstall-all"], id="pip-to-uv"
+        ),
+    ],
+)
+def test_reinstall_translates_indexes_when_changing_backends(
+    pipx_local_pypiserver: str, *, source: tuple[str, str], target: tuple[str, str], command: list[str]
+) -> None:
+    source_backend, source_option = source
+    pip_args: Final[str] = f"--pip-args={source_option} {pipx_local_pypiserver}"
+    assert not run_pipx_cli(["install", "--backend", source_backend, "pycowsay", pip_args])
+    assert not run_pipx_cli(["inject", "pycowsay", "isort", pip_args])
+
+    target_backend, target_option = target
+    assert not run_pipx_cli([*command, "--backend", target_backend])
+
+    recorded: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    assert (recorded.backend, recorded.main_package.pip_args, recorded.injected_packages["isort"].pip_args) == (
+        target_backend,
+        [target_option, pipx_local_pypiserver],
+        [target_option, pipx_local_pypiserver],
+    )
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_refuses_untranslatable_uv_configuration(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "--backend", "uv", "--pip-args=--no-config", "pycowsay"])
+    metadata: Final[Path] = CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME
+    recorded: Final[bytes] = metadata.read_bytes()
+    capsys.readouterr()
+
+    assert run_pipx_cli(["reinstall", "--backend", "pip", "pycowsay"]) == 1
+
+    assert "recorded index option --no-config has no pip equivalent" in " ".join(capsys.readouterr().err.split())
+    assert metadata.read_bytes() == recorded
 
 
 @pytest.fixture
@@ -84,7 +130,7 @@ def test_rebuild_keeps_preinstalled_package(preinstalled_app: tuple[Path, Path],
     assert _recorded_preinstall() == expected
 
 
-def _recorded_preinstall() -> tuple[list[str], list[str]]:
+def _recorded_preinstall() -> tuple[list[str], list[str] | None]:
     return (
         sorted(path.name for path in (CTX.venvs / "acme-app").rglob("acme_toolkit-*.dist-info")),
         PipxMetadata(CTX.venvs / "acme-app").main_package.preinstall_packages,
@@ -129,12 +175,79 @@ def test_reinstall_refuses_changeable_preinstall_source(
     preinstalled_app: tuple[Path, Path], mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
     toolkit, _application = preinstalled_app
-    mocker.patch("pipx.package_specifier.changeable_by_others", autospec=True, return_value=toolkit)
+    mocker.patch(
+        "pipx.package_specifier.changeable_by_others",
+        autospec=True,
+        side_effect=lambda path: toolkit if path == toolkit else None,
+    )
 
     assert run_pipx_cli(["reinstall", "acme-app"]) == 1
 
     assert "refusing to replay a preinstall source another account can change" in capsys.readouterr().err
     assert _recorded_preinstall() == (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())])
+
+
+def test_legacy_rebuild_requires_original_preinstall_sources(
+    preinstalled_app: tuple[Path, Path], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    toolkit, _application = preinstalled_app
+    record = CTX.venvs / "acme-app" / PIPX_INFO_FILENAME
+    metadata = json.loads(record.read_text(encoding="utf-8"))
+    del metadata["main_package"]["preinstall_packages"]
+    metadata["pipx_metadata_version"] = "0.12"
+    record.write_text(json.dumps(metadata), encoding="utf-8")
+
+    assert run_pipx_cli(["reinstall", "acme-app"]) == 1
+    assert ("this record has no preinstall history" in capsys.readouterr().err, _recorded_preinstall()) == (
+        True,
+        (["acme_toolkit-1.0.dist-info"], None),
+    )
+
+    assert not run_pipx_cli(["list", "--json"])
+    snapshot = json.loads(capsys.readouterr().out)
+    snapshot["venvs"]["acme-app"]["metadata"]["main_package"]["preinstall_packages"] = [str(toolkit)]
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+    assert not run_pipx_cli(["install-all", "--force", str(path)])
+    assert _recorded_preinstall() == (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())])
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["reinstall", "pycowsay"], id="reinstall"),
+        pytest.param(["install", "--force", "pycowsay"], id="force"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_rebuild_requires_a_protected_recorded_lock(
+    make_pylock: Callable[[str, str], Path], capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    lock = make_pylock("pycowsay", "0.0.0.2")
+    assert not run_pipx_cli(["install", "--lock", str(lock), "pycowsay"])
+    lock.chmod(0o660)
+    assert run_pipx_cli(command) == 1
+    assert (
+        "refusing to replay a recorded source" in capsys.readouterr().err,
+        (CTX.bin_dir / app_name("pycowsay")).is_file(),
+    ) == (True, True)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("command", ["reinstall", "upgrade"])
+def test_replay_requires_a_protected_local_app(
+    preinstalled_app: tuple[Path, Path], capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    toolkit, application = preinstalled_app
+    application.chmod(0o660)
+
+    assert run_pipx_cli([command, "acme-app"]) == 1
+
+    assert (str(application) in capsys.readouterr().err, _recorded_preinstall()) == (
+        True,
+        (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())]),
+    )
 
 
 @pytest.mark.usefixtures("preinstalled_app")
@@ -240,6 +353,26 @@ def test_reinstall_refuses_recorded_find_links_writable_by_others(
     )
 
 
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("option", ["--find-links", "--index-url", "--cert"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_checks_the_original_recorded_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
+    (source := tmp_path / "source").mkdir()
+    (directory := tmp_path / "links").mkdir()
+    (alias := directory / "local-source").symlink_to(source, target_is_directory=True)
+    metadata = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(metadata.main_package, pip_args=[option, str(alias)])
+    metadata.write()
+    directory.chmod(0o770)
+
+    assert run_pipx_cli(["reinstall", "pycowsay"]) == 1
+
+    assert f"another account can change {directory}" in capsys.readouterr().err
+
+
 @pytest.fixture
 def shared_find_links(
     pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
@@ -304,6 +437,138 @@ def test_reinstall_self_failure_imports_from_the_restored_venv(running_venv: Pat
     assert run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
     assert importlib.import_module("running_probe.late").VALUE == "old"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_private_script_with_dependent_injection(inline_script: Path, backend: str) -> None:
+    inline_script.chmod(0o600)
+    assert not run_pipx_cli(["install", "--backend", backend, "--app", "greet", str(inline_script)])
+    wheel = write_wheel(inline_script.parent, "plug", "1.0", ("greet",))
+    assert not run_pipx_cli(["inject", "greet", str(wheel)])
+
+    assert not run_pipx_cli(["reinstall", "greet"])
+
+    environment = CTX.venvs / "greet"
+    metadata = PipxMetadata(environment)
+    (installed,) = environment.glob("**/_pipx_script_greet/_script.py")
+    assert (
+        metadata.main_package.package_or_url,
+        metadata.main_package.expected_apps,
+        metadata.injected_packages["plug"].package_or_url,
+        installed.read_bytes(),
+        installed.stat().st_mode & 0o077,
+        environment.stat().st_mode & 0o077,
+    ) == (str(inline_script), ["greet"], str(wheel), inline_script.read_bytes(), 0, 0)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_private_injected_script_with_dependent_package(
+    inline_script: Path, empty_project_wheel: Path, backend: str
+) -> None:
+    inline_script.chmod(0o600)
+    assert not run_pipx_cli(["install", "--backend", backend, str(empty_project_wheel)])
+    wheel = write_wheel(inline_script.parent, "plug", "1.0", ("hello",))
+    assert not run_pipx_cli(["inject", "empty-project", str(inline_script), str(wheel)])
+
+    assert not run_pipx_cli(["reinstall", "empty-project"])
+
+    environment = CTX.venvs / "empty-project"
+    records = PipxMetadata(environment).injected_packages
+    (installed,) = environment.glob("**/_pipx_script_hello/_script.py")
+    assert (records["hello"].package_or_url, records["plug"].package_or_url, installed.stat().st_mode & 0o077) == (
+        str(inline_script),
+        str(wheel),
+        0,
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("backend", "option"), [pytest.param("pip", "--report", id="pip"), pytest.param("uv", "--target", id="uv")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_replay_private_script_refuses_a_consumer_output_override(
+    inline_script: Path, backend: str, option: str
+) -> None:
+    inline_script.chmod(0o600)
+    assert not run_pipx_cli(["install", "--backend", backend, str(inline_script)])
+    venv = Venv(CTX.venvs / "hello")
+    output = inline_script.parent / "installer-output"
+    wheel = write_wheel(inline_script.parent, "plug", "1.0", ("hello",))
+    with bind_replay_sources(venv.root, [ReplaySource("hello", str(inline_script), [], None)], None):
+        args = replay_source_args(venv, "plug", [option, str(output)])
+        with pytest.raises(PipxError, match=f"Cannot use {option} when installing a private script"):
+            venv.install_unmanaged_packages([str(wheel)], args, None)
+    assert not output.exists()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_injections_with_cyclic_dependencies(tmp_path: Path) -> None:
+    tool = write_wheel(tmp_path, "tool", "1")
+    first = write_wheel(tmp_path, "first", "1", ("second==2",))
+    second = write_wheel(tmp_path, "second", "2", ("first==1",))
+    assert not run_pipx_cli(["install", str(tool)])
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        str(first),
+        str(second),
+        f"--pip-args=--no-index --find-links='{tmp_path}'",
+    ])
+    environment = CTX.venvs / "tool"
+    (before := environment / "before-reinstall").touch()
+
+    assert not run_pipx_cli(["reinstall", "tool"])
+
+    records = PipxMetadata(environment).injected_packages
+    assert (
+        before.exists(),
+        {name: (record.package_version, record.package_or_url) for name, record in records.items()},
+    ) == (False, {"first": ("1", str(first)), "second": ("2", str(second))})
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        pytest.param(
+            "plug @ https://packages.invalid/${WHEEL}/plug.tar.gz",
+            "Use an explicit wheel URL",
+            id="unexpanded-variable",
+        ),
+        pytest.param(
+            "plug @ https://user:sample@packages.invalid/plug.tar.gz", "Use a credential helper", id="credentials"
+        ),
+    ],
+)
+def test_replay_refuses_unresolved_or_credentialed_sources(
+    installed_pycowsay: Path, tmp_path: Path, spec: str, message: str
+) -> None:
+    with pytest.raises(PipxError, match=message) as error:
+        replay_source_constraint(Venv(installed_pycowsay), ReplaySource("plug", spec, [], None), spec, tmp_path)
+    assert "sample" not in str(error.value)
+
+
+def test_replay_rejects_invalid_recorded_distribution_name(installed_pycowsay: Path) -> None:
+    venv = Venv(installed_pycowsay)
+    with (
+        bind_replay_sources(venv.root, [ReplaySource("plug?", "plug", [], None)], None),
+        pytest.raises(PipxError, match="without a valid distribution name"),
+    ):
+        replay_source_args(venv, None, [])
+
+
+def test_locked_environment_rejects_a_separate_injection(tmp_path: Path) -> None:
+    lock = tmp_path / "tool.lock"
+    with (
+        pytest.raises(PipxError, match="Cannot replay injections into locked environment tool") as error,
+        bind_replay_sources(tmp_path / "tool", [ReplaySource("plug", "plug", [], None)], lock),
+    ):
+        pytest.fail("replay started before the lock was checked")
+    assert lock.name in str(error.value)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -389,24 +654,13 @@ def test_reinstall_nonexistent(capsys: pytest.CaptureFixture[str]) -> None:
     assert "Nothing to reinstall for nonexistent" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("metadata_version", PIPX_METADATA_LEGACY_VERSIONS)
+@pytest.mark.parametrize("metadata_version", [version for version in PIPX_METADATA_LEGACY_VERSIONS if version])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_legacy_venv(metadata_version: str | None) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     mock_legacy_venv("pycowsay", metadata_version=metadata_version)
 
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
-
-
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_reinstall_legacy_venv_inspects_once_for_resources(mocker: MockerFixture) -> None:
-    assert not run_pipx_cli(["install", "pycowsay"])
-    mock_legacy_venv("pycowsay")
-    run_subprocess: Final[MockType] = mocker.spy(venv_inspect, "run_subprocess")
-
-    assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
-
-    assert ((CTX.bin_dir / app_name("pycowsay")).exists(), run_subprocess.call_count) == (True, 2)
 
 
 def _record_from_newer_pipx(venv_dir: Path) -> None:
@@ -437,6 +691,7 @@ def _killed_while_creating(venv_dir: Path) -> None:
     "lose_record",
     [
         pytest.param(_record_from_newer_pipx, id="record-from-newer-pipx"),
+        pytest.param(lambda root: (root / PIPX_INFO_FILENAME).unlink(), id="missing"),
         pytest.param(_killed_before_recording, id="killed-before-recording"),
         pytest.param(_killed_before_installing, id="killed-before-installing"),
         pytest.param(_killed_while_creating, id="killed-while-creating"),
@@ -465,6 +720,34 @@ def test_reinstall_refuses_to_guess_source_of_unrecorded_venv(
         install.called,
         (CTX.venvs / "pycowsay").is_dir(),
     ) == (True, False, True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["reinstall", "pycowsay"], id="reinstall"),
+        pytest.param(["repair", "pycowsay"], id="repair"),
+        pytest.param(["install", "--force", "pycowsay"], id="install-force"),
+        pytest.param(["runpip", "pycowsay", "list"], id="runpip"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_old_interrupted_install_requires_the_original_source(
+    command: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    root: Final[Path] = CTX.venvs / "pycowsay"
+    record: Final[Path] = root / PIPX_INFO_FILENAME
+    original: Final[bytes] = record.read_bytes()
+    (root / "pipx_unfinished").touch()
+    capsys.readouterr()
+
+    assert run_pipx_cli(command) == 1
+
+    assert (
+        "installation record cannot be verified" in " ".join(capsys.readouterr().err.split()),
+        record.read_bytes(),
+    ) == (True, original)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -534,7 +817,7 @@ def test_reinstall_keeps_a_file_it_did_not_expose(
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_reinstall_refreshes_a_stale_copy_it_exposed(
+def test_reinstall_keeps_an_edited_copy(
     dotted_app_wheel: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, home_depth: int
 ) -> None:
     monkeypatch.setattr(paths, "OVERRIDE_PIPX_HOME", CTX.home.joinpath(*["h" * 200] * home_depth))
@@ -542,12 +825,12 @@ def test_reinstall_refreshes_a_stale_copy_it_exposed(
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     assert not run_pipx_cli(["install", str(dotted_app_wheel)])
     exposed: Final[Path] = CTX.bin_dir / app_name("tool3.12")
-    exposed.write_bytes(exposed.read_bytes() + b"# stale\n")
+    edited: Final[bytes] = exposed.read_bytes() + b"# edited\n"
+    exposed.write_bytes(edited)
 
     assert not run_pipx_cli(["reinstall", "foo-bar-x"])
 
-    # Windows launchers embed their build time, so compare with the launcher this reinstall wrote
-    assert exposed.read_bytes() == (get_venv_paths(CTX.venvs / "foo-bar-x")[0] / exposed.name).read_bytes()
+    assert exposed.read_bytes() == edited
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -557,7 +840,8 @@ def test_reinstall_refreshes_its_own_stale_copy_quietly(
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     assert not run_pipx_cli(["install", str(dotted_app_wheel)])
     exposed: Final[Path] = CTX.bin_dir / app_name("tool3.12")
-    exposed.write_bytes(exposed.read_bytes() + b"# stale\n")
+    source: Final[Path] = get_venv_paths(CTX.venvs / "foo-bar-x")[0] / exposed.name
+    source.write_bytes(source.read_bytes() + b"# stale\n")
     caplog.clear()
 
     assert not run_pipx_cli(["reinstall", "foo-bar-x"])
@@ -920,7 +1204,7 @@ def test_reinstall_preserves_short_editable_option_with_overrides(
 ) -> None:
     assert not run_pipx_cli(["install", "--pip-args=-e", specifier(empty_project)])
     installed = CTX.venvs / "empty-project"
-    (marker := installed / "pipx_unfinished").touch()
+    (marker := installed / "pipx_unfinished_v2").touch()
 
     assert not run_pipx_cli(["upgrade-all", f"--pip-args={pip_args}"])
 
@@ -1255,6 +1539,8 @@ class _InterruptedPublication:
 
 
 def test_reinstall_finishes_publication_after_interruption(interrupted_publication: _InterruptedPublication) -> None:
+    planned = transaction.reinstall_metadata(CTX.venvs / "empty-project").main_package.resources.apps
+    assert set(planned) == {app_name("empty-project"), interrupted_publication.new_launcher.name}
     assert not run_pipx_cli(["install", str(interrupted_publication.project)])
 
     assert (
@@ -1279,6 +1565,32 @@ def test_reinstall_recovery_preserves_link_changed_after_interruption(
     assert not run_pipx_cli(["install", str(interrupted_publication.project)])
 
     assert (launcher.readlink(), list(CTX.trash.iterdir())) == (replacement, [])
+
+
+@pytest.mark.parametrize(
+    "interrupted_publication", [pytest.param(("after-exposure", True), id="after-exposure")], indirect=True
+)
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("packages", ["removed-plugin"], id="absent-package"),
+        pytest.param("replacements", [], id="malformed-replacements"),
+    ],
+)
+def test_reinstall_keeps_backup_for_an_invalid_publication_plan(
+    interrupted_publication: _InterruptedPublication, field: str, value: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    (backup,) = CTX.trash.glob("*-pipx-recovery")
+    record: Final[Path] = transaction.reinstall_publication_path(backup)
+    plan = json.loads(record.read_text(encoding="utf-8"))
+    plan[field] = value
+    record.write_text(json.dumps(plan), encoding="utf-8")
+
+    assert run_pipx_cli(["pin", "empty-project"]) == 1
+
+    error: Final[str] = " ".join(capsys.readouterr().err.split())
+    assert ("Could not finish publishing empty-project." in error, backup.is_dir()) == (True, True)
+    assert file_or_symlink(interrupted_publication.old_launcher)
 
 
 def test_reinstall_publication_stays_pending_if_its_bin_directory_changed(

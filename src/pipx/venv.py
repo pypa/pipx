@@ -5,6 +5,7 @@ from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "contextlib",
     "dataclasses",
     "packaging.utils",
     "pathlib",
@@ -15,7 +16,6 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.pipx_metadata_file",
     "pipx.redact",
-    "pipx.replay_constraints",
     "pipx.requires_python",
     "pipx.script",
     "pipx.shared_libs",
@@ -28,9 +28,10 @@ __lazy_modules__ = [
 import logging
 import stat
 import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator, Iterable, Iterator, Mapping, Sequence
@@ -42,12 +43,13 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
 
     from pipx.backends import Backend, OutdatedPackage
+    from pipx.result import JsonValue
     from pipx.venv_inspect import VenvMetadata
 
 from packaging.utils import InvalidName, canonicalize_name
 from packaging.version import Version
 
-from pipx.backends import PIP
+from pipx.backends import UV
 from pipx.backends.pip import subprocess_post_check_handle_pip_error
 from pipx.backends.registry import (
     assert_not_pip_under_uv,
@@ -70,6 +72,7 @@ from pipx.package_specifier import (
     replace_index_options,
     source_without_extras,
     valid_pypi_name,
+    validate_wheel_source_name,
     with_editable_pip_args,
     with_installer_options,
     without_editable_pip_args,
@@ -77,9 +80,8 @@ from pipx.package_specifier import (
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
-from pipx.replay_constraints import add_replay_constraints
 from pipx.requires_python import IncompatiblePythonError, rejected_constraint
-from pipx.script import installable_script, local_script
+from pipx.script import installable_script, local_script, script_installer_args
 from pipx.shared_libs import (
     DISABLE_SHARED_LIBS_AUTO_UPGRADE,
     SHARED_LIBS,
@@ -99,6 +101,7 @@ from pipx.util import (
 from pipx.wrap import pipx_wrap
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_VCS_PREFIXES: Final[tuple[str, ...]] = ("bzr+", "git+", "hg+", "svn+")
 _BACKEND_METADATA_VERSION: Final[Version] = Version("0.6")
 
 # keyed on the full path so a global and a user venv of one name stay apart; kept for the session because
@@ -390,10 +393,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         if self.uses_shared_libs or self._backend.name == "uv":
             return
         with self.pipx_metadata.preserved():
-            self.backend.upgrade_packaging_libraries(self._installer_python, pip_args)
+            self.backend.upgrade_packaging_libraries(self.installer_python, pip_args)
 
     @property
-    def _installer_python(self) -> Path:
+    def installer_python(self) -> Path:
+        """The validated environment interpreter to pass to installers.
+
+        :raises PipxError: when the interpreter or environment cannot be trusted.
+        """
         self._validate_python_trust()
         # without pyvenv.cfg the venv's python link starts the base interpreter, and the installer would write there
         if not (self.root / "pyvenv.cfg").is_file():
@@ -442,7 +449,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             _LOGGER.info("Uninstalling %s", package)
         names: Final[str] = ", ".join(packages)
         # resolved outside the try, which would replace the reason with a generic "Error uninstalling"
-        venv_python: Final[Path] = self._installer_python
+        venv_python: Final[Path] = self.installer_python
         try:
             with animate(f"uninstalling {names}", do_animation=self.do_animation), self.pipx_metadata.preserved():
                 self.backend.uninstall(
@@ -471,6 +478,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         is_main_package: bool,
         replay_constraints: Path | None = None,
         install_only_pip_args: list[str] | None = None,
+        injection: bool = False,
         expected_apps: Sequence[str] | None = None,
         lock_file: Path | None = None,
         pinned: bool | None = None,
@@ -487,6 +495,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param is_main_package: whether it is the environment's main package.
         :param replay_constraints: transient constraints for the versions pinned in a replay.
         :param install_only_pip_args: extra arguments for this install only.
+        :param injection: whether to preserve other managed distributions while replacing the named one.
         :param expected_apps: the apps the package must provide, or None to check nothing.
         :param lock_file: the lock file the package is installed from.
         :param pinned: whether to pin the package, or None to keep its state.
@@ -499,6 +508,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :raises IncompatiblePythonError: when the package needs another Python than the environment's.
         :raises InstalledNameMismatchError: when the installed name differs from the one requested.
         """
+        from pipx.replay_constraints import (  # ruff:ignore[import-outside-top-level]  # loads the wheel resolver
+            add_replay_constraints,
+            preserve_injection_sources,
+            replay_installer_args,
+            replay_source_args,
+            replay_target_spec,
+        )
+
         recorded_cooldown_days: Final[int | None] = cooldown_days
         if lock_file is not None:
             cooldown_days = None
@@ -508,11 +525,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         # a user can pass a package name that does not match the one in the URL
         package_or_url = fix_package_name(package_or_url, package_name)
         package_or_url, pip_args = parse_specifier_for_install(package_or_url, pip_args)
-        force_main_only: Final[bool] = bool(preinstall_packages) and install_only_pip_args == ["--force-reinstall"]
-        install_pip_args: Final[list[str]] = self._with_cooldown(
-            pip_args if force_main_only else [*(install_only_pip_args or []), *pip_args], cooldown_days
-        )
-        add_replay_constraints(install_pip_args, replay_constraints)
+        bound_args = replay_source_args(self, package_name, pip_args) if lock_file is None else pip_args
+        force_target_only: Final[bool] = (
+            bool(preinstall_packages) or injection or bound_args is not pip_args
+        ) and install_only_pip_args == ["--force-reinstall"]
+        install_args: list[str] = [*(() if force_target_only else install_only_pip_args or ()), *bound_args]
+        if lock_file is None:
+            install_args = self._with_cooldown(install_args, cooldown_days)
+            add_replay_constraints(install_args, replay_constraints)
         local_source: Final[Path | None] = (
             Path(source_without_extras(package_or_url))
             if lock_file is None and Path(package_or_url).is_absolute()
@@ -522,23 +542,28 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             self._local_source_records() if local_source is not None else {}
         )
 
-        with installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec:
+        with (
+            preserve_injection_sources(self, package_name, enabled=injection) as source_constraints,
+            replay_installer_args(self, install_args, source=package_or_url) as installer_args,
+            installable_script(
+                package_name, replay_target_spec(self, package_name, package_or_url), tuple(expected_apps or ())
+            ) as install_spec,
+        ):
             if lock_file is None:
+                add_replay_constraints(installer_args, source_constraints)
                 requirements: Final[list[str]] = [
                     install_spec,
                     *(parse_specifier_for_install(spec, pip_args)[0] for spec in extra_requirements),
                 ]
                 package_descr: Final[str] = full_package_description(package_name, package_or_url)
-                if force_main_only:
-                    # Refresh the requested package first so the final resolver can keep preinstalled dependencies.
+                if force_target_only:
+                    # pip's force flag refreshes dependencies too. Limit it to the requested distribution.
                     self._install_unlocked_package(
-                        package_descr, [install_spec], ["--no-deps", "--force-reinstall", *install_pip_args]
+                        package_descr, [requirements[0]], ["--no-deps", "--force-reinstall", *installer_args]
                     )
-                self._install_unlocked_package(package_descr, requirements, install_pip_args)
+                self._install_unlocked_package(package_descr, requirements, installer_args)
             else:
-                self._install_locked_package(
-                    package_name, install_spec, lock_file, [*(install_only_pip_args or []), *pip_args]
-                )
+                self._install_locked_package(package_name, install_spec, lock_file, installer_args)
 
         if (
             local_source is not None
@@ -604,7 +629,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         ):
             process = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=requirements,
                 pip_args=pip_args,
                 log_pip_errors=False,
@@ -638,7 +663,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         ):
             process = self.backend.install_lock(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 lock_file=lock_file,
                 pip_args=without_editable_pip_args(pip_args),
                 verbose=self.verbose,
@@ -652,7 +677,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             with animate(f"installing {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
                 process = self.backend.install(
                     venv_root=self.root,
-                    venv_python=self._installer_python,
+                    venv_python=self.installer_python,
                     requirements=[package_or_url],
                     pip_args=pip_args,
                     no_deps=True,
@@ -673,7 +698,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
         process = self.backend.run_raw_pip(
             venv_root=self.root,
-            venv_python=self._installer_python,
+            venv_python=self.installer_python,
             args=["check"],
             verbose=self.verbose,
         )
@@ -713,23 +738,37 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
     @staticmethod
     def _installed_local_source(directory: Path) -> Path | None:
-        import json  # ruff:ignore[import-outside-top-level]  # slows startup
         from urllib.parse import urlsplit  # ruff:ignore[import-outside-top-level]  # slows startup
         from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # slows startup
 
-        try:
-            data = json.loads((directory / "direct_url.json").read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None
-        if not isinstance(data, dict) or not isinstance(url := data.get("url"), str):
+        if (source := Venv._installed_source(directory)) is None:
             return None
         try:
-            parts = urlsplit(url)
+            parts = urlsplit(source.url)
             if parts.scheme == "file" and not parts.query and not parts.fragment:
                 return Path(url2pathname(f"//{parts.netloc}{parts.path}" if parts.netloc else parts.path))
         except (OSError, ValueError):
             return None
         return None
+
+    @staticmethod
+    def _installed_source(directory: Path) -> _InstalledSource | None:
+        import json  # ruff:ignore[import-outside-top-level]  # slows startup
+
+        try:
+            data: Final[JsonValue] = json.loads((directory / "direct_url.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or not isinstance(url := data.get("url"), str):
+            return None
+        vcs_info: Final[JsonValue] = data.get("vcs_info")
+        revision: Final[JsonValue] = vcs_info.get("requested_revision") if isinstance(vcs_info, dict) else None
+        subdirectory: Final[JsonValue] = data.get("subdirectory")
+        return _InstalledSource(
+            url,
+            subdirectory if isinstance(subdirectory, str) else None,
+            revision if isinstance(revision, str) else None,
+        )
 
     @staticmethod
     def _dist_info_name(directory: Path) -> str | None:
@@ -861,14 +900,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
     def _preinstall_packages_to_record(
         self, package_name: str, preinstall_packages: Sequence[str] | None, *, is_main_package: bool
-    ) -> list[str]:
+    ) -> list[str] | None:
         # an injected package is not a preinstall step; an upgrade of the main package names no new specs and keeps
         # the ones already on file
         if not is_main_package:
             return []
         if preinstall_packages is None:
             recorded = self.package_metadata.get(package_name)
-            return [] if recorded is None else list(recorded.preinstall_packages)
+            return [] if recorded is None else recorded.preinstall_packages
         return list(preinstall_packages)
 
     @property
@@ -894,22 +933,36 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 assert_single_pip_cutoff(pip_args, package.cooldown_days if cooldown_days is None else cooldown_days)
 
     def install_unmanaged_packages(
-        self, requirements: list[str], pip_args: list[str], cooldown_days: int | None
+        self,
+        requirements: list[str],
+        pip_args: list[str],
+        cooldown_days: int | None,
+        *,
+        package_name: str | None = None,
     ) -> None:
         """Install requirements into the environment, without recording them as a package.
 
         :param requirements: the requirements to install.
         :param pip_args: extra arguments for the installer.
         :param cooldown_days: skip releases uploaded fewer days ago than this.
+        :param package_name: the recorded name when installing a temporary wheel.
         :raises PipxError: when the installation fails.
         """
-        _LOGGER.info("Installing %s", package_descr := ", ".join(map(redact_url_credentials, requirements)))
-        with animate(f"installing {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
+        from pipx.replay_constraints import replay_installer_args  # ruff:ignore[import-outside-top-level]  # loads the wheel resolver
+
+        _LOGGER.info(
+            "Installing %s", package_descr := package_name or ", ".join(map(redact_url_credentials, requirements))
+        )
+        with (
+            animate(f"installing {package_descr}", do_animation=self.do_animation),
+            self.pipx_metadata.preserved(),
+            replay_installer_args(self, self._with_cooldown(pip_args, cooldown_days)) as installer_args,
+        ):
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=list(requirements),
-                pip_args=self._with_cooldown(pip_args, cooldown_days),
+                pip_args=installer_args,
                 verbose=self.verbose,
             )
         if process.returncode:
@@ -938,7 +991,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             old_dist_info_dirs: Final[set[Path]] = self._dist_info_dirs()
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=[package_or_url],
                 pip_args=self._with_cooldown(pip_args, cooldown_days),
                 no_deps=True,
@@ -982,6 +1035,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 """
             raise PipxError(msg)
 
+        validate_wheel_source_name(package_or_url, package_name)
         return package_name
 
     def list_installed_packages(self, *, not_required: bool = False) -> set[str]:
@@ -992,7 +1046,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         """
         return self.backend.list_installed(
             venv_root=self.root,
-            venv_python=self._installer_python,
+            venv_python=self.installer_python,
             not_required=not_required,
         )
 
@@ -1006,15 +1060,20 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         # pip and uv query the index for every installed distribution unless told to exclude it
         return self.backend.list_outdated(
             venv_root=self.root,
-            venv_python=self._installer_python,
+            venv_python=self.installer_python,
             index_args=index_args,
-            exclude=sorted(self._installed_distribution_names().difference(packages)),
+            exclude=sorted(self.installed_distribution_names(include_shared=True).difference(packages)),
         )
 
-    def _installed_distribution_names(self) -> set[str]:
+    def installed_distribution_names(self, *, include_shared: bool) -> set[str]:
+        """Return the distributions installed in this environment.
+
+        :param include_shared: include pipx's shared libraries when linked.
+        :returns: normalized distribution names.
+        """
         # the directory name carries the distribution name, so a broken METADATA file cannot fail the listing
         site_packages: Final[list[Path]] = list(self.site_packages)
-        if (shared_pth := site_packages[0] / PIPX_SHARED_PTH).is_file():
+        if include_shared and (shared_pth := site_packages[0] / PIPX_SHARED_PTH).is_file():
             site_packages.extend(Path(line) for line in read_pth_file(shared_pth).splitlines())
         names: Final[set[str]] = set()
         for directory in site_packages:
@@ -1107,19 +1166,29 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param pip_args: extra arguments for the installer.
         :param cooldown_days: skip releases uploaded fewer days ago than this.
         """
+        from pipx.replay_constraints import (  # ruff:ignore[import-outside-top-level]  # loads the wheel resolver
+            replay_installer_args,
+            replay_source_args,
+        )
+
         _LOGGER.info("Upgrading %s", package_descr := full_package_description(package_spec, package_spec))
         selector: Final[str | None] = (
             valid_pypi_name(package_spec) or local_project_name(package_spec)
             if self.backend_name == "uv"
             else package_spec
         )
-        with animate(f"upgrading {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
-            pip_args = absolute_path_pip_args(pip_args, Path.cwd())
+        pip_args = absolute_path_pip_args(pip_args, Path.cwd())
+        args = replay_source_args(self, None, self._with_cooldown(pip_args, cooldown_days), transport=pip_args)
+        with (
+            animate(f"upgrading {package_descr}", do_animation=self.do_animation),
+            self.pipx_metadata.preserved(),
+            replay_installer_args(self, args) as installer_args,
+        ):
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=[package_spec],
-                pip_args=self._with_cooldown(pip_args, cooldown_days),
+                pip_args=installer_args,
                 upgrade_package=selector,
                 log_pip_errors=False,
                 verbose=self.verbose,
@@ -1154,15 +1223,21 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             package_or_url = str(Path(package_or_url).expanduser().absolute())
         pip_args = absolute_path_pip_args(pip_args, Path.cwd())
         with (
+            script_installer_args(
+                package_or_url,
+                self.root,
+                [*(upgrade_only_pip_args or []), *pip_args],
+                uv=self._backend.name == UV,
+            ) as installer_args,
             installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec,
             animate(f"upgrading {package_descr}", do_animation=self.do_animation),
             self.pipx_metadata.preserved(),
         ):
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=[install_spec],
-                pip_args=self._with_cooldown([*(upgrade_only_pip_args or []), *pip_args], cooldown_days),
+                pip_args=self._with_cooldown(installer_args, cooldown_days),
                 upgrade_package=package_name,
                 log_pip_errors=False,
                 verbose=self.verbose,
@@ -1185,11 +1260,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param cmd: the arguments to pass to pip.
         :returns: the exit code of pip.
         """
-        installer: Final[Path] = self._installer_python
-        injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages if cmd[:1] == ["install"] else {}
-        before: Final[dict[Path, tuple[int, int, int]]] = (
-            self._runpip_distribution_records(injected) if injected else {}
-        )
+        installer: Final[Path] = self.installer_python
+        installs: Final[bool] = cmd[:1] == ["install"]
+        packages: Final[dict[str, PackageInfo]] = self.package_metadata if installs else {}
+        indexes, working_dir = self._runpip_index_args(cmd[1:]) if installs else ([], None)
+        before: Final[dict[Path, tuple[int, int, int]]] = self.distribution_records(packages) if packages else {}
         with self.pipx_metadata.preserved():
             process: Final[CompletedProcess[str]] = self.backend.run_raw_pip(
                 venv_root=self.root,
@@ -1203,11 +1278,22 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             )
         if process.returncode:
             _LOGGER.error("%r failed", " ".join(redact_url_credentials(str(arg)) for arg in process.args))
-        elif injected:
-            self._refresh_runpip_injected_records(cmd[1:], before)
+        elif packages:
+            self._refresh_runpip_records(cmd[1:], packages, before, indexes, working_dir)
         return ExitCode(process.returncode)
 
-    def _runpip_distribution_records(self, names: Collection[str]) -> dict[Path, tuple[int, int, int]]:
+    def _runpip_index_args(self, args: list[str]) -> tuple[list[str], Path | None]:
+        from pipx.package_specifier import raw_install_index_args  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
+        indexes, working_dir = raw_install_index_args(args, Path.cwd(), backend=self.backend_name)
+        return indexes, working_dir if self.backend_name == UV else None
+
+    def distribution_records(self, names: Collection[str]) -> dict[Path, tuple[int, int, int]]:
+        """Return the filesystem identities of the named installed distributions.
+
+        :param names: distribution names to inspect.
+        :returns: metadata identity by distribution directory.
+        """
         normalized: Final[set[str]] = {canonicalize_name(name) for name in names}
         records: Final[dict[Path, tuple[int, int, int]]] = {}
         for directory in self._dist_info_dirs():
@@ -1220,56 +1306,128 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             records[directory] = (status.st_ino, status.st_mtime_ns, status.st_ctime_ns)
         return records
 
-    def _refresh_runpip_injected_records(self, args: list[str], before: dict[Path, tuple[int, int, int]]) -> None:
+    def _refresh_runpip_records(
+        self,
+        args: list[str],
+        packages: dict[str, PackageInfo],
+        before: dict[Path, tuple[int, int, int]],
+        indexes: list[str],
+        working_dir: Path | None,
+    ) -> None:
         from importlib.metadata import PathDistribution  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
         from pipx import package_specifier  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
-        injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages
         # Successful commands such as --dry-run may leave the managed environment unchanged.
         changed: Final[dict[str, Path]] = {
             name: directory
-            for directory, status in self._runpip_distribution_records(injected).items()
+            for directory, status in self.distribution_records(packages).items()
             if before.get(directory) != status and (name := self._distribution_name(directory)) is not None
         }
         if not changed:
             return
-        registered: Final[dict[str, str]] = {canonicalize_name(name): name for name in injected}
-        indexes: Final[list[str]] = absolute_path_pip_args(
-            package_specifier.extract_index_options(args, split_short_equals=self.backend_name != PIP), Path.cwd()
-        )
+        registered: Final[dict[str, str]] = {canonicalize_name(name): name for name in packages}
         updated: Final[dict[str, PackageInfo]] = {}
         for argument, editable in package_specifier.install_specs(args):
-            if (requirement := self._runpip_requirement(argument)) is None:
+            if (
+                requirement := self._runpip_requirement(argument, changed, editable=editable, base=working_dir)
+            ) is None:
                 continue
             name, spec = requirement
             if (directory := changed.get(name)) is None or not (version := PathDistribution(directory).version):
                 continue
             recorded: Final[str] = registered[name]
-            package: Final[PackageInfo] = injected[recorded]
+            package: Final[PackageInfo] = packages[recorded]
+            current_args: Final[list[str]] = self.refresh_runpip_args(package.pip_args, indexes, editable=editable)
+            if recorded == self.main_package_name:
+                self.update_package_metadata(
+                    recorded,
+                    spec,
+                    current_args,
+                    exposure=package.exposure,
+                    is_main_package=True,
+                    expected_apps=package.expected_apps,
+                    lock_file=package.lock_file,
+                )
+                continue
             updated[recorded] = replace(
                 package,
                 package_or_url=spec,
                 package_version=version,
-                pip_args=self.refresh_runpip_args(package.pip_args, indexes, editable=editable),
+                pip_args=current_args,
             )
         if updated:
-            injected.update(updated)
+            self.pipx_metadata.injected_packages.update(updated)
             self.pipx_metadata.write()
 
     @staticmethod
-    def _runpip_requirement(argument: str) -> tuple[str, str] | None:
+    def _runpip_requirement(
+        argument: str, changed: Mapping[str, Path], *, editable: bool, base: Path | None
+    ) -> tuple[str, str] | None:
+        from urllib.parse import urlsplit  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
         from packaging.requirements import InvalidRequirement, Requirement  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
         from pipx.package_specifier import local_project_name  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
         try:
-            spec: Final[str] = parse_specifier_for_metadata(argument)
-            name: Final[str] = local_project_name(spec) or Requirement(spec).name
-        except (OSError, InvalidRequirement, PipxError):
-            # Some raw installer operands have no replayable spelling or statically known name.
+            spec: Final[str] = parse_specifier_for_metadata(argument, base=base)
+            with suppress(InvalidRequirement):
+                return canonicalize_name(local_project_name(spec) or Requirement(spec).name), spec
+            source: Final[str] = source_without_extras(spec)
+        except (OSError, PipxError):
             return None
-        return canonicalize_name(name), spec
+        if editable and (url := urlsplit(source)).scheme.startswith(_VCS_PREFIXES):
+            # Pip records the local checkout for editable VCS installs.
+            egg: Final[str | None] = next(
+                (part.removeprefix("egg=") for part in url.fragment.split("&") if part.startswith("egg=")), None
+            )
+            if egg is not None:
+                with suppress(InvalidName):
+                    name: Final[str] = canonicalize_name(egg, validate=True)
+                    return (name, spec) if name in changed else None
+        matches: Final[list[str]] = [
+            name for name, directory in changed.items() if Venv._runpip_source_matches(source, directory)
+        ]
+        return (matches[0], spec) if len(matches) == 1 else None
+
+    @staticmethod
+    def _runpip_source_matches(source: str, directory: Path) -> bool:
+        from urllib.parse import unquote, urlsplit  # ruff:ignore[import-outside-top-level]  # opaque runpip operands only
+
+        if (local_path := Path(source)).is_absolute():
+            return Venv._installed_local_source(directory) == local_path
+        if (installed := Venv._installed_source(directory)) is None:
+            return False
+        try:
+            given, recorded = urlsplit(source), urlsplit(installed.url)
+        except ValueError:
+            return False
+        # Installers record the VCS transport without the VCS prefix or revision.
+        if given.scheme.startswith(_VCS_PREFIXES):
+            subdirectory: Final[str | None] = next(
+                (
+                    part.removeprefix("subdirectory=")
+                    for part in given.fragment.split("&")
+                    if part.startswith("subdirectory=")
+                ),
+                None,
+            )
+            if subdirectory != installed.subdirectory:
+                return False
+            repository_path, separator, revision = given.path.rpartition("@")
+            if installed.requested_revision is not None and (
+                not separator or unquote(revision) != installed.requested_revision
+            ):
+                return False
+            given = given._replace(
+                scheme=given.scheme.partition("+")[2], path=repository_path if separator else given.path
+            )
+            if given.scheme == "file" and unquote(given.path) == recorded.path:
+                given = given._replace(path=recorded.path)
+        return given._replace(netloc=given.netloc.rsplit("@", 1)[-1], fragment="") == recorded._replace(
+            netloc=recorded.netloc.rsplit("@", 1)[-1], fragment=""
+        )
 
     @staticmethod
     def refresh_runpip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
@@ -1381,6 +1539,12 @@ def _trusted_interpreter_component(status: stat_result, *, parent: bool, admin_g
     if mode & writable and not (parent and mode & stat.S_ISVTX):
         return False
     return stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode)
+
+
+class _InstalledSource(NamedTuple):
+    url: str
+    subdirectory: str | None
+    requested_revision: str | None
 
 
 __all__ = [

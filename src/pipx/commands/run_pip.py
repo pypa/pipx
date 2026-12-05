@@ -1,40 +1,20 @@
 from __future__ import annotations
 
-__lazy_modules__ = [
-    "contextlib",
-    "packaging.utils",
-    "pathlib",
-    "pipx.backends",
-    "pipx.commands.common",
-    "pipx.commands.transaction",
-    "pipx.options",
-    "pipx.package_specifier",
-    "pipx.util",
-    "pipx.venv",
-]
+__lazy_modules__ = ["contextlib", "pipx.commands.common", "pipx.commands.transaction", "pipx.util", "pipx.venv"]
 
 from contextlib import suppress
-from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from packaging.utils import canonicalize_name
-
-from pipx.backends import PIP
-from pipx.commands.common import exposed_app_launchers, package_name_from_spec, remove_dropped_app_launchers
+from pipx.commands.common import exposed_app_launchers, remove_dropped_app_launchers
 from pipx.commands.transaction import preserve_venv, runs_from_venv
-from pipx.options import BackendOptions
-from pipx.package_specifier import (
-    absolute_path_pip_args,
-    extract_index_options,
-    install_specs,
-)
 from pipx.util import PipxError
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pipx.commands.common import AppLauncher
     from pipx.constants import ExitCode
-    from pipx.pipx_metadata_file import PackageInfo
 
 
 def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool) -> ExitCode:
@@ -52,58 +32,19 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
         msg = f"pipx has no venv for {package!r}; run 'pipx list' to see the installed packages"
         raise PipxError(msg)
     installs: Final[bool] = pip_args[:1] == ["install"]
-    index_args: Final[list[str]] = (
-        absolute_path_pip_args(
-            extract_index_options(pip_args[1:], split_short_equals=venv.backend_name != PIP), Path.cwd()
-        )
-        if installs
-        else []
-    )
     venv.verbose = True
     launchers: dict[Path, AppLauncher] = {}
     if installs:
         # Broken resource metadata must not prevent a direct pip invocation.
         with suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
             launchers = exposed_app_launchers(venv)
+    previous = venv.package_metadata if launchers else {}
     # pip may change the pipx running this, which keeps importing its own version from the copy
     with preserve_venv(venv_dir, enabled=runs_from_venv(venv_dir)):
         exit_code: Final[ExitCode] = venv.run_pip_get_exit_code(pip_args)
-    if (
-        exit_code == 0
-        and installs
-        and _sync_main_package_metadata_after_runpip_install(venv, pip_args, index_args)
-        and launchers
-    ):
+    if exit_code == 0 and launchers and previous != venv.package_metadata:
         remove_dropped_app_launchers(venv, launchers)
     return exit_code
-
-
-def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str], index_args: list[str]) -> bool:
-    main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
-    if main_package.package is None:
-        return False
-
-    for package_spec, editable in install_specs(pip_args[1:]):
-        package_name = package_name_from_spec(
-            package_spec,
-            str(venv.maintenance_python),
-            pip_args=["--editable"] if editable else [],
-            verbose=venv.verbose,
-            backend=BackendOptions(cli=venv.backend_name),
-        )
-        if canonicalize_name(package_name) != canonicalize_name(main_package.package):
-            continue
-
-        venv.update_package_metadata(
-            package_name=main_package.package,
-            package_or_url=package_spec,
-            pip_args=venv.refresh_runpip_args(main_package.pip_args, index_args, editable=editable),
-            exposure=main_package.exposure,
-            is_main_package=True,
-            pinned=main_package.pinned,
-        )
-        return True
-    return False
 
 
 __all__ = [

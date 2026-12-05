@@ -26,11 +26,24 @@ from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest_mock import MockerFixture
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_after_removing_the_installed_tools_wheel(tmp_path: Path, backend: str) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0", provides_extra=("docs",))
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["install", "--backend", backend, f"{tool}[docs]"])
+    tool.unlink()
+
+    assert not run_pipx_cli(["inject", "tool", str(plugin)])
+    assert PipxMetadata(CTX.venvs / "tool").injected_packages["plugin"].package_version == "1.0"
 
 
 @pytest.mark.usefixtures("installed_pycowsay")
@@ -499,6 +512,121 @@ def test_inject_local_project_uses_built_name_when_backend_ignores_project_table
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_opaque_plugin_resolves_dependencies_with_command_args(
+    empty_project_wheel: Path, project_ignoring_project_table: Path, tmp_path: Path
+) -> None:
+    backend: Final[Path] = project_ignoring_project_table / "backend.py"
+    backend.write_text(
+        backend.read_text(encoding="utf-8").replace(
+            r"Name: real-pkg\nVersion: 1.0\n", r"Name: real-pkg\nVersion: 1.0\nRequires-Dist: pycowsay==0.0.0.2\n"
+        ),
+        encoding="utf-8",
+    )
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        f'--pip-args=--no-index --find-links="{tmp_path}"',
+        str(empty_project_wheel),
+    ])
+
+    assert not run_pipx_cli([
+        "inject",
+        "--force",
+        "--include-deps",
+        "--pip-args=--no-cache-dir",
+        "empty-project",
+        str(project_ignoring_project_table),
+    ])
+
+    injected = PipxMetadata(CTX.venvs / "empty-project").injected_packages["real-pkg"]
+    assert (injected.pip_args, (CTX.bin_dir / app_name("pycowsay")).exists()) == (["--no-cache-dir"], True)
+
+
+@pytest.mark.parametrize(
+    "source", [pytest.param("{path}", id="unnamed"), pytest.param("real-pkg @ {uri}", id="named-reference")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_opaque_main_package_uses_recorded_index_for_build(
+    project_ignoring_project_table: Path, tmp_path: Path, source: str
+) -> None:
+    wheelhouse: Final[Path] = tmp_path / "wheelhouse"
+    write_wheel(wheelhouse, "probe_build_support", "1.0")
+    pyproject: Final[Path] = project_ignoring_project_table / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("requires = []", 'requires = ["probe-build-support==1.0"]'),
+        encoding="utf-8",
+    )
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        f'--pip-args=--no-index --find-links="{wheelhouse}"',
+        str(write_wheel(wheelhouse, "real_pkg", "0.1")),
+    ])
+
+    assert not run_pipx_cli([
+        "inject",
+        "--force",
+        "real-pkg",
+        source.format(path=project_ignoring_project_table, uri=project_ignoring_project_table.as_uri()),
+    ])
+
+    main = PipxMetadata(CTX.venvs / "real-pkg").main_package
+    assert (main.package_version, main.pip_args) == ("1.0", ["--no-index", f"--find-links={wheelhouse.resolve()}"])
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.parametrize(
+    "marker", [pytest.param("", id="no-marker"), pytest.param(" ; python_version < '0'", id="marker")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_named_reference_uses_command_index_for_plugin_build(
+    empty_project_wheel: Path, project_ignoring_project_table: Path, tmp_path: Path, backend: str, marker: str
+) -> None:
+    pyproject: Final[Path] = project_ignoring_project_table / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("requires = []", 'requires = ["pycowsay==0.0.0.2"]'),
+        encoding="utf-8",
+    )
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        f'--pip-args=--no-index --find-links="{tmp_path}"',
+        str(empty_project_wheel),
+    ])
+
+    assert not run_pipx_cli([
+        "inject",
+        "--force",
+        "--pip-args=--no-cache-dir",
+        "empty-project",
+        f"real-pkg @ {project_ignoring_project_table.as_uri()}{marker}",
+    ])
+
+    injected = PipxMetadata(CTX.venvs / "empty-project").injected_packages["real-pkg"]
+    assert (injected.package_version, injected.pip_args) == ("1.0", ["--no-cache-dir"])
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_named_reference_checks_declared_distribution(
+    empty_project_wheel: Path, project_ignoring_project_table: Path, backend: str
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, str(empty_project_wheel)])
+
+    assert run_pipx_cli([
+        "inject",
+        "--force",
+        "empty-project",
+        f"declared-name @ {project_ignoring_project_table.as_uri()}",
+    ])
+
+    assert not PipxMetadata(CTX.venvs / "empty-project").injected_packages
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_include_resources_from_dependency(
     local_extras_wheel: Path,
     empty_project_wheel: Path,
@@ -806,6 +934,7 @@ def test_force_inject_reinstalls_without_storing_force(caplog: pytest.LogCapture
     ("backend", "inject_flags"),
     [
         pytest.param("pip", [["--force"]], id="pip-first-inject"),
+        pytest.param("pip", [[], ["--force"]], id="pip-reinject"),
         pytest.param("uv", [[], ["--force"]], id="uv-reinject"),
     ],
 )
@@ -822,6 +951,353 @@ def test_force_inject_keeps_main_package_a_plugin_depends_on(
     assert not any(run_pipx_cli([*inject, *flags]) for flags in inject_flags)
 
     assert module_version("tool") == "1.0"
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_accepts_named_source_only_packages(tmp_path: Path, backend: str) -> None:
+    write_wheel(tmp_path, "peer", "1")
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        "peer==1",
+        PKG["shell-functools"]["spec"],
+        f"--pip-args=--find-links='{tmp_path}' --no-binary=shell-functools",
+    ])
+
+    venv = Venv(CTX.venvs / "tool")
+    assert {name: record.package_version for name, record in venv.pipx_metadata.injected_packages.items()} == {
+        "peer": "1",
+        "shell-functools": "0.3.0",
+    }
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_reuses_a_skipped_named_operand_with_a_source_only_package(tmp_path: Path, backend: str) -> None:
+    write_wheel(tmp_path, "peer", "1")
+    write_wheel(tmp_path, "peer", "2")
+    write_wheel(tmp_path, "bundle", "1", requires=("peer",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+    options = f"--pip-args=--find-links='{tmp_path}' --no-binary=shell-functools"
+    assert not run_pipx_cli(["inject", "tool", "peer==1", options])
+    record = next(Venv(CTX.venvs / "tool").site_packages[0].glob("peer-*.dist-info/RECORD"))
+    prior = (record.read_bytes(), record.stat().st_ino)
+
+    assert not run_pipx_cli(["inject", "tool", "bundle", "peer", PKG["shell-functools"]["spec"], options])
+
+    assert (record.read_bytes(), record.stat().st_ino) == prior
+    packages = Venv(CTX.venvs / "tool").pipx_metadata.injected_packages
+    assert {name: package.package_version for name, package in packages.items()} == {
+        "bundle": "1",
+        "peer": "1",
+        "shell-functools": "0.3.0",
+    }
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_rolls_back_only_the_operand_with_a_provenance_failure(
+    tmp_path: Path, backend: str, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_wheel(tmp_path, "alpha", "1", requires=("gamma",))
+    write_wheel(tmp_path, "gamma", "1")
+    beta = write_wheel(tmp_path, "beta", "1", requires=("alpha",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+    replace_file = Path.replace
+
+    def refuse_beta_record(source: Path, target: str | Path) -> Path:
+        path = Path(target)
+        if path.name == "RECORD" and path.parent.name == "beta-1.dist-info":
+            raise PermissionError(path)
+        return replace_file(source, target)
+
+    mocker.patch.object(Path, "replace", autospec=True, side_effect=refuse_beta_record)
+    capsys.readouterr()
+    assert run_pipx_cli([
+        "inject",
+        "--output",
+        "json",
+        "tool",
+        "--include-apps",
+        "alpha",
+        f"beta @ {beta.as_uri()}",
+        "gamma",
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    assert (
+        json.loads(capsys.readouterr().out)["errors"][0]["message"]
+        == "Cannot restore the original package source for beta."
+    )
+    venv = Venv(CTX.venvs / "tool")
+    assert (
+        set(venv.pipx_metadata.injected_packages),
+        venv.has_package("beta"),
+        venv.has_package("gamma"),
+        (CTX.bin_dir / app_name("alpha")).exists(),
+        (CTX.bin_dir / app_name("beta")).exists(),
+        list(venv.site_packages[0].glob("alpha-*.dist-info/direct_url.json")),
+        list(venv.site_packages[0].glob("gamma-*.dist-info/direct_url.json")),
+    ) == ({"alpha"}, False, True, True, False, [], [])
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_consumes_a_previously_normalized_named_package(tmp_path: Path, backend: str) -> None:
+    write_wheel(tmp_path, "alpha", "1")
+    beta = write_wheel(tmp_path, "beta", "1", requires=("alpha",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        "alpha",
+        f"beta @ {beta.as_uri()}",
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    venv = Venv(CTX.venvs / "tool")
+    assert set(venv.pipx_metadata.injected_packages) == {"alpha", "beta"}
+    assert not list(venv.site_packages[0].glob("alpha-*.dist-info/direct_url.json"))
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize(
+    "reference", [pytest.param("plugin @ {uri}", id="named-wheel"), pytest.param("{uri}", id="wheel-url")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_uses_the_explicit_source_for_an_earlier_dependency(
+    tmp_path: Path, backend: str, reference: str
+) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    write_wheel(tmp_path, "bundle", "1", requires=("plugin",))
+    write_wheel(tmp_path, "plugin", "1", requires=("index-helper",))
+    write_wheel(tmp_path, "index_helper", "1")
+    write_wheel(tmp_path, "helper", "1")
+    plugin: Final[Path] = write_wheel(tmp_path / "plugins", "plugin", "1", requires=("helper",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        "bundle",
+        reference.format(uri=plugin.as_uri()),
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    actual = venv.get_venv_metadata_for_package("plugin", set())
+    assert (
+        set(venv.pipx_metadata.injected_packages),
+        set(actual.resources.app_paths_of_dependencies),
+        venv.has_package("index-helper"),
+    ) == ({"bundle", "plugin"}, {"helper"}, False)
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_binds_sources_past_an_invalid_operand(tmp_path: Path, backend: str) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    write_wheel(tmp_path, "bundle", "1", requires=("plugin",))
+    plugin: Final[Path] = write_wheel(tmp_path / "plugins", "plugin", "1")
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+
+    assert run_pipx_cli([
+        "inject",
+        "tool",
+        "bundle",
+        "invalid!",
+        f"plugin @ {plugin.as_uri()}",
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (set(venv.pipx_metadata.injected_packages), venv.has_package("plugin")) == ({"bundle"}, True)
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize("initial_spec", [pytest.param("{path}", id="direct"), pytest.param("plugin==1", id="named")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_preserves_the_source_of_an_already_recorded_package(
+    tmp_path: Path, backend: str, initial_spec: str
+) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    plugin: Final[Path] = write_wheel(tmp_path / "plugins", "plugin", "1")
+    alternate: Final[Path] = write_wheel(tmp_path, "plugin", "2")
+    bundle: Final[Path] = write_wheel(tmp_path, "bundle", "1", requires=("plugin",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+    source = initial_spec.format(path=plugin)
+    assert not run_pipx_cli(["inject", "tool", source, f"--pip-args=--find-links='{plugin.parent}'"])
+    record = next(Venv(CTX.venvs / "tool").site_packages[0].glob("plugin-*.dist-info/RECORD"))
+    previous = (record.read_bytes(), record.stat().st_ino)
+
+    assert not run_pipx_cli(["inject", "tool", str(bundle), f"plugin @ {alternate.as_uri()}"])
+
+    assert Venv(CTX.venvs / "tool").pipx_metadata.injected_packages["plugin"].package_or_url == source
+    assert (record.read_bytes(), record.stat().st_ino) == previous
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_rolls_back_if_a_skipped_package_cannot_satisfy_a_dependency(tmp_path: Path, backend: str) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    write_wheel(tmp_path, "plugin", "1")
+    bundle: Final[Path] = write_wheel(tmp_path, "bundle", "1", requires=("plugin>=2",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+    assert not run_pipx_cli(["inject", "tool", "plugin", f"--pip-args=--find-links='{tmp_path}'"])
+
+    assert run_pipx_cli(["inject", "tool", str(bundle), "plugin"])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (venv.has_package("bundle"), venv.pipx_metadata.injected_packages["plugin"].package_version) == (False, "1")
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_skips_already_installed_dependencies_without_source_records(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_wheel(tmp_path, "left", "1")
+    write_wheel(tmp_path, "right", "1")
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1", requires=("left", "right"))
+    assert not run_pipx_cli(["install", str(tool), f"--pip-args=--find-links='{tmp_path}'"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["inject", "--output", "json", "tool", "left", "right"])
+
+    assert [entry["package"] for entry in json.loads(capsys.readouterr().out)["data"]["skipped"]] == ["left", "right"]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_refuses_unrecorded_installed_operand(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_wheel(tmp_path, "helper", "1")
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1", requires=("helper",))
+    assert not run_pipx_cli(["install", str(tool), f"--pip-args=--find-links='{tmp_path}'"])
+    bundle: Final[Path] = write_wheel(tmp_path, "bundle", "1")
+
+    assert run_pipx_cli(["inject", "tool", str(bundle), "helper"])
+
+    assert (
+        "alreadyinstalledwithoutarecordedsource" in "".join(capsys.readouterr().err.split()),
+        Venv(CTX.venvs / "tool").has_package("bundle"),
+    ) == (True, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_refuses_conflicting_sources_before_install(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    first: Final[Path] = write_wheel(tmp_path / "one", "plugin", "1")
+    second: Final[Path] = write_wheel(tmp_path / "two", "plugin", "1")
+    assert not run_pipx_cli(["install", str(tool)])
+
+    assert run_pipx_cli(["inject", "tool", str(first), str(second)])
+
+    assert (
+        "multiplesourcesorversionsofplugin" in "".join(capsys.readouterr().err.split()),
+        Venv(CTX.venvs / "tool").has_package("plugin"),
+    ) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "spec", [pytest.param("{project}", id="project"), pytest.param("{uri}/distribution.tar.gz", id="archive-url")]
+)
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_multi_inject_requires_a_name_for_an_opaque_source(
+    project_ignoring_project_table: Path, capsys: pytest.CaptureFixture[str], spec: str
+) -> None:
+    source = spec.format(project=project_ignoring_project_table, uri=project_ignoring_project_table.as_uri())
+    assert run_pipx_cli(["inject", "--output", "json", "pycowsay", source, "black"])
+
+    error = json.loads(capsys.readouterr().out)["errors"][0]
+    assert (error["package"], "use 'name @ URL'" in error["message"]) == (source, True)
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_replays_editable_project(empty_project: Path, backend: str) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, "pycowsay"])
+    assert not run_pipx_cli(["inject", "--editable", "pycowsay", str(empty_project)])
+
+    assert not run_pipx_cli(["reinstall", "pycowsay"])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "pycowsay")
+    record: Final[Path] = next(venv.site_packages[0].glob("empty_project-*.dist-info/direct_url.json"))
+    assert json.loads(record.read_text(encoding="utf-8")) == {
+        "url": empty_project.as_uri(),
+        "dir_info": {"editable": True},
+    }
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_inject_refuses_an_unknown_managed_version(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    metadata.main_package = replace(metadata.main_package, package_version=None)
+    metadata.write()
+
+    assert run_pipx_cli(["inject", "pycowsay", str(write_wheel(tmp_path, "plugin", "1.0"))])
+
+    assert (
+        "Cannot constrain a package without a valid name and installed version"
+        in " ".join(capsys.readouterr().err.split()),
+        Venv(venv_dir).has_package("plugin"),
+    ) == (True, False)
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_inject_rolls_back_a_missing_dependency(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("helper",))
+
+    assert run_pipx_cli(["inject", "pycowsay", str(plugin), "--pip-args=--no-deps"])
+
+    assert (
+        "cannot find package 'helper' metadata" in " ".join(capsys.readouterr().err.split()),
+        Venv(CTX.venvs / "pycowsay").has_package("plugin"),
+    ) == (True, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_leaves_a_shared_dependency_compatible(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_wheel(tmp_path, "helper", "1.0")
+    write_wheel(tmp_path, "helper", "2.0")
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0", requires=("helper==1",))
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("helper==2",))
+    pip_args: Final[str] = f"--pip-args=--find-links='{tmp_path}'"
+    assert not run_pipx_cli(["install", "--backend", "pip", str(tool), pip_args])
+
+    assert run_pipx_cli(["inject", "tool", str(plugin), pip_args])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (
+        "it requires helper==1" in capsys.readouterr().err,
+        venv.get_venv_metadata_for_package("helper", set()).package_version,
+        venv.has_package("plugin"),
+    ) == (True, "1.0", False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_rolls_back_a_dependency_wide_reinstall(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0")
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("tool",))
+    assert not run_pipx_cli(["install", "--backend", "pip", str(tool)])
+
+    assert run_pipx_cli([
+        "inject",
+        "tool",
+        str(plugin),
+        f"--pip-args=--force-reinstall --no-index --find-links='{tmp_path}'",
+    ])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (
+        "replaced another managed package" in capsys.readouterr().err,
+        venv.has_package("plugin"),
+        venv.pipx_metadata.main_package.package_or_url,
+    ) == (True, False, str(tool))
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

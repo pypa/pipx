@@ -56,9 +56,9 @@ def discover_self_managed_environment() -> dict[str, str]:
         isinstance(source_interpreter, dict)
         and source_interpreter.get("__type__") == "Path"
         and isinstance(source_path := source_interpreter.get("__Path__"), str)
-        and backs_self_managed_venv(Path(source_path), venv)
+        and (backing := _backing_interpreter(Path(source_path), venv)) is not None
     ):
-        environment["PIPX_DEFAULT_PYTHON"] = source_path
+        environment["PIPX_DEFAULT_PYTHON"] = str(backing)
     return environment
 
 
@@ -84,8 +84,16 @@ def backs_self_managed_venv(source_interpreter: Path, venv: Path) -> bool:
     :param venv: the directory of the virtual environment.
     :returns: whether the interpreter is the Python of the environment.
     """
-    # a record pointing at a since-removed bootstrap venv must not outlive it or adopt whatever appears there later
-    return source_interpreter.resolve() == (venv / "bin" / "python").resolve()
+    return _backing_interpreter(source_interpreter, venv) is not None
+
+
+def _backing_interpreter(source_interpreter: Path, venv: Path) -> Path | None:
+    # Keep the checked target so discovery does not resolve an alias again when it selects the interpreter.
+    try:
+        backing: Final[Path] = (venv / "bin" / "python").resolve(strict=True)
+        return backing if source_interpreter.resolve(strict=True) == backing else None
+    except (OSError, RuntimeError, ValueError):  # Before Python 3.13, a symlink loop raises RuntimeError.
+        return None
 
 
 def _invoked_executable(executable: str) -> Path | None:

@@ -12,7 +12,7 @@ import pytest
 from flit_core.wheel import make_wheel_in
 from packaging.specifiers import SpecifierSet
 
-from harness import run_pipx_cli, write_wheel
+from harness import app_name, run_pipx_cli, write_wheel
 from pipx import standalone_python
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
@@ -108,13 +108,37 @@ def test_unsatisfied_constraint_reports_only_a_mismatch(
 
 
 def test_python_version_probe_skips_import_settings(mocker: MockerFixture) -> None:
+    mocker.patch("pipx.requires_python.which_on_path", autospec=True, return_value=sys.executable)
     probe: Final[MockType] = mocker.patch(
         "pipx.requires_python.run_subprocess", autospec=True, return_value=CompletedProcess([], 0, stdout="3.14.0\n")
     )
 
     assert unsatisfied_by_interpreter("<3.14", "python") == SpecifierSet("<3.14")
 
-    assert probe.call_args.args[0][:4] == ["python", "-I", "-S", "-c"]
+    assert probe.call_args.args[0][:4] == [sys.executable, "-I", "-S", "-c"]
+    assert probe.call_args.kwargs["run_dir"] == Path(sys.executable).anchor
+
+
+def test_python_version_probe_anchors_relative_path(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    probe: Final[MockType] = mocker.patch(
+        "pipx.requires_python.run_subprocess", autospec=True, return_value=CompletedProcess([], 0, stdout="3.14.0\n")
+    )
+
+    assert unsatisfied_by_interpreter(">=3.14", str(Path("bin") / "python")) is None
+
+    assert probe.call_args.args[0][0] == str(Path.cwd() / "bin" / "python")
+
+
+def test_python_version_probe_ignores_a_command_missing_from_path(mocker: MockerFixture) -> None:
+    mocker.patch("pipx.requires_python.which_on_path", autospec=True, return_value=None)
+    probe: Final[MockType] = mocker.patch("pipx.requires_python.run_subprocess", autospec=True)
+
+    assert unsatisfied_by_interpreter(">=3.14", "python-missing") is None
+
+    probe.assert_not_called()
 
 
 def test_interpreter_for_takes_the_newest_installed_match(fake_interpreters: _FakeInterpreters, tmp_path: Path) -> None:
@@ -311,6 +335,25 @@ def test_install_force_moving_to_a_supported_python_keeps_recorded_install_optio
     assert find_links_locations(metadata.main_package.pip_args) == [str(tmp_path.resolve())]
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+def test_forced_install_keeps_injected_distributions_on_the_same_python(backend: str, tmp_path: Path) -> None:
+    app: Final[Path] = write_wheel(tmp_path, "tool", "1", requires=("plugin>=1",))
+    write_wheel(tmp_path, "plugin", "1")
+    source: Final[str] = f"--pip-args=--find-links='{tmp_path}'"
+    assert not run_pipx_cli(["install", "--backend", backend, "--preinstall", "plugin", str(app), source])
+    assert not run_pipx_cli(["inject", "--force", "tool", "plugin", source])
+    write_wheel(tmp_path, "plugin", "2")
+
+    assert not run_pipx_cli(["install", "--force", str(app), source])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (
+        venv.get_venv_metadata_for_package("plugin", set()).package_version,
+        venv.pipx_metadata.injected_packages["plugin"].package_version,
+    ) == ("1", "1")
+
+
 @_REQUIRES_UV
 def test_install_force_restores_existing_package_when_no_python_matches(
     make_needs_project: Callable[[str], Path], mocker: MockerFixture
@@ -414,6 +457,215 @@ def test_install_force_failing_on_a_supported_python_keeps_the_environment(
     assert run_pipx_cli(["install", "--force", str(project)])
 
     assert (marker.exists(), metadata_file.read_text()) == (True, recorded)
+
+
+@pytest.mark.parametrize(
+    ("command", "backend"),
+    [
+        pytest.param("install", "pip", id="force-pip"),
+        pytest.param("install", "uv", id="force-uv", marks=_REQUIRES_UV),
+        pytest.param("manifest", "pip", id="manifest-pip"),
+        pytest.param("manifest-hide", "pip", id="manifest-hide"),
+        pytest.param("manifest", "uv", id="manifest-uv", marks=_REQUIRES_UV),
+        pytest.param("install-all", "pip", id="install-all"),
+    ],
+)
+def test_python_fallback_restores_the_selected_injections(
+    make_needs_project: Callable[[str], Path],
+    older_python: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    command: str,
+    backend: str,
+) -> None:
+    # Resolve the host launcher separately from the install, which creates and uses both real interpreters.
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    venv_dir: Final[Path] = CTX.venvs / "needs-older"
+    write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["install", "--backend", backend, str(project)])
+    assert not run_pipx_cli([
+        "inject",
+        "--include-apps",
+        "needs-older",
+        "plugin>=1",
+        "--pip-args",
+        f'--no-index --find-links="{tmp_path}"',
+    ])
+    assert not run_pipx_cli(["pin", "needs-older", "--injected-only"])
+    replacement: Final[Path] = write_wheel(tmp_path, "plugin", "2.0")
+    initial_python: Final[str | None] = PipxMetadata(venv_dir).python_version
+    make_needs_project(f"<{sys.version_info.major}.{sys.version_info.minor}")
+
+    arguments, expected_version = _fallback_command(command, project, replacement, tmp_path, capsys)
+    assert not run_pipx_cli(arguments)
+
+    recorded: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    plugin = recorded.injected_packages["plugin"]
+    assert (recorded.backend, recorded.python_version != initial_python) == (backend, True)
+    assert (plugin.package_version, plugin.pinned, plugin.exposure.include_apps) == (expected_version, True, True)
+    exposed: Final[bool] = command != "manifest-hide"
+    assert recorded.exposure_enabled is exposed
+    assert [(CTX.bin_dir / app_name(name)).is_file() for name in ("needs-older", "plugin")] == [exposed, exposed]
+
+
+def _fallback_command(
+    command: str, project: Path, replacement: Path, directory: Path, capsys: pytest.CaptureFixture[str]
+) -> tuple[list[str], str]:
+    if command in {"manifest", "manifest-hide"}:
+        manifest: Final[Path] = _write_fallback_manifest(project, directory, exposed=command == "manifest")
+        return ["manifest", "sync", str(manifest)], "1.0"
+    if command == "install-all":
+        capsys.readouterr()
+        assert not run_pipx_cli(["list", "--json"])
+        snapshot = json.loads(capsys.readouterr().out)
+        plugin = snapshot["venvs"]["needs-older"]["metadata"]["injected_packages"]["plugin"]
+        plugin.update(package_or_url=str(replacement), package_version="2.0", pip_args=[])
+        path: Final[Path] = directory / "snapshot.json"
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        return ["install-all", "--force", str(path)], "2.0"
+    return ["install", "--force", str(project)], "1.0"
+
+
+def _write_fallback_manifest(project: Path, directory: Path, *, exposed: bool = True) -> Path:
+    manifest: Final[Path] = directory / "pipx.toml"
+    manifest.write_text(
+        '[project]\nname = "pipx-tools"\nversion = "1"\ndependencies = []\n'
+        f'[dependency-groups]\nneeds-older = ["needs-older @ {project.as_uri()}"]\n[tool.pipx]\nversion = "1.0"\n'
+        f"[tool.pipx.tools.needs-older]\nexpose = {str(exposed).lower()}\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+@pytest.mark.parametrize("command", ["install", "manifest"])
+def test_python_fallback_restores_environment_after_missing_injection(
+    make_needs_project: Callable[[str], Path],
+    older_python: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    command: str,
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["inject", "--include-apps", "needs-older", str(plugin)])
+    venv: Final[Path] = CTX.venvs / "needs-older"
+    metadata: Final[Path] = venv / "pipx_metadata.json"
+    original: Final[bytes] = metadata.read_bytes()
+    plugin.unlink()
+    make_needs_project(f"<{sys.version_info.major}.{sys.version_info.minor}")
+
+    arguments, _ = _fallback_command(command, project, plugin, tmp_path, capsys)
+    assert run_pipx_cli(arguments)
+
+    installed = Venv(venv).get_venv_metadata_for_package("plugin", set())
+    assert (metadata.read_bytes(), installed.package_version) == (original, "1.0")
+    assert all((CTX.bin_dir / app_name(name)).is_file() for name in ("needs-older", "plugin"))
+
+
+def test_python_fallback_rolls_back_an_incompatible_pinned_injection(
+    make_needs_project: Callable[[str], Path],
+    older_python: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    current: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires_python=f">={current}")
+    assert not run_pipx_cli(["inject", "needs-older", str(plugin), "--pip-args=--ignore-requires-python"])
+    assert not run_pipx_cli(["pin", "needs-older", "--injected-only"])
+    venv: Final[Path] = CTX.venvs / "needs-older"
+    metadata: Final[Path] = venv / "pipx_metadata.json"
+    original: Final[bytes] = metadata.read_bytes()
+    make_needs_project(f"<{current}")
+
+    assert run_pipx_cli(["install", "--force", str(project)])
+
+    assert f"Cannot restore plugin in needs-older: it needs Python >={current}." in capsys.readouterr().err
+    installed = Venv(venv).get_venv_metadata_for_package("plugin", set())
+    assert (metadata.read_bytes(), installed.package_version, installed.unsupported_python) == (original, "1.0", None)
+
+
+def test_forced_python_fallback_keeps_another_environments_launcher(
+    make_needs_project: Callable[[str], Path], older_python: str, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(tmp_path, "plugin", "1.0"))])
+    launcher: Final[Path] = CTX.bin_dir / app_name("plugin")
+    original: Final[bytes] = launcher.read_bytes()
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    assert not run_pipx_cli(["inject", "--include-apps", "needs-older", str(write_wheel(tmp_path, "plugin", "2.0"))])
+    make_needs_project(f"<{sys.version_info.major}.{sys.version_info.minor}")
+
+    assert not run_pipx_cli(["install", "--force", str(project)])
+
+    plugin = Venv(CTX.venvs / "needs-older").get_venv_metadata_for_package("plugin", set())
+    assert (plugin.package_version, launcher.read_bytes()) == ("2.0", original)
+
+
+def test_forced_python_fallback_recovers_the_main_launcher_after_a_collision(
+    make_needs_project: Callable[[str], Path],
+    older_python: str,
+    mocker: MockerFixture,
+    empty_project_wheel: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    original: Final[str] = f">={MINIMUM_PYTHON_VERSION}"
+    project: Final[Path] = make_needs_project(original)
+    pyproject: Final[Path] = project / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text().replace("scripts.needs-older", "scripts.empty"))
+    assert not run_pipx_cli(["install", "--backend", "pip", "--suffix=-project", str(project)])
+    environment: Final[str] = "needs-older-project"
+    assert not run_pipx_cli(["inject", "--include-apps", environment, str(empty_project_wheel)])
+    destination: Final[Path] = CTX.bin_dir / app_name("empty-project")
+    destination.unlink()
+    pyproject.write_text(pyproject.read_text().replace(original, f"<{sys.version_info.major}.{sys.version_info.minor}"))
+    interrupted = mocker.patch(
+        "pipx.commands.common.expose_package_resources", autospec=True, side_effect=PipxError("Unable to expose app")
+    )
+
+    capsys.readouterr()
+    assert run_pipx_cli(["install", "--force", "--suffix=-project", str(project)])
+    assert "injected package" not in capsys.readouterr().out
+    mocker.stop(interrupted)
+    assert not run_pipx_cli(["pin", environment])
+
+    source: Final[Path] = Venv(CTX.venvs / environment).bin_path / app_name("empty")
+    assert destination.read_bytes() == source.read_bytes()
+
+
+def test_manifest_publication_recovery_preserves_an_occupied_name(
+    make_needs_project: Callable[[str], Path], older_python: str, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    assert not run_pipx_cli(["inject", "needs-older", str(plugin)])
+    assert not run_pipx_cli(["unexpose", "needs-older"])
+    (occupied := CTX.bin_dir / app_name("needs-older")).write_text("manual copy", encoding="utf-8")
+    make_needs_project(f"<{sys.version_info.major}.{sys.version_info.minor}")
+    manifest: Final[Path] = _write_fallback_manifest(project, tmp_path)
+    interrupted = mocker.patch(
+        "pipx.commands.common.expose_package_resources", autospec=True, side_effect=PipxError("Unable to expose app")
+    )
+
+    assert run_pipx_cli(["manifest", "sync", str(manifest)])
+    mocker.stop(interrupted)
+    assert not run_pipx_cli(["pin", "needs-older"])
+
+    assert occupied.read_text(encoding="utf-8") == "manual copy"
 
 
 @pytest.mark.parametrize(

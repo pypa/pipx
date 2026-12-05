@@ -17,6 +17,7 @@ import errno
 import stat
 import sys
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar, Token
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory, mkdtemp
@@ -26,17 +27,17 @@ from uuid import uuid4
 
 from pipx.fanout import finished_on_interrupt, uninterrupted
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PipxMetadata
+from pipx.pipx_metadata_file import LEGACY_UNFINISHED_MARKER, PipxMetadata
 from pipx.trash import rmdir
-from pipx.util import PipxError
+from pipx.util import PipxError, owner_only_file_lock
 from pipx.venv import RESTORE_STAGE_PREFIX, VenvContainer
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     from filelock import BaseFileLock
 
-_UNFINISHED_MARKER: Final[str] = "pipx_unfinished"
+_UNFINISHED_MARKER: Final[str] = "pipx_unfinished_v2"
 _IN_USE_LOCK: Final[str] = "pipx_in_use.lock"
 _BACKUP_SUFFIX: Final[str] = "-pipx-backup"
 #: Suffix of the backup directory that holds an environment while it is rebuilt.
@@ -45,10 +46,13 @@ REINSTALL_BACKUP_SUFFIX: Final[str] = "-pipx-reinstall"
 REINSTALL_RECOVERY_SUFFIX: Final[str] = "-pipx-recovery"
 # filelock releases a lock it garbage collects, so the locks on copies the running pipx imports from live here
 _HELD_COPIES: Final[dict[Path, BaseFileLock]] = {}
+_ACTIVE_BACKUPS: Final[ContextVar[frozenset[Path]]] = ContextVar("active_backups", default=frozenset())
 
 
 @contextmanager
-def preserve_venv(venv_dir: Path, *, enabled: bool, copy_upfront: bool = True) -> Generator[VenvBackup]:
+def preserve_venv(
+    venv_dir: Path, *, enabled: bool, copy_upfront: bool = True, recoverable: bool = False
+) -> Generator[VenvBackup]:
     """Back up an environment for the enclosed block so a failed rebuild can restore it.
 
     Nothing is copied unless the block deletes the environment or pipx runs from it.
@@ -56,11 +60,16 @@ def preserve_venv(venv_dir: Path, *, enabled: bool, copy_upfront: bool = True) -
     :param venv_dir: the directory of the environment.
     :param enabled: back up the environment; when False the block does nothing extra.
     :param copy_upfront: copy the environment before the block instead of only when it is deleted.
-    :yields: nothing, while the enclosed block runs.
+    :param recoverable: retain the original environment for the next command after process termination.
+    :yields: the backup while the enclosed block runs.
     """
     backup: Final[VenvBackup] = VenvBackup(venv_dir, enabled=enabled)
-    if enabled and (copy_upfront or runs_from_venv(venv_dir)):
-        backup.copy()
+    token: Token[frozenset[Path]] | None = None
+    if enabled and (recoverable or copy_upfront or runs_from_venv(venv_dir)):
+        directory: Final[Path] = backup.copy()
+        if recoverable:
+            _hold_backup(directory)
+            token = _ACTIVE_BACKUPS.set(_ACTIVE_BACKUPS.get() | {directory})
     try:
         yield backup
     except (Exception, KeyboardInterrupt):  # any failure, an interrupt included, rolls the environment back
@@ -68,6 +77,9 @@ def preserve_venv(venv_dir: Path, *, enabled: bool, copy_upfront: bool = True) -
         raise
     else:
         backup.discard()
+    finally:
+        if token is not None:
+            _ACTIVE_BACKUPS.reset(token)
 
 
 class VenvBackup:
@@ -83,9 +95,10 @@ class VenvBackup:
         self._backup_dir: Path | None = None
         self._holds_imports: bool = False
 
-    def copy(self) -> None:
+    def copy(self) -> Path:
         """Copy the environment into a new backup directory.
 
+        :returns: the complete backup directory.
         :raises PipxError: when the environment cannot be copied.
         """
         backup_dir: Final[Path] = self._new_backup_dir()
@@ -97,6 +110,7 @@ class VenvBackup:
             raise PipxError(msg) from error
         self._backup_dir = backup_dir
         self._holds_imports = runs_from_venv(self._venv_dir) and import_from_copy(backup_dir)
+        return backup_dir
 
     def _new_backup_dir(self) -> Path:
         # the backup lives in the trash, not beside the venv, so a concurrent list or reinstall-all does not enumerate
@@ -142,10 +156,18 @@ class VenvBackup:
 
     def restore(self) -> None:
         """Put the backed up environment back in place, replacing the rebuilt one."""
-        if self._backup_dir is not None:
+        if self._backup_dir is not None and not reinstall_publication_path(self._backup_dir).is_file():
             # a signal between the steps would leave the venv deleted and its only copy in the trash
             with uninterrupted():
                 restore_backup(self._backup_dir, self._venv_dir, self._venv_dir)
+
+    def commit_publication(self, write_record: Callable[[Path], None]) -> None:
+        """Save the resource publication plan before committing an in-place rebuild.
+
+        :param write_record: write the publication record associated with the backup directory.
+        """
+        if self._backup_dir is not None:
+            write_record(self._backup_dir)
 
     def discard(self) -> None:
         """Delete the backup directory, unless the running pipx still imports from it."""
@@ -162,11 +184,9 @@ def import_from_copy(copy_dir: Path) -> bool:
     """
     if not repoint_imports(Path(sys.prefix), copy_dir):
         return False
-    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
     # the running pipx imports from the copy until it exits, long after it releases the venv lock, so it holds a lock
     # of its own that keeps a concurrent trash sweep away; the operating system drops it when the process ends
-    (lock := FileLock(copy_dir / _IN_USE_LOCK)).acquire()
+    (lock := owner_only_file_lock(copy_dir / _IN_USE_LOCK)).acquire()
     _HELD_COPIES[copy_dir] = lock
     return True
 
@@ -258,15 +278,15 @@ def _staging_directory(parent: Path, *, prefix: str, suffix: str = "") -> Genera
         rmdir(stage, safe_rm=False)
 
 
-def _hold_backup(backup_dir: Path) -> None:
-    with suppress(FileExistsError):
-        _restore_marker(backup_dir).touch(exist_ok=False)
+def reinstall_publication_path(backup_dir: Path) -> Path:
+    """Return the record for finishing resource publication after a rebuild commits.
 
-
-def _restore_marker(backup_dir: Path) -> Path:
-    # Use the same number of bytes as the existing name so long environment names still work.
-    name, _, kind = backup_dir.name.rpartition("-pipx-")
-    return backup_dir.with_name(f"{name}.pipx-{kind}")
+    :param backup_dir: the complete backup for the reinstall.
+    :returns: the publication record for the backup.
+    """
+    if backup_dir.name.endswith(_BACKUP_SUFFIX):
+        return backup_dir.with_name(f"{backup_dir.name.removesuffix(_BACKUP_SUFFIX)}.pipx-publish")
+    return backup_dir / ".pipx-reinstall-publication.json"
 
 
 def restore_backup(backup_dir: Path, venv_dir: Path, restore_dir: Path) -> None:
@@ -281,6 +301,7 @@ def restore_backup(backup_dir: Path, venv_dir: Path, restore_dir: Path) -> None:
         # Protect the complete backup before removing any part of the failed rebuild.
         _hold_backup(backup_dir)
         release_copy(backup_dir)
+        PipxMetadata(venv_dir, read=False).recover(discard=True)
         rmdir(venv_dir)
         _publish_backup(backup_dir, restore_dir)
     except OSError as error:
@@ -324,8 +345,13 @@ def discard_backup(backup_dir: Path, *, in_use: bool = False) -> None:
         # A kill during recursive deletion must not make a partial backup eligible for recovery.
         with suppress(FileExistsError):
             _completed_reinstall_marker(backup_dir).touch(exist_ok=False)
-    with suppress(OSError):
+    if backup_dir.name.endswith(_BACKUP_SUFFIX):
+        # Once publication commits, interruption during cleanup must never revive the rollback marker.
         _restore_marker(backup_dir).unlink(missing_ok=True)
+        reinstall_publication_path(backup_dir).unlink(missing_ok=True)
+    else:
+        with suppress(OSError):
+            _restore_marker(backup_dir).unlink(missing_ok=True)
     if not in_use:
         rmdir(backup_dir, safe_rm=not backup_dir.name.endswith(REINSTALL_RECOVERY_SUFFIX))
         if backup_dir.name.endswith(REINSTALL_RECOVERY_SUFFIX) and not backup_dir.is_dir():
@@ -336,6 +362,12 @@ def _completed_reinstall_marker(backup_dir: Path) -> Path:
     return backup_dir.with_name(f"{backup_dir.name.removesuffix(REINSTALL_RECOVERY_SUFFIX)}.pipx-complete")
 
 
+def _restore_marker(backup_dir: Path) -> Path:
+    # Use the same number of bytes as the existing name so long environment names still work.
+    name, _, kind = backup_dir.name.rpartition("-pipx-")
+    return backup_dir.with_name(f"{name}.pipx-{kind}")
+
+
 def runs_from_venv(venv_dir: Path) -> bool:
     """Return whether pipx runs from the given environment.
 
@@ -343,6 +375,11 @@ def runs_from_venv(venv_dir: Path) -> bool:
     :returns: whether the running interpreter belongs to the environment.
     """
     return Path(sys.prefix).resolve() == venv_dir.resolve()
+
+
+def _hold_backup(backup_dir: Path) -> None:
+    with suppress(FileExistsError):
+        _restore_marker(backup_dir).touch(exist_ok=False)
 
 
 @contextmanager
@@ -359,13 +396,15 @@ def marked_unfinished(venv_dir: Path) -> Generator[None]:
     # environment; an error pipx reports clears it
     with finished_on_interrupt():
         marker: Final[Path] = venv_dir / _UNFINISHED_MARKER
+        existing: Final[bool] = marker.exists()
         marker.touch()
         try:
             yield
         except PipxError:
-            marker.unlink()
+            if not existing:
+                marker.unlink(missing_ok=True)
             raise
-        marker.unlink()
+        marker.unlink(missing_ok=True)
 
 
 def is_unfinished(venv_dir: Path) -> bool:
@@ -374,7 +413,11 @@ def is_unfinished(venv_dir: Path) -> bool:
     :param venv_dir: the directory of the environment.
     :returns: whether the environment is marked unfinished.
     """
-    return (venv_dir / _UNFINISHED_MARKER).is_file() or find_reinstall_backup(venv_dir) is not None
+    return (
+        (venv_dir / _UNFINISHED_MARKER).is_file()
+        or (venv_dir / LEGACY_UNFINISHED_MARKER).is_file()
+        or find_reinstall_backup(venv_dir) is not None
+    )
 
 
 def find_reinstall_backup(venv_dir: Path) -> tuple[Path, Path] | None:
@@ -401,10 +444,23 @@ def find_reinstall_backup(venv_dir: Path) -> tuple[Path, Path] | None:
 def _pending_reinstall_backups() -> Generator[tuple[Path, Path]]:
     if CTX.trash.is_symlink() or not CTX.trash.is_dir():
         return
-    for entry in CTX.trash.glob(f"*{REINSTALL_RECOVERY_SUFFIX}"):
-        if entry.is_symlink() or not entry.is_dir() or _completed_reinstall_marker(entry).is_file():
+    for entry in CTX.trash.iterdir():
+        if (
+            entry in _ACTIVE_BACKUPS.get()
+            or not entry.name.endswith((REINSTALL_RECOVERY_SUFFIX, _BACKUP_SUFFIX))
+            or entry.is_symlink()
+            or not entry.is_dir()
+        ):
             continue
-        original: Final[str] = entry.name.removesuffix(REINSTALL_RECOVERY_SUFFIX).rpartition("-")[0]
+        if entry.name.endswith(REINSTALL_RECOVERY_SUFFIX) and not _completed_reinstall_marker(entry).is_file():
+            stem = entry.name.removesuffix(REINSTALL_RECOVERY_SUFFIX)
+        elif entry.name.endswith(_BACKUP_SUFFIX) and (
+            _restore_marker(entry).is_file() or reinstall_publication_path(entry).is_file()
+        ):
+            stem = entry.name.removesuffix(_BACKUP_SUFFIX)
+        else:
+            continue
+        original: Final[str] = stem.rpartition("-")[0]
         if original not in {"", ".", ".."}:
             yield CTX.venvs / original, entry
 
@@ -431,7 +487,10 @@ def recover_reinstall(venv_dir: Path, *, enabled: bool = True) -> Path:
     :returns: the original environment path when a backup was restored, otherwise the requested path.
     :raises PipxError: when the backup cannot be selected or restored safely.
     """
-    if not enabled or (pending := find_reinstall_backup(venv_dir)) is None:
+    if not enabled:
+        return venv_dir
+    if (pending := find_reinstall_backup(venv_dir)) is None:
+        PipxMetadata(venv_dir, read=False).recover()
         return venv_dir
     from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
 
@@ -444,9 +503,10 @@ def recover_reinstall(venv_dir: Path, *, enabled: bool = True) -> Path:
     if reinstall_publication_path(backup).is_file():
         from pipx.commands.reinstall import resume_reinstall_publication  # ruff:ignore[import-outside-top-level]  # reinstall imports this module
 
-        published: Final[Path] = original.with_name(canonicalize_name(original.name))
+        published: Final[Path] = _published_rebuild_path(original, backup)
         with uninterrupted():
             resume_reinstall_publication(backup, original, published)
+            (published / _UNFINISHED_MARKER).unlink(missing_ok=True)
             discard_backup(backup, in_use=_copy_is_held(backup))
         return published
     rebuilt: Final[Path] = original if original.exists() else original.with_name(canonicalize_name(original.name))
@@ -455,20 +515,15 @@ def recover_reinstall(venv_dir: Path, *, enabled: bool = True) -> Path:
     return original
 
 
-def reinstall_publication_path(backup_dir: Path) -> Path:
-    """Return the record for finishing resource publication after a rebuild commits.
+def _published_rebuild_path(original: Path, backup: Path) -> Path:
+    from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
 
-    :param backup_dir: the complete backup for the reinstall.
-    :returns: the publication record inside the backup.
-    """
-    return backup_dir / ".pipx-reinstall-publication.json"
+    return original if backup.name.endswith(_BACKUP_SUFFIX) else original.with_name(canonicalize_name(original.name))
 
 
 def _copy_is_held(entry: Path) -> bool:
-    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
     # only a copy some pipx imported from has the lock file, and acquiring a missing one would create it
-    return (in_use := entry / _IN_USE_LOCK).is_file() and _is_held(FileLock(in_use))
+    return (in_use := entry / _IN_USE_LOCK).is_file() and _is_held(owner_only_file_lock(in_use))
 
 
 def _is_held(lock: BaseFileLock) -> bool:
@@ -493,9 +548,7 @@ def reinstall_metadata(venv_dir: Path) -> PipxMetadata:
         return PipxMetadata(venv_dir)
     original, backup = pending
     if reinstall_publication_path(backup).is_file():
-        from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # only while recovering a reinstall
-
-        return PipxMetadata(original.with_name(canonicalize_name(original.name)))
+        return PipxMetadata(_published_rebuild_path(original, backup))
     metadata: Final[PipxMetadata] = PipxMetadata(original, read=False)
     metadata.read(source_dir=backup)
     return metadata
@@ -510,7 +563,7 @@ def empty_trash() -> None:
     for entry in CTX.trash.iterdir():
         if entry.is_symlink() or not entry.is_dir():
             name, separator, kind = entry.name.rpartition(".pipx-")
-            kind = "recovery" if kind == "complete" else kind
+            kind = {"complete": "recovery", "publish": "backup"}.get(kind, kind)
             if separator and entry.with_name(f"{name}-pipx-{kind}").is_dir():
                 continue
             with suppress(OSError):
@@ -533,6 +586,8 @@ def _is_backup_in_use(entry: Path) -> bool:
     if suffix is None:
         return False
     if suffix == REINSTALL_RECOVERY_SUFFIX and not _completed_reinstall_marker(entry).is_file():
+        return True
+    if suffix == _BACKUP_SUFFIX and reinstall_publication_path(entry).is_file():
         return True
     if _restore_marker(entry).is_file():
         return True

@@ -14,6 +14,7 @@ __lazy_modules__ = [
     "pathlib",
     "pipx.backends",
     "pipx.backends.registry",
+    "pipx.cache_key",
     "pipx.commands.common",
     "pipx.commands.run_uv",
     "pipx.options",
@@ -41,7 +42,6 @@ import logging
 import os
 import re
 import secrets
-import sys
 import tempfile
 import urllib.parse
 from contextlib import contextmanager, suppress
@@ -55,6 +55,7 @@ from packaging.utils import canonicalize_name
 
 from pipx.backends import PIP, UV
 from pipx.backends.registry import resolve_backend_name
+from pipx.cache_key import read_or_create_secret
 from pipx.commands.common import package_name_from_spec
 from pipx.commands.run_uv import (
     prepare_uv_tool_fallback_args,
@@ -62,14 +63,25 @@ from pipx.commands.run_uv import (
     run_via_uv_tool_run,
 )
 from pipx.options import ExposureOptions
-from pipx.package_specifier import absolute_path_pip_args, assert_single_pip_cutoff, resolve_local_path
+from pipx.package_specifier import (
+    absolute_path_pip_args,
+    assert_single_pip_cutoff,
+    changeable_by_others,
+    installer_source_environment,
+    looks_like_requirement,
+    raw_install_index_args,
+    resolve_local_path,
+    split_path_extras,
+    uses_uv_no_cache,
+    uv_index_names,
+)
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
 from pipx.script import ScriptMetadata, download_script, local_script, read_script_file, read_script_metadata
 from pipx.subprocess_runner import exec_app, run_pypackage_bin
 from pipx.trash import rmdir
-from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path, get_venv_paths
+from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path, get_venv_paths, owner_only_file_lock
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
 
@@ -83,8 +95,7 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 _VENV_EXPIRED_FILENAME: Final[str] = "pipx_expired_venv"
-_RUN_KEY_FILENAME: Final[str] = ".run-key"
-_RUN_KEY_BYTES: Final[int] = 32
+_COMMAND_LINE_INDENT: Final[re.Pattern[str]] = re.compile(r"^([ \t]*)[^ \t\n]", re.MULTILINE)
 _UV_REQUIREMENT_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
 
@@ -95,17 +106,7 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
     :param options: the options of the run.
     :param spec: the package spec to install, derived from the app when None.
     """
-    try:
-        requirement_name = Requirement(app).name
-        is_path_or_url = False
-    except InvalidRequirement:
-        requirement_name = app
-        is_path_or_url = "/" in app or os.sep in app or Path(app).expanduser().exists()
-    package_name: Final[str] = canonicalize_name(requirement_name) if spec is None else requirement_name
-    # a path or URL (`dist/my-app`, a VCS URL) names no script at all, and a normalized name is no longer the one on
-    # disk (`pip_search` installs a `pip_search` script but canonicalizes to `pip-search`), so pipx picks the app from
-    # the installed entry points
-    infer_app_name: Final[bool] = spec is None and (is_path_or_url or package_name != requirement_name)
+    package_name, infer_app_name = _run_app_name(app, spec, pypackages=options.lookup.pypackages)
 
     # the resolved backend only picks the route, uv tool run or a venv; the venv still gets the CLI and environment
     # values apart, so it attributes the backend to the right source
@@ -119,7 +120,11 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
         and _can_use_uvx_for_spec(app, spec)
     )
 
-    if spec is None and (content := maybe_script_content(app, is_path=options.lookup.is_path)) is not None:
+    if (
+        spec is None
+        and not options.lookup.pypackages
+        and (content := maybe_script_content(app, is_path=options.lookup.is_path)) is not None
+    ):
         _run_script(
             content,
             options,
@@ -136,6 +141,29 @@ def run(app: str, options: RunOptions, *, spec: str | None) -> NoReturn:
         resolved_backend=resolved_backend,
         uv_tool_fallback=use_uvx,
     )
+
+
+def _run_app_name(app: str, spec: str | None, *, pypackages: bool) -> tuple[str, bool]:
+    if spec is not None or pypackages:
+        if Path(app).name != app or app in {"", ".."}:
+            option = "--pypackages" if pypackages else "--spec"
+            msg = f"{option} requires an app name without a directory."
+            raise PipxError(msg)
+        return app, False
+
+    try:
+        name = Requirement(app).name
+        is_source = False
+    except InvalidRequirement:
+        name = app
+        # A project directory names an installation source. Its app comes from the installed entry points.
+        is_source = (
+            "/" in app
+            or os.sep in app
+            or (":" not in app and not looks_like_requirement(app) and Path(app).expanduser().is_dir())
+        )
+    normalized: Final[str] = canonicalize_name(name)
+    return normalized, is_source or normalized != name
 
 
 def _can_use_uvx_for_spec(app: str, spec: str | None) -> bool:
@@ -156,20 +184,20 @@ def maybe_script_content(app: str, *, is_path: bool) -> str | Path | None:
     :raises PipxError: when a path is missing, a pipe cannot be read, or a URL does not end with ``.py``.
     """
     app_path: Final[Path] = Path(app)
-    if not is_path:
-        try:
-            requirement: Final[Requirement] = Requirement(app)
-            if requirement.extras or requirement.specifier or requirement.marker or requirement.url:
-                return None
-        except InvalidRequirement:
-            pass
-
     try:
         parsed: Final[urllib.parse.ParseResult] = urllib.parse.urlparse(app)
+        if not is_path and looks_like_requirement(app):
+            Requirement(app)
+            return None
+        if not is_path and split_path_extras(app)[1]:
+            return None
     except ValueError:
         msg = f"Unable to parse package spec: {redact_url_credentials(app)}"
         raise PipxError(msg) from None
-    local_path: Final[bool] = is_path or not (parsed.scheme and "://" in app)
+    if not is_path and parsed.scheme in {"http", "https"} and not parsed.netloc:
+        msg = f"Unable to parse package spec: {redact_url_credentials(app)}"
+        raise PipxError(msg)
+    local_path: Final[bool] = is_path or not parsed.scheme or bool(app_path.drive)
     if local_path and app_path.is_file():
         return app_path
     # a named pipe yields its content once, so read it here for both the metadata check and the interpreter
@@ -180,9 +208,7 @@ def maybe_script_content(app: str, *, is_path: bool) -> str | Path | None:
         msg = f"The specified path {app} does not exist"
         raise PipxError(msg)
 
-    if parsed.scheme:
-        if _is_vcs_url(app):
-            return None
+    if not local_path and not _is_vcs_url(app):
         # match on the URL path so a query string such as ``script.py?raw=1`` is still recognised
         if not parsed.path.lower().endswith(".py"):
             msg = """
@@ -230,25 +256,12 @@ def _run_script(
                 "via `pipx run --spec`."
             )
             raise PipxError(msg)
-        if (
-            resolved_backend == UV
-            and script_source is not None
-            and not options.interpreter.python_args
-            and (metadata.has_uv_settings or script_source.with_name(f"{script_source.name}.lock").is_file())
-        ):
-            msg = (
-                "--with cannot preserve inline uv settings or a uv script lockfile. "
-                "Declare the extra dependencies in the script and run it without --with."
-            )
-            raise PipxError(msg)
         requirements = [*metadata.dependencies, *options.dependencies]
 
     cooldown_days: Final[int | None] = options.cooldown.days
-    uses_uv_script: Final[bool] = (
-        resolved_backend == UV and metadata is not None and not options.interpreter.python_args
+    native_script: Final[Path | None] = (
+        _uv_script_path(script_source, metadata, options) if resolved_backend == UV and metadata is not None else None
     )
-    # Resolve --with packages together with the script dependencies instead of in uv's separate layer.
-    native_script: Final[Path | None] = script_source if uses_uv_script and not options.dependencies else None
     if native_script is not None and cooldown_days and metadata is not None and metadata.has_uv_cutoff_overrides:
         msg = "Inline uv package or index upload cutoffs conflict with a pipx cooldown. Remove those cutoffs."
         raise PipxError(msg)
@@ -268,9 +281,9 @@ def _run_script(
     if native_script is not None:
         # uv keys the environment on the path alone, so changed options need a different environment.
         script_venv_dir: Final[Path] = _get_temporary_venv_path(
-            ["--script", str(native_script.resolve())],
+            ["--script-v2", str(native_script)],
             python,
-            options.pip_args,
+            absolute_path_pip_args(options.pip_args, Path.cwd(), uv_run=True),
             options.venv_args,
             UV,
             cooldown_days=cooldown_days,
@@ -285,7 +298,12 @@ def _run_script(
                 script_dependencies=requirements,
             )
     # URL and named-pipe content has no path on disk to hand to ``uv run --script``
-    if uses_uv_script and script_source is None:
+    if (
+        resolved_backend == UV
+        and metadata is not None
+        and script_source is None
+        and not options.interpreter.python_args
+    ):
         _LOGGER.warning(
             pipx_wrap(
                 f"""
@@ -302,6 +320,33 @@ def _run_script(
         _exec_script(Path(python), content, options.app_args, options.interpreter.python_args)
 
     _run_managed_script(content, requirements, options, python=python, resolved_backend=resolved_backend)
+
+
+def _uv_script_path(source: Path | None, metadata: ScriptMetadata, options: RunOptions) -> Path | None:
+    if source is None:
+        if metadata.has_uv_settings:
+            msg = "Save the script to a file so uv can apply its inline settings."
+            raise PipxError(msg)
+        return None
+    script: Final[Path] = source.resolve()
+    lock: Final[Path] = script.with_name(f"{script.name}.lock")
+    needs_uv: Final[bool] = metadata.has_uv_settings or lock.is_file()
+    if options.dependencies:
+        if needs_uv:
+            msg = (
+                "--with cannot preserve inline uv settings or a uv script lockfile. "
+                "Declare the extra dependencies in the script and run it without --with."
+            )
+            raise PipxError(msg)
+        # uv installs --with in a separate layer. Pipx resolves it together with the script's dependencies.
+        return None
+    if options.interpreter.python_args and not needs_uv:
+        return None
+    # uv looks for the lock even if it does not exist yet.
+    if changeable_by_others(lock) is not None:
+        msg = f"uv needs a script lock location only you can change. Move {script} to a private directory."
+        raise PipxError(msg)
+    return script
 
 
 def _interpreter_for_script(
@@ -413,6 +458,19 @@ def _get_temporary_venv_path(  # ruff:ignore[too-many-arguments]  # all inputs f
         if ((normalized := name.upper().replace("-", "_")).startswith(prefix) and normalized not in unkeyed)
         or normalized in tool_env
     )
+    source_dir = Path.cwd()
+    if backend == UV:
+        index_options, source_dir = raw_install_index_args(pip_args, source_dir, backend=UV)
+        installer_env.extend(("index-option", option) for option in index_options)
+        # uv can select a local directory ahead of its configured names.
+        installer_env.extend(
+            ("index-directory", str(path.resolve()))
+            for name in uv_index_names(pip_args)
+            if (path := source_dir / name).exists()
+        )
+    installer_env.extend(
+        (name, value) for name, value in installer_source_environment(backend, source_dir).items() if value is not None
+    )
     # Preserve list and field boundaries so different invocations cannot reuse the same digest input. Only the truncated
     # digest leaves this function, so proxy URLs and tokens in the environment never reach the cache path or the logs.
     key: Final[bytes] = json.dumps([
@@ -425,9 +483,9 @@ def _get_temporary_venv_path(  # ruff:ignore[too-many-arguments]  # all inputs f
         installer_env,
     ]).encode()
     # other accounts can list the cache, so an unkeyed digest would let them test guesses at a token against a name
-    secret_path: Final[Path] = Path(CTX.venv_cache) / _RUN_KEY_FILENAME
+    secret_path: Final[Path] = Path(CTX.venv_cache) / ".run-key"
     try:
-        secret = _read_cache_secret(secret_path) or _write_cache_secret(secret_path)
+        secret = read_or_create_secret(secret_path)
     except OSError as error:
         # a cache pipx cannot write to can still serve the entries already in it, so name them the way it always did
         _LOGGER.debug("Cannot use %s (%s), so run cache names are not keyed with a secret", secret_path, error)
@@ -436,46 +494,10 @@ def _get_temporary_venv_path(  # ruff:ignore[too-many-arguments]  # all inputs f
     return Path(CTX.venv_cache) / digest.hexdigest()[:15]
 
 
-def _read_cache_secret(secret_path: Path) -> bytes | None:
-    try:
-        with secret_path.open("rb") as file:
-            status: Final[os.stat_result] = os.fstat(file.fileno())
-            secret: Final[bytes] = file.read(_RUN_KEY_BYTES + 1)
-    except FileNotFoundError:
-        return None
-    # Windows reports no owner and fakes the mode bits; the ACLs of the user profile keep the file private there
-    if sys.platform != "win32" and (status.st_uid != os.geteuid() or status.st_mode & 0o077):
-        _LOGGER.debug("Replacing %s, which another account owns or can read", secret_path)
-        return None
-    return secret if len(secret) == _RUN_KEY_BYTES else None
-
-
-def _write_cache_secret(secret_path: Path) -> bytes:
-    secret_path.parent.mkdir(parents=True, exist_ok=True)
-    secret: Final[bytes] = secrets.token_bytes(_RUN_KEY_BYTES)
-    # mkstemp creates the file with O_EXCL and mode 0600, and linking it into place publishes it whole, so a concurrent
-    # first run sees either no secret or the complete one
-    descriptor, staged = tempfile.mkstemp(dir=secret_path.parent, prefix=f"{_RUN_KEY_FILENAME}-")
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(secret)
-        try:
-            os.link(staged, secret_path)
-        except FileExistsError:
-            if (existing := _read_cache_secret(secret_path)) is not None:
-                return existing
-            Path(staged).replace(secret_path)
-    finally:
-        Path(staged).unlink(missing_ok=True)
-    return secret
-
-
 @contextmanager
 def _running_script_venv(
     venv_dir: Path, *, use_cache: bool, refresh: bool, initialize: Callable[[Path], Path] | None = None
 ) -> Generator[Path]:
-    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
     # on Windows exec_app waits for the script, so holding the cache lock across it would block every concurrent run of
     # this script, including one the script starts itself; a lock file of each run's own lets those through while
     # keeping a wipe or an expiry sweep away from an environment a script still runs in
@@ -490,7 +512,9 @@ def _running_script_venv(
             _prepare_venv_cache(venv_dir, use_cache=use_cache, refresh=refresh)
             if initialize is not None:
                 run_venv_dir = initialize(venv_dir)
-            (running := FileLock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))).acquire()
+            (
+                running := owner_only_file_lock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))
+            ).acquire()
     if running is None:
         _LOGGER.info("Another run uses the cached venv %s, so this run builds one of its own", venv_dir)
         private_venv_dir: Final[Path] = venv_dir.with_name(f"{venv_dir.name}-{secrets.token_hex(4)}")
@@ -542,11 +566,11 @@ def _remove_expired_venv(venv_dir: Path) -> None:
 
 
 def _in_use(venv_dir: Path) -> bool:
-    from filelock import FileLock, Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     in_use = False
     for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
-        lock = FileLock(lock_file)
+        lock = owner_only_file_lock(lock_file)
         try:
             lock.acquire(timeout=0)
         except Timeout:
@@ -575,8 +599,43 @@ def _exec_script(
 ) -> NoReturn:
     if isinstance(content, Path):
         exec_app([python_path, *python_args, cli_operand_path(content), *app_args], env=env)
-    else:
-        exec_app([python_path, "-P", *python_args, "-c", content, *app_args], env=env)
+    # The interpreter still needs the caller's stdin, and POSIX exec replaces pipx before it could clean up a path.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", newline="") as source:
+        source.write(content)
+        source.seek(0)
+        if WINDOWS:
+            # Reopening a Windows delete-on-close file requires sharing delete access.
+            operand = f"__import__('os').open({source.name!r}, __import__('os').O_TEMPORARY)"
+        else:
+            descriptor = source.fileno()
+            os.set_inheritable(descriptor, True)  # ruff:ignore[boolean-positional-value-in-call]  # positional-only
+            operand = str(descriptor)
+        # Python 3.14's -c removes a shared margin. Without a margin even blank lines in string literals stay intact.
+        dedent = ""
+        if margin := _command_indent(content):
+            dedent = (
+                "if __import__('sys').version_info >= (3, 14):\n"
+                f"    _pipx_text = '\\n'.join(line[{margin}:] if line.strip(' \\t') else '' "
+                "for line in _pipx_text.split('\\n'))\n"
+            )
+        bootstrap = (
+            f"with open({operand}, encoding='utf-8', newline='') as _pipx_stream:\n"
+            "    _pipx_text = _pipx_stream.read()\n"
+            "del _pipx_stream\n"
+            f"{dedent}"
+            "exec(compile(globals().pop('_pipx_text'), '<string>', 'exec'))"
+        )
+        exec_app([python_path, "-P", *python_args, "-c", bootstrap, *app_args], env=env)
+
+
+def _command_indent(content: str) -> int:
+    indents = _COMMAND_LINE_INDENT.findall(content)
+    width = 0
+    for first, last in zip(min(indents, default=""), max(indents, default=""), strict=False):
+        if first != last:
+            break
+        width += 1
+    return width
 
 
 def _run_managed_script(
@@ -589,7 +648,7 @@ def _run_managed_script(
     )
     # keyed on the requirements rather than the script name, so scripts that need the same packages share one
     # environment; read_script_metadata normalizes them so spacing differences do not split the cache
-    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd())
+    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd(), uv_run=resolved_backend == UV)
     venv_dir: Final[Path] = _get_temporary_venv_path(
         # Older cache entries may still be in use and have a different layout.
         ["--managed-script-v2", *cache_requirements],
@@ -613,7 +672,7 @@ def _run_managed_script(
         install_args = list(pip_args)
         if resolved_backend == UV and options.refresh and "--refresh" not in install_args:
             install_args.append("--refresh")
-        if resolved_backend == UV and not options.use_cache and "--no-cache" not in install_args:
+        if resolved_backend == UV and not options.use_cache and not uses_uv_no_cache(install_args):
             install_args.append("--no-cache")
         try:
             venv.create_venv(options.venv_args, pip_args)
@@ -746,7 +805,7 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
     :param uv_tool_fallback: preserve the lookup and PATH behavior of a native uv tool run.
     :raises PipxError: when the app cannot run, such as with ``--pypackages`` and no local bin directory.
     """
-    if not options.lookup.no_path_check and (app_path := which(app)):
+    if not infer_app_name and not options.lookup.no_path_check and (app_path := which(app)):
         _LOGGER.warning(
             pipx_wrap(
                 f"""
@@ -757,10 +816,7 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
             )
         )
 
-    app, app_filename = _app_names(app)
-
-    pypackage_bin_path: Final[Path] = get_pypackage_bin_path(app)
-    if not uv_tool_fallback and pypackage_bin_path.exists():
+    if not infer_app_name and not uv_tool_fallback and (pypackage_bin_path := get_pypackage_bin_path(app)).is_file():
         if options.interpreter.python_args:
             msg = "--python-args cannot run applications from __pypackages__."
             raise PipxError(msg)
@@ -768,12 +824,13 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
         run_pypackage_bin(pypackage_bin_path, options.app_args)
     if options.lookup.pypackages:
         msg = f"""
-            '--pypackages' flag was passed, but '{pypackage_bin_path}' was
+            '--pypackages' flag was passed, but '{get_pypackage_bin_path(app)}' was
             not found. See https://github.com/cs01/pythonloc to learn how to
             install here, or omit the flag.
             """
         raise PipxError(msg)
 
+    app, app_filename = _app_names(app)
     if resolved_backend == PIP:
         assert_single_pip_cutoff(options.pip_args, options.cooldown.days)
 
@@ -783,13 +840,14 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
     installer_dependencies, cache_dependencies = _prepare_script_requirements(
         list(options.dependencies), len(options.dependencies), use_uv=resolved_backend == UV
     )
+    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd(), uv_run=resolved_backend == UV)
     venv_dir: Final[Path] = _get_temporary_venv_path(
         [
             str(script) if (script := local_script(package_or_url)) is not None else resolve_local_path(package_or_url),
             *cache_dependencies,
         ],
         options.interpreter.python,
-        absolute_path_pip_args(options.pip_args, Path.cwd()),
+        pip_args,
         options.venv_args,
         resolved_backend,
         cooldown_days=options.cooldown.days,
@@ -801,7 +859,9 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
         cached: Final[PackageInfo] = venv.pipx_metadata.main_package
         if infer_app_name and cached.package is not None:
             app, app_filename = _app_names(cached.package)
-        cache_has_app = venv.has_app(app, app_filename, app_inferred=infer_app_name)
+        cache_has_app = (not infer_app_name or cached.package is not None) and venv.has_app(
+            app, app_filename, app_inferred=infer_app_name
+        )
         if not cache_has_app and infer_app_name and cached.package is not None and len(cached.resources.apps) == 1:
             app, app_filename = _app_names(cached.resources.apps[0])
             cache_has_app = venv.has_app(app, app_filename, app_inferred=True)
@@ -813,7 +873,11 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
                 venv_dir,
                 package_or_url,
                 (app, app_filename),
-                replace(options, dependencies=installer_dependencies),
+                replace(
+                    options,
+                    dependencies=installer_dependencies,
+                    pip_args=pip_args if resolved_backend == UV else options.pip_args,
+                ),
                 infer_app_name=infer_app_name,
             )
         venv.run_app(
@@ -872,7 +936,7 @@ def _prepare_venv(
         [
             flag
             for flag, enabled in (("--refresh", options.refresh), ("--no-cache", not options.use_cache))
-            if enabled and flag not in pip_args
+            if enabled and (not uses_uv_no_cache(pip_args) if flag == "--no-cache" else flag not in pip_args)
         ]
         if venv.backend_name == UV
         else []
@@ -931,7 +995,7 @@ def _uv_tool_fallback_options(options: RunOptions) -> RunOptions:
         options,
         pip_args=pip_args,
         refresh=options.refresh or "--upgrade" in pip_args,
-        use_cache=options.use_cache and "--no-cache" not in pip_args,
+        use_cache=options.use_cache and not uses_uv_no_cache(pip_args),
     )
 
 

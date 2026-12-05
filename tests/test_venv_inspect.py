@@ -14,6 +14,7 @@ from packaging.utils import canonicalize_name
 
 from harness import SKIP_IF_WINDOWS, write_dist_info
 from pipx import venv_inspect
+from pipx.util import PipxError
 from pipx.venv_inspect import list_not_required_packages
 
 if TYPE_CHECKING:
@@ -382,6 +383,25 @@ def extras_venv(tmp_path: Path, venv_sys_path: list[str]) -> Path:
     )
     venv_sys_path.append(str(site_packages))
     return tmp_path
+
+
+def test_inspect_venv_rejects_a_pin_outside_the_required_range(extras_venv: Path) -> None:
+    _write_app(extras_venv, "root", ("first-app>=1",))
+
+    with pytest.raises(PipxError, match=r"Cannot pin first-app at 0\.5: root requires >=1"):
+        venv_inspect.inspect_venv(
+            "root",
+            set(),
+            extras_venv / "bin",
+            extras_venv / "python",
+            extras_venv / "share" / "man",
+            pin_versions={"first-app": "0.5"},
+        )
+
+
+def test_inspect_venv_reports_a_missing_transitive_dependency(extras_venv: Path) -> None:
+    with pytest.raises(PipxError, match="cannot find package 'missing' metadata"):
+        _inspect_extras_venv(extras_venv, ("left",), ("missing",))
 
 
 def test_inspect_venv_exposes_resources_of_revisited_dependency_extra(extras_venv: Path) -> None:

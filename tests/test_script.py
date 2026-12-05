@@ -4,9 +4,13 @@ import json
 import os
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from http.client import HTTPResponse
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
 from typing import TYPE_CHECKING, Final
 from urllib.error import HTTPError, URLError
 from urllib.request import FileHandler, FTPHandler, HTTPHandler, HTTPSHandler, Request
@@ -26,14 +30,17 @@ from pipx.script import (
     is_script_spec,
     local_script,
     read_script_metadata,
+    script_installer_args,
     script_name_from_spec,
+    validate_script_install,
 )
-from pipx.util import PipxError
+from pipx.subprocess_runner import run_subprocess
+from pipx.util import PipxError, owner_only_file_lock
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
+    from filelock import BaseFileLock
     from pytest_mock import MockerFixture, MockType
 
 
@@ -378,6 +385,20 @@ def test_script_name_from_spec(spec: str, expected_apps: tuple[str, ...], name: 
     assert script_name_from_spec(spec, expected_apps) == name
 
 
+@pytest.mark.parametrize(
+    ("spec", "name"),
+    [
+        pytest.param("https://example.invalid/My_App.py?download=1", "my-app", id="script-url"),
+        pytest.param("app @ https://example.invalid/app.py", None, id="named-https"),
+        pytest.param("app[extra] @ file:///example/app.py", None, id="named-file"),
+    ],
+)
+def test_nonlocal_script_specs_skip_filesystem(spec: str, name: str | None, mocker: MockerFixture) -> None:
+    is_file: Final[MockType] = mocker.patch.object(Path, "is_file", autospec=True, return_value=False)
+
+    assert (script_name_from_spec(spec, ()), is_file.call_count) == (name, 0)
+
+
 @pytest.mark.parametrize("filename", [pytest.param("My_App.py", id="suffix"), pytest.param("My_App", id="no-suffix")])
 @pytest.mark.parametrize(
     "directory",
@@ -385,6 +406,7 @@ def test_script_name_from_spec(spec: str, expected_apps: tuple[str, ...], name: 
         pytest.param("scripts", id="plain"),
         pytest.param("scripts#123", id="hash"),
         pytest.param("Project #123", id="space-and-hash"),
+        pytest.param("scripts@home", id="at-sign"),
     ],
 )
 def test_script_name_from_spec_path(tmp_path: Path, directory: str, filename: str) -> None:
@@ -453,6 +475,129 @@ def test_installable_script_downloads_url_over_file_below_cwd(
 
     with installable_script("app", url, ()) as wheel, ZipFile(wheel) as archive:
         assert archive.read("_pipx_script_app/_script.py").decode() == remote
+
+
+@SKIP_IF_WINDOWS
+def test_private_script_stages_installer_files_inside_the_environment(
+    inline_script: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inline_script.chmod(0o600)
+    root: Final[Path] = inline_script.parent / "venv"
+    root.mkdir()
+    shared_bytecode: Final[Path] = inline_script.parent / "bytecode"
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(shared_bytecode))
+    command: Final[list[str]] = [
+        sys.executable,
+        "-c",
+        "import json, sys, tempfile; print(json.dumps([tempfile.gettempdir(), sys.pycache_prefix]))",
+    ]
+    with script_installer_args(str(inline_script), root, [], uv=True):
+        assert json.loads(run_subprocess(command).stdout) == [str(root), None]
+    assert json.loads(run_subprocess(command).stdout)[1] == str(shared_bytecode)
+
+
+@SKIP_IF_WINDOWS
+def test_public_script_can_be_installed_globally() -> None:
+    with TemporaryDirectory(dir="/tmp") as directory:
+        root: Final[Path] = Path(directory)
+        root.chmod(0o755)
+        source: Final[Path] = root / "hello.py"
+        source.touch(mode=0o644)
+        source.chmod(0o644)
+        CTX.make_global()
+        assert validate_script_install(str(source), []) is False
+
+
+@SKIP_IF_WINDOWS
+def test_private_script_requires_an_accessible_environment(inline_script: Path) -> None:
+    inline_script.chmod(0o600)
+    with (
+        pytest.raises(PipxError, match="Could not protect the private script environment missing"),
+        script_installer_args(str(inline_script), inline_script.parent / "missing", [], uv=False),
+    ):
+        pass
+
+
+@SKIP_IF_WINDOWS
+def test_script_checks_access_to_parent_directories(inline_script: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inline_script.chmod(0o644)
+    original_stat = Path.stat
+
+    def unavailable(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if path == inline_script.parent:
+            raise PermissionError(path)
+        return original_stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", unavailable)
+    with pytest.raises(PipxError, match="Could not check permissions"):
+        validate_script_install(str(inline_script), [])
+
+
+def test_script_wheel_version_uses_the_installation_key(inline_script: Path) -> None:
+    with installable_script("hello", str(inline_script), ()) as first:
+        original: Final[str] = Path(first).name
+    with installable_script("hello", str(inline_script), ()) as second:
+        assert Path(second).name == original
+    (CTX.home / ".script-key").unlink()
+    with installable_script("hello", str(inline_script), ()) as third:
+        assert Path(third).name != original
+
+
+@pytest.fixture(params=[pytest.param(False, id="create"), pytest.param(True, id="repair")])
+def script_key_store(request: pytest.FixtureRequest) -> None:
+    CTX.home.mkdir(parents=True, exist_ok=True)
+    if request.param:
+        (CTX.home / ".script-key").write_bytes(b"incomplete")
+
+
+@pytest.mark.usefixtures("script_key_store")
+def test_concurrent_script_installs_share_one_version(inline_script: Path, mocker: MockerFixture) -> None:
+    waiting: Final[Barrier] = Barrier(2, timeout=10)
+
+    def acquire_together(path: Path) -> BaseFileLock:
+        waiting.wait()
+        return owner_only_file_lock(path)
+
+    def wheel_name() -> str:
+        with installable_script("hello", str(inline_script), ()) as wheel:
+            return Path(wheel).name
+
+    mocker.patch("pipx.cache_key.owner_only_file_lock", autospec=True, side_effect=acquire_together)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        installs = [workers.submit(wheel_name) for _ in range(2)]
+    assert [install.result() for install in installs] == [wheel_name()] * 2
+
+
+@SKIP_IF_WINDOWS
+def test_script_wheel_creates_its_own_key_at_a_link(inline_script: Path) -> None:
+    CTX.home.mkdir(parents=True, exist_ok=True)
+    original: Final[Path] = CTX.home / "other-key"
+    original.write_bytes(b"x" * 32)
+    original.chmod(0o600)
+    key: Final[Path] = CTX.home / ".script-key"
+    key.symlink_to(original)
+    with installable_script("hello", str(inline_script), ()):
+        assert (key.is_symlink(), key.read_bytes() != original.read_bytes()) == (False, True)
+
+
+def test_script_wheel_rejects_an_unreadable_key_path(inline_script: Path) -> None:
+    CTX.home.parent.mkdir(parents=True, exist_ok=True)
+    CTX.home.touch()
+    with (
+        pytest.raises(PipxError, match="Could not read or create the script version key"),
+        installable_script("hello", str(inline_script), ()),
+    ):
+        pass
+
+
+def test_script_wheel_requires_a_usable_key(inline_script: Path) -> None:
+    CTX.home.mkdir(parents=True, exist_ok=True)
+    (CTX.home / ".script-key").mkdir()
+    with (
+        pytest.raises(PipxError, match="Could not read or create the script version key"),
+        installable_script("hello", str(inline_script), ()),
+    ):
+        pass
 
 
 @pytest.mark.parametrize("charset", [pytest.param("utf-8", id="declared"), pytest.param(None, id="undeclared")])

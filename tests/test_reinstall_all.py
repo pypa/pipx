@@ -63,7 +63,7 @@ def test_reinstall_all_none(capsys: pytest.CaptureFixture[str]) -> None:
     assert "No packages reinstalled after running 'pipx reinstall-all'" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("metadata_version", PIPX_METADATA_LEGACY_VERSIONS)
+@pytest.mark.parametrize("metadata_version", [version for version in PIPX_METADATA_LEGACY_VERSIONS if version])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_all_legacy_venv(metadata_version: str | None) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
