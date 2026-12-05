@@ -257,6 +257,53 @@ def test_snapshot_injection_uses_the_preinstalled_wheel(
     }
 
 
+def test_snapshot_keeps_a_source_distribution_preinstall(
+    tmp_path: Path, pipx_local_pypiserver: str, make_snapshot: Callable[[list[list[str]]], Path]
+) -> None:
+    source = f"{pipx_local_pypiserver.removesuffix('simple/')}packages/shell-functools-0.3.0.tar.gz"
+    snapshot = make_snapshot([
+        ["install", str(write_wheel(tmp_path, "tool", "1.0")), "--preinstall", source],
+        ["inject", "tool", str(write_wheel(tmp_path, "plugin", "1.0"))],
+    ])
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    venv = Venv(CTX.venvs / "tool")
+    assert (venv.has_package("shell-functools"), venv.pipx_metadata.main_package.preinstall_packages) == (
+        True,
+        [source],
+    )
+
+
+@pytest.mark.parametrize(
+    ("filename", "error"),
+    [
+        pytest.param("{wheel}", "Conflicting preinstall and replay sources for plugin", id="conflict"),
+        pytest.param("malformed.whl", "Invalid wheel filename", id="invalid-wheel"),
+    ],
+)
+def test_snapshot_refuses_an_invalid_preinstall_wheel_before_installing(
+    tmp_path: Path,
+    make_snapshot: Callable[[list[list[str]]], Path],
+    capsys: pytest.CaptureFixture[str],
+    filename: str,
+    error: str,
+) -> None:
+    snapshot = make_snapshot([
+        ["install", str(write_wheel(tmp_path, "tool", "1.0"))],
+        ["inject", "tool", str(write_wheel(tmp_path, "plugin", "1.0"))],
+    ])
+    preinstall = write_wheel(tmp_path / "bootstrap", "plugin", "2.0")
+    wheel = preinstall.rename(preinstall.with_name(filename.format(wheel=preinstall.name)))
+    recorded = json.loads(snapshot.read_text(encoding="utf-8"))
+    recorded["venvs"]["tool"]["metadata"]["main_package"]["preinstall_packages"] = [str(wheel)]
+    snapshot.write_text(json.dumps(recorded), encoding="utf-8")
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+
+    assert (error in " ".join(capsys.readouterr().err.split()), (CTX.venvs / "tool").exists()) == (True, False)
+
+
 def test_snapshot_restores_nothing_when_unpinned_dependencies_conflict(
     tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path], capsys: pytest.CaptureFixture[str]
 ) -> None:

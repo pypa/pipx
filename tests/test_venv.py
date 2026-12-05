@@ -305,7 +305,8 @@ def test_upgrade_legacy_environment_with_its_own_pip(tmp_path: Path, package_cac
     old_wheel = next(package_cache_dir.glob("pip-26.1.2-*.whl"))
     subprocess.run([venv.python_path, "-m", "pip", "install", "--no-index", str(old_wheel)], check=True)
 
-    venv.upgrade_packaging_libraries(["--no-index", "--find-links", str(package_cache_dir)])
+    shutil.copy(next(package_cache_dir.glob("pip-26.2.2-*.whl")), tmp_path)
+    venv.upgrade_packaging_libraries(["--no-index", "--find-links", str(tmp_path)])
 
     version = subprocess.check_output(
         [venv.python_path, "-c", "from importlib.metadata import version; print(version('pip'))"], text=True
