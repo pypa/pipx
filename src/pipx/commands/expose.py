@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
 from pipx.commands.common import (
-    drop_copies_claimed_elsewhere,
+    drop_links_taken_over,
     expose_package_resources,
     get_venv_resource_paths,
     is_venv_resource_path,
@@ -107,9 +107,7 @@ def _set_exposure(
         )
         return _success(command, venv.name, _ExposureStatus.EXPOSED, f"{venv.name}: {prefix}exposed")
 
-    for resource_path in drop_copies_claimed_elsewhere(
-        _exposed_resources(venv, local_bin_dir, local_man_dir), venv.bin_path
-    ):
+    for resource_path in drop_links_taken_over(_exposed_resources(venv, local_bin_dir, local_man_dir), venv.root):
         safe_unlink(resource_path)
     venv.pipx_metadata.exposure_enabled = False
     venv.pipx_metadata.write()

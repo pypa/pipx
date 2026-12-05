@@ -195,6 +195,20 @@ def test_repair_skips_healthy_interpreter(capsys: pytest.CaptureFixture[str]) ->
     assert capsys.readouterr().out == "pycowsay: healthy\n"
 
 
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_repair_continues_when_a_saved_record_is_unreadable(capsys: pytest.CaptureFixture[str]) -> None:
+    (CTX.venvs / "broken").mkdir()
+    (CTX.venvs / ".broken.txn").mkdir()
+
+    assert run_pipx_cli(["repair", "broken", "pycowsay"]) == 1
+
+    output = capsys.readouterr()
+    assert ("Expected a regular file." in " ".join(output.err.split()), "pycowsay: healthy" in output.out) == (
+        True,
+        True,
+    )
+
+
 def _kill_install(venv_dir: Path) -> None:
     (venv_dir / "pipx_metadata.json").unlink()
     (venv_dir / "pipx_unfinished").touch()
@@ -205,7 +219,12 @@ def _corrupt_record(venv_dir: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "lose_record", [pytest.param(_kill_install, id="killed-install"), pytest.param(_corrupt_record, id="unreadable")]
+    "lose_record",
+    [
+        pytest.param(_kill_install, id="killed-install"),
+        pytest.param(_corrupt_record, id="unreadable"),
+        pytest.param(lambda root: (root / "pipx_metadata.json").unlink(), id="missing"),
+    ],
 )
 @pytest.mark.usefixtures("installed_pycowsay")
 def test_repair_refuses_lost_metadata(capsys: pytest.CaptureFixture[str], lose_record: Callable[[Path], None]) -> None:
@@ -216,16 +235,6 @@ def test_repair_refuses_lost_metadata(capsys: pytest.CaptureFixture[str], lose_r
     captured = capsys.readouterr()
     assert "pycowsay: Not reinstalling pycowsay" in captured.err
     assert "has no internal pipx metadata" in captured.err
-
-
-@pytest.mark.usefixtures("installed_pycowsay")
-def test_repair_skips_healthy_environment_without_record(capsys: pytest.CaptureFixture[str]) -> None:
-    # pipx before 0.15.0.0 wrote no record; rebuilding it from the bare name would upgrade a working app
-    (CTX.venvs / "pycowsay" / "pipx_metadata.json").unlink()
-
-    assert run_pipx_cli(["repair", "pycowsay"]) == 0
-
-    assert capsys.readouterr().out == "pycowsay: healthy\n"
 
 
 @pytest.mark.usefixtures("installed_pycowsay")

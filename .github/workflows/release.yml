@@ -132,6 +132,9 @@ jobs:
           artifact-ids: ${{ needs.zipapp.outputs.artifact-id }}
           path: ${{ runner.temp }}/zipapp
       - name: 🧪 Test zipapp by installing black
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx-home
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         shell: bash
         run: |
           set -euo pipefail

@@ -322,6 +322,58 @@ def test_uv_backend_install_streams_output_only_when_verbose(
     )
 
 
+def test_pip_backend_anchors_the_user_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pip_run_subprocess: MockType
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PIP_CONFIG_FILE", "./settings/pip.conf")
+    PipBackend().install(
+        venv_root=tmp_path, venv_python=tmp_path / "bin" / "python", requirements=["demo"], pip_args=[], verbose=False
+    )
+    assert pip_run_subprocess.call_args.kwargs["env_overrides"]["PIP_CONFIG_FILE"] == str(
+        tmp_path / "settings/pip.conf"
+    )
+
+
+def test_uv_backend_anchors_named_indexes_and_link_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uv_run_subprocess: MockType
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UV_INDEX", "local=./my-index https://example.org/simple")
+    monkeypatch.setenv("UV_FIND_LINKS", "./wheels here,https://example.org/wheels")
+    UvBackend().install(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "bin" / "python",
+        requirements=["demo"],
+        pip_args=["--directory", str(tmp_path / "project")],
+        verbose=False,
+    )
+    overrides = uv_run_subprocess.call_args.kwargs["env_overrides"]
+    assert (overrides["UV_INDEX"], overrides["UV_FIND_LINKS"]) == (
+        f"local={(tmp_path / 'project/my-index').as_uri()} https://example.org/simple",
+        f"{(tmp_path / 'project/wheels here').as_uri()},https://example.org/wheels",
+    )
+
+
+@pytest.mark.parametrize("variable", ["UV_INDEX", "UV_DEFAULT_INDEX"])
+def test_uv_resolves_a_configured_index_name_from_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uv_run_subprocess: MockType, variable: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(variable, "mirror")
+    UvBackend().install(
+        venv_root=tmp_path / "environment",
+        venv_python=tmp_path / "python",
+        requirements=["demo"],
+        pip_args=[],
+        verbose=False,
+    )
+    assert (
+        variable in uv_run_subprocess.call_args.kwargs["env_overrides"],
+        uv_run_subprocess.call_args.kwargs["run_dir"],
+    ) == (False, str(tmp_path))
+
+
 def test_uv_install_rejects_recorded_empty_index(tmp_path: Path, uv_run_subprocess: MockType) -> None:
     with pytest.raises(PipxError, match=r"^--index-url is empty"):
         UvBackend().install(
@@ -338,6 +390,69 @@ def test_uv_list_outdated_rejects_recorded_empty_index(tmp_path: Path, uv_run_su
     with pytest.raises(PipxError, match=r"^--default-index is empty"):
         UvBackend().list_outdated(
             venv_root=tmp_path, venv_python=tmp_path / "bin" / "python", index_args=["--default-index="], exclude=[]
+        )
+    uv_run_subprocess.assert_not_called()
+
+
+def test_uv_install_keeps_private_sources_off_argv(tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    index: Final[str] = "https://****:****@index.invalid/simple"
+    wheel: Final[str] = "demo @ https://packages.invalid/demo.whl?token=fixture"
+    UvBackend().install(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        requirements=[wheel],
+        pip_args=["--index-url", index, "--index=first", "--index", f"private={index}", "--find-links=local", "--"],
+        verbose=False,
+    )
+
+    command = uv_run_subprocess.call_args.args[0]
+    env = uv_run_subprocess.call_args.kwargs["env_overrides"]
+    key = next(key for key in env if key.startswith("PIPX_PRIVATE_URL_"))
+    assert (command[6:], env["UV_DEFAULT_INDEX"], env["UV_INDEX"], env[key]) == (
+        ["--find-links=local", "--", f"demo @ https://${{{key}}}"],
+        index,
+        f"first private={index}",
+        "packages.invalid/demo.whl?token=fixture",
+    )
+
+
+def test_uv_outdated_keeps_private_source_priority(tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    links: Final[str] = "https://sources.invalid/wheels?token=fixture"
+    uv_run_subprocess.return_value.stdout = "[]"
+    UvBackend().list_outdated(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        index_args=[f"-f{links}", "--find-links", "/local/wheels"],
+        exclude=["demo"],
+    )
+    assert (
+        uv_run_subprocess.call_args.args[0][6:],
+        uv_run_subprocess.call_args.kwargs["env_overrides"]["UV_FIND_LINKS"],
+    ) == (
+        ["--outdated", "--format=json", "--exclude=demo"],
+        f"{links},/local/wheels",
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param(
+            ["--default-index", "https://example.invalid?token=fixture", "--default-index=other"],
+            "only once",
+            id="duplicate",
+        ),
+        pytest.param(
+            ["--config-setting=source=https://example.invalid?token=fixture"], "credential helper", id="opaque"
+        ),
+    ],
+)
+def test_uv_refuses_private_options_it_cannot_preserve(
+    options: list[str], expected: str, tmp_path: Path, uv_run_subprocess: MockType
+) -> None:
+    with pytest.raises(PipxError, match=expected):
+        UvBackend().install(
+            venv_root=tmp_path, venv_python=tmp_path / "python", requirements=["demo"], pip_args=options, verbose=False
         )
     uv_run_subprocess.assert_not_called()
 
@@ -683,3 +798,63 @@ def test_pip_backend_install_lock_disables_dependency_resolution(tmp_path: Path,
         "--requirement",
         str(tmp_path / "pylock.toml"),
     ]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("{path}", id="path"),
+        pytest.param("sample @ {url}", id="direct-reference"),
+        pytest.param("{url}", id="file-url"),
+    ],
+)
+def test_uv_uses_published_dependencies_for_a_loose_local_project(
+    tmp_path: Path, uv_run_subprocess: MockType, spec: str
+) -> None:
+    parent: Final[Path] = tmp_path / "shared"
+    parent.mkdir(mode=0o755)
+    parent.chmod(0o777)
+    project: Final[Path] = parent / "sample"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "1"\n', encoding="utf-8")
+    UvBackend().install(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        requirements=[spec.format(path=project, url=project.as_uri())],
+        pip_args=[],
+        verbose=False,
+    )
+    assert "--no-sources" in uv_run_subprocess.call_args.args[0]
+
+
+def test_uv_retains_sources_from_an_explicit_local_workspace(tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    project: Final[Path] = tmp_path / "sample"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "sample"\nversion = "1"\n[tool.uv.workspace]\n'
+        '[tool.uv.sources]\nhelper = { path = "helper" }',
+        encoding="utf-8",
+    )
+    UvBackend().install(
+        venv_root=tmp_path, venv_python=tmp_path / "python", requirements=[str(project)], pip_args=[], verbose=False
+    )
+    assert "--no-sources" not in uv_run_subprocess.call_args.args[0]
+
+
+def test_uv_preserves_local_source_configuration_in_a_shared_directory(
+    tmp_path: Path, uv_run_subprocess: MockType
+) -> None:
+    parent: Final[Path] = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o777)
+    project: Final[Path] = parent / "sample"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "sample"\nversion = "1"\n[tool.uv.sources]\nhelper = { path = "helper" }',
+        encoding="utf-8",
+    )
+    with pytest.raises(PipxError, match=r"\[tool\.uv\.workspace\]"):
+        UvBackend().install(
+            venv_root=tmp_path, venv_python=tmp_path / "python", requirements=[str(project)], pip_args=[], verbose=False
+        )
+    uv_run_subprocess.assert_not_called()

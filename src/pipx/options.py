@@ -95,6 +95,7 @@ class ExistingOptions:
     :param force: whether to replace an existing environment.
     :param reinstall: whether the install rebuilds an existing environment.
     :param preserve: whether to keep an existing environment that fails to install.
+    :param replay_injections: whether an interpreter fallback restores the old injections.
     :param upgrade: whether to upgrade the installed package.
     :param upgrade_strategy: the pip upgrade strategy, or None.
     """
@@ -102,6 +103,7 @@ class ExistingOptions:
     force: bool
     reinstall: bool = False
     preserve: bool = False
+    replay_injections: bool = True
     upgrade: bool = False
     upgrade_strategy: str | None = None
 
@@ -258,6 +260,7 @@ class ReinstallOptions:
     :param pip_args: installer arguments from the upgrade that requested the repair.
     :param cooldown: the cooldown applied in place of the recorded one, when set.
     :param include_injected: whether ``pip_args`` and ``cooldown`` apply to the injected packages too.
+    :param prefer_recorded_injections: whether to keep compatible recorded versions when restoring injections.
     """
 
     local_bin_dir: Path
@@ -270,6 +273,7 @@ class ReinstallOptions:
     pip_args: Sequence[str] = ()
     cooldown: CooldownOptions = DEFAULT_COOLDOWN_OPTIONS
     include_injected: bool = False
+    prefer_recorded_injections: bool = True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

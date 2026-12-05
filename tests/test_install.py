@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ from harness import (
     app_name,
     current_log_file,
     drop_extra_app,
+    local_git_spec,
     pipx_subprocess_env,
     run_pipx_cli,
     unwrap_log_text,
@@ -63,6 +65,19 @@ def test_install_wheel_from_file_url(dotted_app_wheel: Path, tmp_path: Path, bac
         PipxMetadata(CTX.venvs / "foo-bar-x").main_package.package_or_url,
         (CTX.bin_dir / app_name("tool3.12")).is_file(),
     ) == (package_spec, True)
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_named_wheel_from_relative_reference(
+    dotted_app_wheel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    (caller := tmp_path / "caller").mkdir()
+    monkeypatch.chdir(caller)
+    wheel: Final[Path] = dotted_app_wheel.rename(tmp_path / dotted_app_wheel.name)
+
+    assert not run_pipx_cli(["install", "--backend", backend, f"foo-bar-x @ ../{wheel.name}"])
+    assert PipxMetadata(CTX.venvs / "foo-bar-x").main_package.package_or_url == f"foo-bar-x @ {wheel.as_uri()}"
 
 
 @pytest.mark.parametrize(
@@ -128,6 +143,21 @@ def test_install_multiple_packages_reports_success_before_failure(capsys: pytest
         (CTX.venvs / "pycowsay").exists(),
         (CTX.venvs / missing_package).exists(),
     ) == (1, True, True, True, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_reports_its_completed_packages_when_a_saved_record_is_unreadable(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (CTX.venvs / "broken").mkdir(parents=True)
+    (CTX.venvs / ".broken.txn").mkdir()
+
+    assert run_pipx_cli(["install", "pycowsay", "broken"]) == 1
+
+    assert (
+        "Expected a regular file." in " ".join(capsys.readouterr().err.split()),
+        PipxMetadata(CTX.venvs / "pycowsay").main_package.package,
+    ) == (True, "pycowsay")
 
 
 @pytest.mark.parametrize(
@@ -215,20 +245,7 @@ def test_install_package_spec_vcs_url(
     caplog: pytest.LogCaptureFixture,
     empty_project: Path,
 ) -> None:
-    install_packages(capsys, caplog, [_local_git_spec(empty_project)], ["empty-project"])
-
-
-def _local_git_spec(project: Path) -> str:
-    git: Final[str | None] = shutil.which("git")
-    assert git is not None
-    config: Final[list[str]] = ["-c", "user.name=pipx tests", "-c", "user.email=pipx@example.invalid"]
-    for command in (
-        ["init", "--quiet"],
-        ["add", "."],
-        [*config, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test fixture"],
-    ):
-        subprocess.run([git, *command], cwd=project, check=True)
-    return f"git+{project.as_uri()}"
+    install_packages(capsys, caplog, [local_git_spec(empty_project)], ["empty-project"])
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -254,6 +271,33 @@ def _served_archive_spec(project: Path) -> Generator[str, None, None]:
             yield f"http://127.0.0.1:{server.server_address[1]}/{archive.name}"
         finally:
             server.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("backend", "archive_name"),
+    [pytest.param("pip", "empty-project", id="pip"), pytest.param("uv", "${PIPX_ARCHIVE_NAME}", id="uv")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_keeps_authenticated_archive_source(
+    backend: str, archive_name: str, empty_project: Path, package_cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PIPX_ARCHIVE_NAME", "empty-project")
+    with _served_archive_spec(empty_project) as archive:
+        spec: Final[str] = f"empty-project @ {archive.replace('/empty-project-', f'/{archive_name}-')}?token=fixture"
+        index: Final[str] = f"{archive.rpartition('/')[0]}/simple/?token=fixture"
+        assert not run_pipx_cli([
+            "install",
+            "--backend",
+            backend,
+            "--index-url",
+            index,
+            f"--pip-args=--find-links={package_cache_dir}",
+            spec,
+        ])
+        assert not run_pipx_cli(["reinstall", "empty-project"])
+
+    record: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert (record.package_or_url, record.package_version) == (spec, "0.1.0")
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1735,11 +1779,25 @@ def test_install_local_archive(
     assert f"- {app_name('repeatme')}\n" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("backend", "directory", "spec"),
+    [
+        pytest.param("pip", "source", str, id="path"),
+        pytest.param(
+            "uv",
+            "source.whl",
+            lambda project: f"real-pkg @ {project.as_uri()}",
+            id="named-file-url",
+            marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH"),
+        ),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_local_project_uses_built_name_when_backend_ignores_project_table(
-    project_ignoring_project_table: Path,
+    project_ignoring_project_table: Path, backend: str, directory: str, spec: Callable[[Path], str]
 ) -> None:
-    assert not run_pipx_cli(["install", "--backend", "pip", str(project_ignoring_project_table)])
+    project: Final[Path] = project_ignoring_project_table.rename(project_ignoring_project_table.with_name(directory))
+    assert not run_pipx_cli(["install", "--backend", backend, spec(project)])
 
     assert (
         PipxMetadata(CTX.venvs / "real-pkg").main_package.package,
@@ -1759,9 +1817,10 @@ def test_install_local_project_uses_built_name_when_backend_ignores_project_tabl
         ),
     ],
 )
+@pytest.mark.parametrize("spec", [pytest.param(str, id="path"), pytest.param(Path.as_uri, id="file-url")])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_local_wheel_records_installer_name(
-    make_wheel: Callable[[dict[str, str]], Path], backend: str, package: str
+    make_wheel: Callable[[dict[str, str]], Path], backend: str, package: str, spec: Callable[[Path], str]
 ) -> None:
     wheel: Final[Path] = make_wheel({
         "foo_bar_x/__init__.py": "def main() -> None:\n    pass\n",
@@ -1771,7 +1830,7 @@ def test_install_local_wheel_records_installer_name(
         "foo_bar_x-1.dist-info/RECORD": "",
     })
 
-    assert not run_pipx_cli(["install", "--backend", backend, str(wheel)])
+    assert not run_pipx_cli(["install", "--backend", backend, spec(wheel)])
 
     assert (
         PipxMetadata(CTX.venvs / "foo-bar-x").main_package.package,
@@ -1808,6 +1867,79 @@ def test_install_inline_script(inline_script: Path, backend: str, directory: str
         text=True,
     )
     assert (process.stdout, run_pipx_cli(["uninstall", "hello"]), app.exists()) == ("installed\n", 0, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("backend", "options"),
+    [
+        pytest.param("pip", "", id="pip"),
+        pytest.param(
+            "uv",
+            "--no-cache-dir --link-mode=symlink",
+            id="uv",
+            marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed"),
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_private_inline_script_install_and_upgrade(inline_script: Path, backend: str, options: str) -> None:
+    inline_script.chmod(0o600)
+    cache: Final[Path] = inline_script.parent / "cache"
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        f'--pip-args=--cache-dir="{cache}" {options}',
+        str(inline_script),
+    ])
+    environment: Final[Path] = CTX.venvs / "hello"
+    [installed_source] = environment.glob("**/_pipx_script_hello/_script.py")
+    [installed_metadata] = environment.glob("**/hello-*.dist-info/METADATA")
+    assert (
+        stat.S_IMODE(environment.stat().st_mode),
+        installed_source.stat().st_mode & 0o077,
+        installed_metadata.stat().st_mode & 0o077,
+    ) == (0o700, 0, 0)
+    first_version: Final[str | None] = PipxMetadata(environment).main_package.package_version
+    inline_script.write_text(
+        inline_script.read_text(encoding="utf-8").replace("installed", "updated"), encoding="utf-8"
+    )
+    assert not run_pipx_cli(["upgrade", "hello"])
+    assert PipxMetadata(environment).main_package.package_version != first_version
+    assert subprocess.check_output([CTX.bin_dir / app_name("hello")], text=True) == "updated\n"
+    assert not run_pipx_cli(["reinstall", "hello"])
+    assert (stat.S_IMODE(environment.stat().st_mode), cache.exists()) == (0o700, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param(["--global"], "globally", id="global"),
+        pytest.param(["--pip-args=--user"], "--user", id="user-base"),
+        pytest.param(["--pip-args=-t elsewhere"], "-t", id="target"),
+        pytest.param(["--pip-args=--prefix=elsewhere"], "--prefix", id="prefix"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_private_inline_script_requires_private_destination(
+    inline_script: Path, options: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inline_script.chmod(0o600)
+    assert (
+        run_pipx_cli([
+            "install",
+            *(option.replace("elsewhere", str(inline_script.parent / "elsewhere")) for option in options),
+            str(inline_script),
+        ])
+        == 1
+    )
+    assert (
+        message in capsys.readouterr().err,
+        (inline_script.parent / "elsewhere").exists(),
+        (CTX.bin_dir / app_name("hello")).exists(),
+    ) == (True, False, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1919,11 +2051,20 @@ def test_install_inline_script_rolls_back_obsolete_metadata(tmp_path: Path, caps
     assert ("obsolete" in failure, (CTX.venvs / "obsolete").exists()) == (True, False)
 
 
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_install_inline_script_from_pylock(inline_script: Path, make_pylock: Callable[[str, str], Path]) -> None:
+def test_install_inline_script_from_pylock(
+    inline_script: Path, make_pylock: Callable[[str, str], Path], backend: str
+) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
 
-    assert not run_pipx_cli(["install", "--lock", str(lock_file), str(inline_script)])
+    assert not run_pipx_cli(["install", "--backend", backend, "--lock", str(lock_file), str(inline_script)])
 
     metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "hello").main_package
     assert (metadata.lock_file, (CTX.bin_dir / app_name("hello")).is_file()) == (lock_file.resolve(), True)
@@ -1995,6 +2136,43 @@ def test_preinstall_uses_relative_find_links(
     ])
 
     assert Venv(CTX.venvs / "pycowsay").has_package("offline-preinstall")
+
+
+@pytest.mark.parametrize(
+    ("backend", "variable"),
+    [
+        pytest.param("pip", "PIP_FIND_LINKS", id="pip"),
+        pytest.param("pip", "PIP_find-links", id="pip-lowercase-and-hyphen"),
+        pytest.param(
+            "uv", "UV_FIND_LINKS", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_uses_relative_find_links_from_the_environment(
+    dotted_app_wheel: Path,
+    package_cache_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    backend: str,
+    variable: str,
+) -> None:
+    wheel_dir: Final[Path] = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    dotted_app_wheel.rename(wheel_dir / dotted_app_wheel.name)
+    shutil.copy(max(package_cache_dir.glob("pip-*.whl")), wheel_dir)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(variable, "./wheels")
+
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        "--pip-args=--no-index",
+        "foo-bar-x",
+    ])
+    assert (CTX.bin_dir / app_name("tool3.12")).is_file()
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -2450,14 +2628,14 @@ def test_install_killed_before_recording_leaves_environment_unfinished(mocker: M
     with pytest.raises(SystemExit):
         run_pipx_cli(["install", "pycowsay"])
 
-    assert (CTX.venvs / "pycowsay" / "pipx_unfinished").is_file()
+    assert (CTX.venvs / "pycowsay" / "pipx_unfinished_v2").is_file()
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_leaves_recorded_environment_finished() -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
 
-    assert not (CTX.venvs / "pycowsay" / "pipx_unfinished").exists()
+    assert not (CTX.venvs / "pycowsay" / "pipx_unfinished_v2").exists()
 
 
 @pytest.mark.usefixtures("pipx_ultra_temp_env")
@@ -2488,3 +2666,23 @@ def test_install_json_failure_reports_environment_without_url_credentials(capsys
     assert run_pipx_cli(["install", "--output", "json", "--upgrade-strategy", "eager", spec])
 
     assert json.loads(capsys.readouterr().out)["errors"][0]["environment"] == redact_url_credentials(spec)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_installs_a_dependency_from_the_selected_local_workspace(
+    make_project_with_dependency: Callable[[str], Path], package_cache_dir: Path
+) -> None:
+    project: Final[Path] = make_project_with_dependency("workspace-helper")
+    wheel: Final[Path] = write_wheel(project / "dist", "workspace_helper", "2.0")
+    with (project / "pyproject.toml").open("a", encoding="utf-8") as file:
+        file.write(f'\n[tool.uv.workspace]\n[tool.uv.sources]\nworkspace-helper = {{ path = "dist/{wheel.name}" }}\n')
+
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "uv",
+        f"--pip-args=--no-index --find-links={package_cache_dir.as_uri()}",
+        str(project),
+    ])
+    assert Venv(CTX.venvs / "empty-project").has_package("workspace-helper")

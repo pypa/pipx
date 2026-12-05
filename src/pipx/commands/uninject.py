@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Final
 from packaging.utils import canonicalize_name
 
 from pipx.commands.common import (
-    drop_copies_claimed_elsewhere,
     drop_links_taken_over,
     exposed_app_names,
     get_expected_venv_resource_paths,
@@ -178,9 +177,7 @@ def _uninject_dep(
         )
 
     package: Final[PackageInfo] = venv.package_metadata[package_name]
-    resource_paths: Final[set[Path]] = drop_copies_claimed_elsewhere(
-        _get_include_resource_paths(package, venv, local_bin_dir, local_man_dir), venv.bin_path
-    )
+    resource_paths: Final[set[Path]] = _get_include_resource_paths(package, venv, local_bin_dir, local_man_dir)
 
     if not leave_deps:
         # once the package is gone, nothing records what it pulled in

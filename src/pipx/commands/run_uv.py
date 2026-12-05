@@ -33,11 +33,11 @@ from packaging.utils import InvalidName, canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from pipx.backends.uv import PIP_TO_UV_INDEX_FLAGS, UvBackend, resolve_uv_binary
-from pipx.package_specifier import validate_uv_local_source
+from pipx.package_specifier import uses_uv_no_cache, uv_run_option_value, validate_uv_local_source
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
-from pipx.subprocess_runner import exec_app
-from pipx.util import PipxError, cli_operand_path
+from pipx.subprocess_runner import exec_app, run_subprocess, subprocess_post_check
+from pipx.util import PipxError, cli_operand_path, get_venv_paths
 from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
@@ -55,7 +55,10 @@ _UV_FORMAT_CONTROL_FLAG_MAP: Final[MappingProxyType[str, tuple[str, str]]] = Map
 
 _UV_BOOL_FLAG_MAP: Final[MappingProxyType[str, str]] = MappingProxyType({
     "--pre": "--prerelease=allow",
+    "--no-index": "--no-index",
     "--no-cache-dir": "--no-cache",
+    "--no-cache": "--no-cache",
+    "-n": "--no-cache",
     "--upgrade": "--upgrade",
     "-U": "--upgrade",
 })
@@ -98,7 +101,7 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
     for dependency in dependencies:
         validate_uv_local_source(dependency)
         cmd += ["--with", dependency]
-    if not options.use_cache:
+    if not options.use_cache and not uses_uv_no_cache(options.pip_args):
         cmd.append("--no-cache")
     if options.refresh:
         cmd.append("--refresh")
@@ -227,10 +230,13 @@ def _translate_one_pip_arg(
         _update_format_control(flag, value, format_control[flag], format_control[other_flag])
         return
     if (translated_flag := PIP_TO_UV_INDEX_FLAGS.get(flag) or _UV_VALUE_FLAG_MAP.get(flag)) is not None:
+        value = uv_run_option_value(
+            flag, attached_value if separator else next(iterator, None), Path.cwd(), attached=bool(separator)
+        )
         if separator:
-            translated.append(f"{translated_flag}={attached_value}")
+            translated.append(f"{translated_flag}={value}")
         else:
-            translated.extend([translated_flag, _next_pip_arg(flag, iterator)])
+            translated.extend([translated_flag, value])
         return
     msg = (
         f"--pip-args contains {redact_url_credentials(arg)!r}, which has no `uv tool run` equivalent.\n"
@@ -271,10 +277,10 @@ def _update_format_control(flag: str, value: str, target: set[str], other: set[s
 def run_script_via_uv_run(
     script_path: Path, venv_dir: Path, options: RunOptions, *, script_dependencies: list[str] | None
 ) -> NoReturn:
-    """Run a script through ``uv run``, replacing the current process.
+    """Use uv's script environment and pass any interpreter arguments to its Python.
 
     :param script_path: the script to run, whose inline metadata may declare its requirements.
-    :param venv_dir: the directory of the environment, unused by uv.
+    :param venv_dir: the script environment for uv to activate.
     :param options: the options of the run.
     :param script_dependencies: the requirements declared by the script.
     :raises PipxError: when given venv arguments or a named reference without a supported absolute URL.
@@ -284,10 +290,14 @@ def run_script_via_uv_run(
         validate_uv_local_source(requirement)
     dependencies: Final[list[str]] = [_uv_requirement(dependency) for dependency in options.dependencies]
     # uv searches for project config from --project, or else from the script's directory, which another account may own
-    cmd: list[str] = [str(resolve_uv_binary()), "run", "--active", "--script", "--project", str(CTX.home)]
+    python_args: Final[list[str]] = options.interpreter.python_args
+    cmd: list[str] = [str(resolve_uv_binary()), "sync" if python_args else "run", "--active"]
+    if not python_args:
+        cmd.append("--script")
+    cmd += ["--project", str(CTX.home)]
     if options.interpreter.python:
         cmd += ["--python", options.interpreter.python]
-    if not options.use_cache:
+    if not options.use_cache and not uses_uv_no_cache(options.pip_args):
         cmd.append("--no-cache")
     if options.refresh:
         cmd.append("--refresh")
@@ -298,8 +308,19 @@ def run_script_via_uv_run(
         cmd += ["--with", dependency]
     cmd += translate_pip_args_for_uv(options.pip_args)
     cmd += UvBackend.cooldown_args(options.cooldown.days)
+    env: Final[dict[str, str]] = {**os.environ, "VIRTUAL_ENV": str(venv_dir)}
+    if python_args:
+        subprocess_post_check(
+            run_subprocess(
+                [*cmd, "--script", script_path], env_overrides={"VIRTUAL_ENV": str(venv_dir)}, stream_output=True
+            ),
+            streamed=True,
+        )
+        bin_path, python, _ = get_venv_paths(venv_dir)
+        env["PATH"] = os.pathsep.join((str(bin_path), os.environ.get("PATH", os.defpath)))
+        exec_app([python, *python_args, cli_operand_path(script_path), *options.app_args], env=env)
     cmd += [cli_operand_path(script_path), *options.app_args]
-    exec_app(cmd, env={**os.environ, "VIRTUAL_ENV": str(venv_dir)})
+    exec_app(cmd, env=env)
 
 
 def prepare_uv_tool_fallback_args(options: RunOptions) -> list[str]:

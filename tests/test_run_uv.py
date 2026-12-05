@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import replace
 from functools import partial
 from itertools import chain
@@ -326,6 +327,15 @@ def test_run_script_via_uv_run_rejects_schemeless_with(exec_mock: MockType, scri
             id="extra-index",
         ),
         pytest.param(["--pre"], ["--prerelease=allow"], id="pre-to-prerelease"),
+        pytest.param(["--no-index"], ["--no-index"], id="no-index"),
+        pytest.param(["--index-url", "team"], ["--default-index", "team"], id="configured-default"),
+        pytest.param(
+            ["-i", "team=https://packages.test"], ["--default-index", "team=https://packages.test"], id="named-url"
+        ),
+        pytest.param(
+            ["--find-links=-wheels"], [f"--find-links={(Path.cwd() / '-wheels').as_uri()}"], id="attached-dash-path"
+        ),
+        pytest.param(["--find-links=file:///a,b"], ["--find-links=file:///a%2Cb"], id="file-url"),
         pytest.param(["--index-url=https://example.com"], ["--default-index=https://example.com"], id="equals-form"),
         pytest.param(["--no-binary", ":all:"], ["--no-binary"], id="no-binary-all"),
         pytest.param(
@@ -357,6 +367,22 @@ def test_translate_pip_args_for_uv(pip_args: list[str], expected: list[str]) -> 
 
 
 @pytest.mark.parametrize(
+    ("pip_args", "expected_flag"),
+    [
+        pytest.param(["--find-links", "shared, wheels"], "--find-links", id="wheelhouse"),
+        pytest.param(["-f", "shared, wheels"], "-f", id="short-wheelhouse"),
+        pytest.param(["--extra-index-url", "shared, wheels"], "--extra-index-url", id="extra-index"),
+        pytest.param(["-i", "shared, wheels"], "--default-index", id="default-index"),
+    ],
+)
+def test_uv_receives_one_local_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pip_args: list[str], expected_flag: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert translate_pip_args_for_uv(pip_args) == [expected_flag, (tmp_path / "shared, wheels").as_uri()]
+
+
+@pytest.mark.parametrize(
     ("pip_args", "match"),
     [
         pytest.param(["--editable"], "is not supported", id="editable"),
@@ -374,6 +400,18 @@ def test_translate_pip_args_for_uv(pip_args: list[str], expected: list[str]) -> 
             id="option-as-value-before-reset",
         ),
         pytest.param(["--index-url"], "Missing value", id="missing-value"),
+        pytest.param(["--find-links", "--no-index"], "Missing value for '--find-links'", id="source-missing-value"),
+        pytest.param(["--trusted-host", "-q"], "Missing value for '--trusted-host'", id="host-missing-value"),
+        pytest.param(["-i="], "is empty", id="empty-index"),
+        pytest.param(
+            ["--find-links", "~pipx-no-such-user/wheels"],
+            "Cannot resolve the source path",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX account lookup"),
+            id="unknown-user",
+        ),
+        pytest.param(["--extra-index-url", "https://[example"], "Invalid URL", id="invalid-url"),
+        pytest.param(["-f", "https://example.test/page?a,b"], "single location", id="remote-list"),
+        pytest.param(["--trusted-host", "one two"], "one host", id="multiple-hosts"),
     ],
 )
 def test_translate_pip_args_for_uv_errors(pip_args: list[str], match: str) -> None:
@@ -469,7 +507,7 @@ def test_translate_format_control_state(flag: str, uv_flag: str, values: list[st
         ),
         pytest.param(
             ["--only-binary", ":all:", "--pre", "--find-links", "some path", "--only-binary", ":none:"],
-            ["--prerelease=allow", "--find-links", "some path"],
+            ["--prerelease=allow", "--find-links", (Path.cwd() / "some path").as_uri()],
             id="split-reset-preserves-other-options",
         ),
         pytest.param(

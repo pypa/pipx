@@ -32,12 +32,14 @@ from harness import (
 from package_info import PKG
 from pipx import shared_libs
 from pipx.backends import uv as uv_backend
+from pipx.commands import common
 from pipx.main import cli
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.shared_libs import DISABLE_SHARED_LIBS_AUTO_UPGRADE, SHARED_LIBS_MAX_AGE_SEC
-from pipx.util import get_venv_paths
+from pipx.util import PipxError, get_venv_paths
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -227,10 +229,18 @@ def test_upgrade_keeps_metadata_of_refused_uv_project(recorded_uv_project: Path)
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
-def test_upgrade_replays_recorded_uv_project_owned_by_user(recorded_uv_project: Path) -> None:
+@pytest.mark.parametrize("config_arg", ["--no-config", "--config-file={config}"])
+def test_upgrade_replays_recorded_uv_project_owned_by_user(recorded_uv_project: Path, config_arg: str) -> None:
+    (config := recorded_uv_project.parent / "uv.toml").write_text("offline = false\n", encoding="utf-8")
+    pip_args: Final[list[str]] = ["--project", str(recorded_uv_project), config_arg.format(config=config)]
+    venv: Final[Path] = CTX.venvs / "pycowsay"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv)
+    metadata.main_package = replace(metadata.main_package, pip_args=pip_args)
+    metadata.write()
+
     assert not run_pipx_cli(["upgrade", "pycowsay"])
 
-    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.pip_args == ["--project", str(recorded_uv_project)]
+    assert PipxMetadata(venv).main_package.pip_args == pip_args
 
 
 @SKIP_IF_WINDOWS
@@ -373,7 +383,7 @@ def test_upgrade_repairs_locked_venv_with_cooldown(
     ])
     assert not run_pipx_cli(["install", "--force", "--lock", str(lock_file), "pycowsay"])
     venv_dir: Final[Path] = CTX.venvs / "pycowsay"
-    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker: Final[Path] = venv_dir / "pipx_unfinished_v2"
     marker.touch()
     monkeypatch.setattr("pipx.main._COOLDOWN", 7)
 
@@ -398,7 +408,7 @@ def test_upgrade_all_repairs_then_skips_editable_venv(
 ) -> None:
     assert not run_pipx_cli(["install", *editable, str(empty_project)])
     venv_dir: Final[Path] = CTX.venvs / "empty-project"
-    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker: Final[Path] = venv_dir / "pipx_unfinished_v2"
     marker.touch()
     capsys.readouterr()
 
@@ -722,6 +732,67 @@ def test_upgrade_removes_dropped_app(
     ) == ([app_name("empty-project")], False)
 
 
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_removes_copy_of_dropped_app_alias(two_app_project: Path, mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    assert not run_pipx_cli(["unexpose", "empty-project"])
+    bin_dir, _, _ = get_venv_paths(CTX.venvs / "empty-project")
+    alias: Final[Path] = bin_dir / "empty-project-extra"
+    source: Final[Path] = alias.rename(bin_dir / "extra-launcher")
+    alias.symlink_to(source)
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    assert not run_pipx_cli(["expose", "empty-project"])
+    assert (exposed := CTX.bin_dir / source.name).is_file()
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["upgrade", "empty-project"])
+
+    assert not exposed.exists()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_keeps_deferred_copy_from_new_alias(mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    venv.bin_path.mkdir(parents=True)
+    (source := venv.bin_path / "launcher").write_text("old", encoding="utf-8")
+    (previous := venv.bin_path / "previous-tool").symlink_to(source)
+    common.expose_resources_globally("app", CTX.bin_dir, [previous], force=False)
+    exposed: Final[Path] = CTX.bin_dir / source.name
+    assert exposed.read_text(encoding="utf-8") == "old"
+    (current := venv.bin_path / "new-tool").symlink_to(source)
+    source.write_text("new", encoding="utf-8")
+    old_package: Final[PackageInfo] = venv.pipx_metadata.main_package
+    package: Final[PackageInfo] = replace(
+        old_package, package="tool", resources=replace(old_package.resources, app_paths=[current])
+    )
+    venv.pipx_metadata.main_package = package
+
+    with common.defer_post_install_actions(enabled=True):
+        common.expose_package_resources(package, CTX.bin_dir, CTX.man_dir, force=True)
+        common.remove_stale_venv_resources({exposed}, venv, CTX.bin_dir, CTX.man_dir)
+
+    assert exposed.read_text(encoding="utf-8") == "new"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_validates_plugin_source_before_upgrading_main(tmp_path: Path, package_cache_dir: Path) -> None:
+    write_wheel(tmp_path, "tool", "1.0")
+    plugin = write_wheel(tmp_path, "plugin", "1.0")
+    args = f"--pip-args=--no-index --find-links='{tmp_path}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", "--backend", "pip", args, "tool"])
+    assert not run_pipx_cli(["inject", "tool", str(plugin)])
+    write_wheel(tmp_path, "tool", "2.0")
+    plugin.chmod(0o660)
+
+    assert run_pipx_cli(["upgrade", "--include-injected", "tool"]) == 1
+
+    assert PipxMetadata(CTX.venvs / "tool").main_package.package_version == "1.0"
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_rollback_preserves_exposed_resources(tmp_path: Path, package_cache_dir: Path) -> None:
     for wheel in package_cache_dir.glob("pip-*.whl"):
@@ -745,6 +816,34 @@ def test_upgrade_rollback_preserves_exposed_resources(tmp_path: Path, package_ca
         new_app.exists(),
         new_app.is_symlink(),
     ) == ("1.0", True, False, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_recovers_after_resource_publication_fails(
+    tmp_path: Path, package_cache_dir: Path, mocker: MockerFixture
+) -> None:
+    for wheel in package_cache_dir.glob("pip-*.whl"):
+        shutil.copy(wheel, tmp_path)
+    write_wheel(tmp_path, "oldtool", "1.0")
+    write_wheel(tmp_path, "mytool", "1.0", requires=("oldtool",))
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{tmp_path}"'
+    assert not run_pipx_cli(["install", "--backend", "pip", "--app", "mytool", "--include-deps", "mytool", pip_args])
+    write_wheel(tmp_path, "newtool", "1.0")
+    write_wheel(tmp_path, "mytool", "2.0", requires=("newtool",))
+    remove = mocker.patch("pipx.commands.common.safe_unlink", autospec=True, side_effect=PipxError("Cannot remove app"))
+
+    assert run_pipx_cli(["upgrade", "mytool"])
+    assert (CTX.bin_dir / app_name("newtool")).is_file()
+    mocker.stop(remove)
+
+    assert not run_pipx_cli(["pin", "mytool"])
+
+    assert (
+        PipxMetadata(CTX.venvs / "mytool").main_package.package_version,
+        (CTX.bin_dir / app_name("oldtool")).exists(),
+        (CTX.bin_dir / app_name("newtool")).is_file(),
+        list(CTX.trash.iterdir()),
+    ) == ("2.0", False, True, [])
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -863,6 +962,48 @@ def test_constrained_upgrade_holds_main_version_for_injected_resolution(
     assert not run_pipx_cli(["upgrade", f"tool{main_bound}", "--include-injected"])
 
     assert "plug is unchanged at version 1.5" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_injected_keeps_main_from_its_own_source(tmp_path: Path, package_cache_dir: Path, backend: str) -> None:
+    main_wheels: Final[Path] = tmp_path / "main"
+    plugin_wheels: Final[Path] = tmp_path / "plugin"
+    write_wheel(main_wheels, "tool", "1.0")
+    write_wheel(plugin_wheels, "plug", "1.0", requires=("tool>=1",))
+    main_args = f"--pip-args=--no-index --find-links='{main_wheels}' --find-links='{package_cache_dir}'"
+    plugin_args = f"--pip-args=--no-index --find-links='{plugin_wheels}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", "--backend", backend, main_args, "tool"])
+    assert not run_pipx_cli(["inject", plugin_args, "tool", "plug"])
+    write_wheel(plugin_wheels, "tool", "2.0")
+    write_wheel(plugin_wheels, "plug", "1.5", requires=("tool>=1",))
+    write_wheel(plugin_wheels, "plug", "2.0", requires=("tool>=2",))
+
+    assert not run_pipx_cli(["upgrade", "tool", "--include-injected"])
+
+    records: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (module_version("tool"), records.injected_packages["plug"].package_version) == ("1.0", "1.5")
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_rolls_back_incompatible_plugin_dependencies(
+    tmp_path: Path, package_cache_dir: Path, backend: str
+) -> None:
+    write_wheel(tmp_path, "tool", "1.0", requires=("lib==1",))
+    write_wheel(tmp_path, "lib", "1.0")
+    write_wheel(tmp_path, "plug", "1.0")
+    args = f"--pip-args=--no-index --find-links='{tmp_path}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", "--backend", backend, args, "tool"])
+    assert not run_pipx_cli(["inject", args, "tool", "plug"])
+    write_wheel(tmp_path, "tool", "1.5", requires=("lib==1",))
+    write_wheel(tmp_path, "lib", "2.0")
+    write_wheel(tmp_path, "plug", "2.0", requires=("lib>=2",))
+
+    assert run_pipx_cli(["upgrade", "tool", "--include-injected"]) == 1
+
+    records: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (module_version("tool"), records.injected_packages["plug"].package_version) == ("1.0", "1.0")
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1148,7 +1289,7 @@ def upgrade_repair_indexes(
         for name in ("foo", "bar"):
             releases["public"].append((write_wheel(tmp_path, name, "2.0"), now - dt.timedelta(hours=1)))
             releases["private"].append((write_wheel(tmp_path, name, "1.1"), now - dt.timedelta(days=10)))
-        (CTX.venvs / "foo" / "pipx_unfinished").touch()
+        (CTX.venvs / "foo" / "pipx_unfinished_v2").touch()
 
         try:
             yield url
@@ -1210,8 +1351,8 @@ def test_upgrade_repair_keeps_pinned_injected_settings(upgrade_repair_indexes: d
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_repair_restores_environment_if_reinjection_changes_main(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_upgrade_repair_rejects_injection_that_would_replace_main(
+    tmp_path: Path, package_cache_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recorded: Final[Path] = tmp_path.resolve() / "recorded"
     selected: Final[Path] = tmp_path.resolve() / "selected"
@@ -1219,18 +1360,24 @@ def test_upgrade_repair_restores_environment_if_reinjection_changes_main(
     write_wheel(recorded, "bar", "1.0", requires=("foo==2.0",))
     with zipfile.ZipFile(write_wheel(selected, "foo", "1.0"), "a") as wheel:
         wheel.writestr("foo-1.0.data/scripts/repair-only", "#!python\nprint('example')\n")
-    recorded_args: Final[str] = f"--pip-args=--no-index --find-links='{recorded}'"
+    recorded_args: Final[str] = f"--pip-args=--no-index --find-links='{recorded}' --find-links='{package_cache_dir}'"
     assert not run_pipx_cli(["install", "foo", recorded_args])
     assert not run_pipx_cli(["inject", "foo", "bar", recorded_args])
     venv_dir: Final[Path] = CTX.venvs / "foo"
-    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker: Final[Path] = venv_dir / "pipx_unfinished_v2"
     marker.touch()
     capsys.readouterr()
 
-    assert run_pipx_cli(["upgrade-all", f"--pip-args=--no-index --find-links='{selected}'"]) == 1
+    assert (
+        run_pipx_cli([
+            "upgrade-all",
+            f"--pip-args=--no-index --find-links='{selected}' --find-links='{package_cache_dir}'",
+        ])
+        == 1
+    )
 
     assert (
-        "Reinjecting packages changed foo from 1.0 to 2.0." in unwrap_log_text(capsys.readouterr().err),
+        "Error installing bar." in unwrap_log_text(capsys.readouterr().err),
         marker.exists(),
         PipxMetadata(venv_dir).main_package.package_version,
         module_version("foo"),

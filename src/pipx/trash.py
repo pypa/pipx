@@ -70,7 +70,7 @@ def safe_unlink(file: Path) -> None:
 
     :param file: the file or link to remove, nothing happens when it does not exist.
     """
-    if not file.is_file() and not file.is_symlink():
+    if not file.is_symlink() and not file.is_file():
         return
     try:
         file.unlink()

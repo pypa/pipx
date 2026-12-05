@@ -138,6 +138,9 @@ jobs:
       - name: 🏗️ Build zipapp
         run: tox run -e zipapp
       - name: 🧪 Test zipapp by installing black
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx-home
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           python ./pipx.pyz --version
           python ./pipx.pyz install black
@@ -166,6 +169,9 @@ jobs:
         with:
           name: pipx.pyz
       - name: 🧪 Test zipapp by installing black
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx-home
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           python .\pipx.pyz --version
           python .\pipx.pyz install black

@@ -39,6 +39,15 @@ def test_new_environment_lock_has_owner_only_permissions(tmp_path: Path) -> None
         assert stat.S_IMODE(Path(lock.lock_file).stat().st_mode) == 0o600
 
 
+@SKIP_IF_WINDOWS
+def test_existing_environment_lock_is_made_private(tmp_path: Path) -> None:
+    lock_file: Final[Path] = tmp_path / ".demo.lock"
+    lock_file.touch(mode=0o644)
+
+    with VenvContainer(tmp_path).venv_lock(tmp_path / "demo"):
+        assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
+
+
 @pytest.fixture
 def venv_with_site_packages(tmp_path: Path, mocker: MockerFixture) -> _SitePackagesVenv:
     venv: Final[Venv] = Venv(tmp_path / "demo")
@@ -55,18 +64,20 @@ def venv_with_site_packages(tmp_path: Path, mocker: MockerFixture) -> _SitePacka
     platlib_demo.mkdir(parents=True)
     (platlib_demo / "METADATA").write_text("Name: demo2\nVersion: 1.0\n", encoding="utf-8")
 
-    run_subprocess: Final[MockType] = mocker.patch(
-        "pipx.subprocess_runner.run_subprocess",
+    run_probe: Final[MockType] = mocker.patch(
+        "pipx.subprocess_runner._run_captured",
         autospec=True,
-        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout=f"{purelib}\n{platlib}\n", stderr=""),
+        return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=json.dumps([str(purelib), str(platlib)]), stderr=""
+        ),
     )
-    return _SitePackagesVenv(venv, (purelib_demo, platlib_demo), run_subprocess)
+    return _SitePackagesVenv(venv, (purelib_demo, platlib_demo), run_probe)
 
 
 class _SitePackagesVenv(NamedTuple):
     venv: Venv
     site_packages: tuple[Path, Path]
-    run_subprocess: MockType
+    run_probe: MockType
 
 
 def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
@@ -78,7 +89,7 @@ def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
 def test_interpreter_probe_refuses_a_changeable_target(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:
-    venv, _, run_subprocess = venv_with_site_packages
+    venv, _, run_probe = venv_with_site_packages
     (target := tmp_path / "python").touch(mode=0o600)
     target.chmod(0o666)
     venv.python_path.unlink()
@@ -87,7 +98,7 @@ def test_interpreter_probe_refuses_a_changeable_target(
     with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
         Venv(venv.root).has_package("demo")
 
-    run_subprocess.assert_not_called()
+    run_probe.assert_not_called()
 
 
 @SKIP_IF_WINDOWS
@@ -111,7 +122,7 @@ def test_interpreter_probe_checks_macos_group_write(
 ) -> None:
     from grp import struct_group  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
-    venv, _, run_subprocess = venv_with_site_packages
+    venv, _, run_probe = venv_with_site_packages
     directory: Final[Path] = tmp_path / "python-installation"
     directory.mkdir()
     directory.chmod(mode)
@@ -127,14 +138,14 @@ def test_interpreter_probe_checks_macos_group_write(
 
     with expected:
         assert Venv(venv.root).has_package("demo")
-    assert run_subprocess.call_count == probe_count
+    assert run_probe.call_count == probe_count
 
 
 @SKIP_IF_WINDOWS
 def test_interpreter_probe_checks_intermediate_link_locations(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:
-    venv, _, run_subprocess = venv_with_site_packages
+    venv, _, run_probe = venv_with_site_packages
     (target := tmp_path / "python").touch(mode=0o600)
     (directory := tmp_path / "shared").mkdir()
     directory.chmod(0o777)
@@ -145,7 +156,7 @@ def test_interpreter_probe_checks_intermediate_link_locations(
     with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
         Venv(venv.root).has_package("demo")
 
-    run_subprocess.assert_not_called()
+    run_probe.assert_not_called()
 
 
 def test_install_package_ignores_existing_local_source(
@@ -226,10 +237,10 @@ def test_get_venv_paths_returns_tuple(tmp_path: Path) -> None:
 
 
 def test_has_app_caches_site_packages(venv_with_site_packages: _SitePackagesVenv) -> None:
-    venv, (purelib_demo, _), run_subprocess = venv_with_site_packages
+    venv, (purelib_demo, _), run_probe = venv_with_site_packages
     (purelib_demo / "entry_points.txt").write_text("[pipx.run]\ndemo = demo:main\n", encoding="utf-8")
 
-    assert (venv.has_app("demo", "demo"), venv.has_app("demo", "demo"), run_subprocess.call_count) == (True, True, 1)
+    assert (venv.has_app("demo", "demo"), venv.has_app("demo", "demo"), run_probe.call_count) == (True, True, 1)
 
 
 def test_run_app_rejects_python_args_without_entry_point(
@@ -285,6 +296,22 @@ def test_install_unmanaged_packages_logs_without_url_credentials(
         venv_failing_install.install_unmanaged_packages([_CREDENTIALED_REQUIREMENT], [], cooldown_days=None)
 
     assert f"Installing {redact_url_credentials(_CREDENTIALED_REQUIREMENT)}" in caplog.messages
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_legacy_environment_with_its_own_pip(tmp_path: Path, package_cache_dir: Path) -> None:
+    EnvBuilder(with_pip=True).create(root := tmp_path / "standalone")
+    venv = Venv(root, backend=BackendOptions(cli="pip"))
+    old_wheel = next(package_cache_dir.glob("pip-26.1.2-*.whl"))
+    subprocess.run([venv.python_path, "-m", "pip", "install", "--no-index", str(old_wheel)], check=True)
+
+    shutil.copy(next(package_cache_dir.glob("pip-26.2.2-*.whl")), tmp_path)
+    venv.upgrade_packaging_libraries(["--no-index", "--find-links", str(tmp_path)])
+
+    version = subprocess.check_output(
+        [venv.python_path, "-c", "from importlib.metadata import version; print(version('pip'))"], text=True
+    )
+    assert version.strip() == "26.2.2"
 
 
 @pytest.mark.parametrize(
@@ -406,6 +433,7 @@ def test_package_name_determination_preserves_install_error(mocker: MockerFixtur
 @pytest.mark.parametrize(
     "dist_info_dirs",
     [
+        pytest.param(["blacken-1.0.dist-info"], id="wheel-filename"),
         pytest.param(["cooltool-1.0.dist-info"], id="rewritten-metadata"),
         pytest.param(["cooltool-1.0.dist-info", "blacken-9.0.dist-info"], id="added-distribution"),
     ],
@@ -437,10 +465,20 @@ def _probe_venv(mocker: MockerFixture, site_packages: Path, listed_name: str, di
     return venv
 
 
-def test_package_name_determination_accepts_normalized_dist_info_name(mocker: MockerFixture, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("https://example.com/cool_tool-1.0-py3-none-any.whl", id="wheel"),
+        pytest.param("git+https://example.com/source.whl", id="repository"),
+        pytest.param("Cool.Tool", id="distribution"),
+    ],
+)
+def test_package_name_determination_accepts_normalized_dist_info_name(
+    mocker: MockerFixture, tmp_path: Path, spec: str
+) -> None:
     venv: Final[Venv] = _probe_venv(mocker, tmp_path, "Cool.Tool", ["cool_tool-1.0.dist-info"])
 
-    assert venv.install_package_no_deps("https://example.com/cool_tool-1.0-py3-none-any.whl", [], None) == "Cool.Tool"
+    assert venv.install_package_no_deps(spec, [], None) == "Cool.Tool"
 
 
 @pytest.mark.parametrize(

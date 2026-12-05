@@ -472,7 +472,7 @@ def test_uninject_reports_failed_dependency_uninstall(capsys: pytest.CaptureFixt
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_uninject_removes_copied_app_named_before_last_dot(
+def test_uninject_preserves_unrecorded_legacy_copy(
     mocker: MockerFixture, empty_project_wheel: Path, dotted_app_wheel: Path
 ) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
@@ -483,7 +483,7 @@ def test_uninject_removes_copied_app_named_before_last_dot(
 
     assert not run_pipx_cli(["uninject", "empty-project@1", "foo-bar-x@1"])
 
-    assert not legacy.exists()
+    assert legacy.is_file()
 
 
 @pytest.mark.usefixtures("installed_pycowsay")

@@ -38,7 +38,12 @@ and run ``pipx expose`` again to link the skipped resource.
 
 pipx skips app names that could shadow the ``pipx`` package or a module in Python's standard library. This includes
 platform-specific ``_sysconfigdata_*`` modules and standard-library modules from other supported Python versions.
-To refresh links created by an older pipx version, run ``pipx unexpose`` followed by ``pipx expose`` for the package.
+Run ``pipx expose PACKAGE`` to remove an old link with a refused name that points to the package's app. pipx can also
+remove a copy if its ownership record still matches. Check older unrecorded copies and entries in directories other
+accounts can modify before removing them yourself.
+
+On POSIX, uninstall and unexpose leave entries owned by another account or in a directory where another account can
+replace them. In a sticky directory such as ``/tmp``, pipx can still remove its own entries.
 
 ***************************
  Expose a dependency's apps

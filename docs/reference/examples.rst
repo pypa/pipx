@@ -191,6 +191,17 @@ spelling. When a recorded index option has no equivalent, such as a `uv <https:/
 ``uv`` ``--index`` moved to ``pip`` can pick a newer release from ``PyPI``. Pass ``--pip-args`` that name the index to
 replace the recorded options.
 
+An application and its injections can use different package indexes. During a rebuild, pipx selects wheels for named
+packages from their respective indexes before installing dependencies. For an unpinned injection, a restore first looks
+for its recorded version among the compatible wheels. If none is available, it selects a wheel that satisfies the
+original requirement. If the selected packages require incompatible dependency versions, the rebuild stops. Record a
+compatible injection version or supply its wheel, then retry.
+
+An unpinned requirement can select an older wheel when a newer release provides only a source distribution. A pin requires a wheel for its exact version. If you
+need a source-only release, build its wheel from the original source and supply the local wheel. A local wheel also
+works when packages need different connection settings for a remote download. For example, record the wheel with ``pipx inject --force TOOL /path/to/PLUGIN.whl`` and make a new snapshot.
+Named packages that share the same index and installer settings can use source distributions during a rebuild.
+
 pipx skips the recorded interpreter, says why, and uses the default Python when that interpreter is gone, sits inside a
 virtual environment, or, on Unix, can be changed by another account through the file or a directory above it. Pass
 ``--python`` to pick one yourself.

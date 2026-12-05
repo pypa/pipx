@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from pipx.constants import EXIT_CODE_OK, ExitCode
+from pipx.constants import EXIT_CODE_OK, WINDOWS, ExitCode
 
 __lazy_modules__ = [
     "collections",
     "contextlib",
+    "hashlib",
     "packaging.requirements",
     "packaging.utils",
     "pathlib",
@@ -25,12 +26,14 @@ __lazy_modules__ = [
     "tomllib",
 ]
 
+import stat
 import subprocess
 import tomllib
 from collections import Counter
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
+from hashlib import file_digest
 from pathlib import Path
 from shutil import copy2
 from tempfile import TemporaryDirectory
@@ -40,13 +43,13 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
 from pipx.commands.common import force_replaces_only
-from pipx.commands.expose import expose, unexpose
+from pipx.commands.expose import expose
 from pipx.commands.install import install
 from pipx.commands.transaction import missing_reinstall_venvs, recover_reinstall
 from pipx.commands.uninstall import uninstall
 from pipx.fanout import uninterrupted
 from pipx.options import EnvironmentOptions, ExistingOptions, ExposureOptions, InstallOptions, RecordOptions
-from pipx.package_specifier import trusted_recorded_pip_args, trusted_recorded_preinstall_packages
+from pipx.package_specifier import changeable_by_others, trusted_recorded_pip_args, trusted_recorded_preinstall_packages
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.result import (
@@ -88,12 +91,12 @@ def sync_manifest(
         with venv_container.venv_lock(requested) as venv_lock:
             try:
                 venv_dir: Final[Path] = recover_reinstall(requested)
+                state: Final[_VenvState] = _read_venv_state(venv_dir)
             except PipxError as error:
                 message: Final[str] = str(error)
                 failures.append(_FailedTool(environment=tool.environment, error=message))
                 messages.append(OutputMessage(text=message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
                 continue
-            state: Final[_VenvState] = _read_venv_state(venv_dir)
             if state.existed and state.recorded.main_package.pinned:
                 messages.append(
                     OutputMessage(
@@ -107,11 +110,9 @@ def sync_manifest(
             if error_message is not None:
                 failures.append(_FailedTool(environment=tool.environment, error=error_message))
                 messages.append(OutputMessage(text=error_message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
-                if state.was_exposed:
-                    expose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
             else:
                 synced.append(tool.environment)
-                # install links the main package alone, while unexpose also dropped the links of injected packages
+                # A previously hidden environment may still have injections to expose.
                 if state.existed and tool.expose:
                     expose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
 
@@ -135,7 +136,10 @@ def sync_manifest(
 
 
 def _load_manifest(manifest_file: Path, *, require_locks: bool) -> _Manifest:
-    path: Final[Path] = manifest_file.expanduser().resolve()
+    manifest_path: Final[Path] = manifest_file.expanduser().absolute()
+    if not require_locks:
+        _require_protected_path(manifest_path)
+    path: Final[Path] = manifest_path.resolve()
     try:
         with path.open("rb") as file:
             data: Final[dict[str, _TomlValue]] = tomllib.load(file)
@@ -162,6 +166,12 @@ def _load_manifest(manifest_file: Path, *, require_locks: bool) -> _Manifest:
         msg = f"Lock files must be unique per tool: {', '.join(map(str, duplicates))}"
         raise PipxError(msg)
     return _Manifest(path=path, tools=tuple(tools))
+
+
+def _require_protected_path(path: Path) -> None:
+    if (location := changeable_by_others(path)) is not None:
+        msg = f"Cannot write manifest locks: another account can change {location}."
+        raise PipxError(msg)
 
 
 def _parse_manifest_tables(
@@ -338,7 +348,12 @@ def _parse_lock_file(
         msg = f"Manifest tool {environment} lock must be a path string."
         raise PipxError(msg)
     # joining onto the manifest directory keeps an absolute lock path as it is
-    lock_file: Final[Path] = (manifest_dir / Path(lock_value).expanduser()).resolve()
+    declared: Final[Path] = manifest_dir / Path(lock_value).expanduser()
+    if not require_locks:
+        _require_protected_path(declared)
+    lock_file: Final[Path] = declared.resolve()
+    if not require_locks:
+        _require_protected_path(lock_file.parent)
     if lock_file.name != "pylock.toml" and not (
         lock_file.name.startswith("pylock.")
         and lock_file.name.endswith(".toml")
@@ -359,23 +374,24 @@ class _Manifest:
     tools: tuple[_ManifestTool, ...]
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedTool:
-    environment: str
-    error: str
-
-
 def _read_venv_state(venv_dir: Path) -> _VenvState:
-    existed: Final[bool] = venv_dir.is_dir()
+    existed: Final[bool] = venv_dir.is_dir() and any(venv_dir.iterdir())
     recorded: Final[PipxMetadata] = PipxMetadata(venv_dir)
-    return _VenvState(existed=existed, recorded=recorded, was_exposed=existed and recorded.exposure_enabled)
+    if existed:
+        recorded.require_source("updating")
+    return _VenvState(existed=existed, recorded=recorded)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _VenvState:
     existed: bool
     recorded: PipxMetadata
-    was_exposed: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedTool:
+    environment: str
+    error: str
 
 
 def _install_tool(
@@ -391,9 +407,7 @@ def _install_tool(
             if tool.lock_file is None
             else []
         )
-        if state.was_exposed:
-            unexpose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
-        # unexpose already removed what the environment held, so nothing else is the rebuild's to replace
+        # Force the package rebuild without claiming resources already present at its destinations.
         with force_replaces_only(()):
             outcome: Final[OperationResult[InstallData]] = install(
                 venv_dir,
@@ -429,11 +443,6 @@ def _install_tool(
             )
     except PipxError as error:
         return str(error)
-    except (Exception, KeyboardInterrupt):
-        # install rolls the environment back on an interrupt or a crash too, to the copy taken after unexpose
-        if state.was_exposed:
-            expose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
-        raise
     # install returns a failed result rather than raising when it does not render, so check both
     return outcome.errors[0].message if outcome.errors else None
 
@@ -506,15 +515,20 @@ def lock_manifest(manifest_file: Path) -> OperationResult[ManifestData]:
 
 
 def _generate_locks(manifest: _Manifest, nab: str) -> list[str]:
+    previous_versions: Final[dict[Path, _LockVersion | None]] = {
+        tool.lock_file: _lock_identity(tool.lock_file) for tool in manifest.tools if tool.lock_file is not None
+    }
     with TemporaryDirectory(prefix=".pipx-lock-", dir=manifest.path.parent) as temporary_dir:
-        generated: Final[list[tuple[Path, Path]]] = []
+        generated: Final[list[_GeneratedLock]] = []
         for tool in manifest.tools:
             if tool.lock_file is None:
                 continue
             tool_dir: Final[Path] = Path(temporary_dir) / tool.environment
             tool_dir.mkdir()
             generated_lock = tool_dir / tool.lock_file.name
-            if tool.lock_file.is_file():
+            previous = previous_versions[tool.lock_file]
+            _check_lock_version(tool.lock_file, previous)
+            if previous is not None:
                 copy2(tool.lock_file, generated_lock)
             if subprocess.run(
                 [
@@ -535,46 +549,128 @@ def _generate_locks(manifest: _Manifest, nab: str) -> list[str]:
             ).returncode:
                 msg = f"nab failed to lock {tool.environment}."
                 raise PipxError(msg)
-            if not generated_lock.is_file():
+            if generated_lock.is_symlink() or not generated_lock.is_file():
                 msg = f"nab did not create {generated_lock.name} for {tool.environment}."
                 raise PipxError(msg)
-            generated.append((generated_lock, tool.lock_file))
+            generated.append(_GeneratedLock(source=generated_lock, destination=tool.lock_file, previous=previous))
 
         backups_dir: Final[Path] = Path(temporary_dir) / ".previous"
         backups_dir.mkdir()
-        # an interrupt between a backup and its swap-in would leave the lock missing once the temporary directory goes
-        # away, so finish the swap or its rollback first
+        # Finish publishing or restoring the set before handling an interrupt.
         with uninterrupted():
             return _publish_locks(generated, backups_dir)
 
 
-def _publish_locks(generated: list[tuple[Path, Path]], backups_dir: Path) -> list[str]:
-    locked: Final[list[str]] = []
-    # replacing the whole set one file at a time is not atomic, so back each target up first and, if any replacement
-    # fails, roll every applied one back to leave the manifest's locks all-old rather than half-new
-    applied: Final[list[tuple[Path, Path | None]]] = []
-    try:  # ruff:ignore[too-many-statements-in-try-clause]  # one handler rolls back every applied lock
-        for index, (generated_lock, lock_file) in enumerate(generated):
-            lock_file.parent.mkdir(parents=True, exist_ok=True)
-            backup: Path | None = None
-            if lock_file.is_file():
-                backup = backups_dir / f"{index}-{lock_file.name}"
-                lock_file.replace(backup)
-            # record before the swap-in so a failure mid-replacement still rolls this target back
-            applied.append((lock_file, backup))
-            generated_lock.replace(lock_file)
-            locked.append(str(lock_file))
-    except OSError:
-        for lock_file, backup in reversed(applied):
-            # what broke a swap-in (a directory at the lock path) can break its undo too, and the backups go away
-            # with the temporary directory, so one failed undo must not keep the earlier locks from being restored
-            with suppress(OSError):
-                if backup is not None:
-                    backup.replace(lock_file)
-                else:
-                    lock_file.unlink(missing_ok=True)
+def _lock_identity(path: Path) -> _LockVersion | None:
+    try:
+        return _LockVersion.read(path)
+    except FileNotFoundError:
+        return None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _LockVersion:
+    device: int
+    inode: int
+    changed: int
+    modified: int
+    size: int
+    mode: int
+
+    @classmethod
+    def read(cls, path: Path) -> _LockVersion:
+        status = path.lstat()
+        if not stat.S_ISREG(status.st_mode):
+            msg = f"Cannot write manifest locks: {path} must be a regular file."
+            raise PipxError(msg)
+        return cls(
+            device=status.st_dev,
+            inode=status.st_ino,
+            changed=status.st_ctime_ns,
+            modified=status.st_mtime_ns,
+            size=status.st_size,
+            mode=status.st_mode,
+        )
+
+
+def _check_lock_version(path: Path, expected: _LockVersion | None) -> None:
+    if _lock_identity(path) != expected:
+        msg = f"Cannot write manifest locks: {path} changed during resolution."
+        raise PipxError(msg)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _GeneratedLock:
+    source: Path
+    destination: Path
+    previous: _LockVersion | None
+
+    def publish(self, backup: Path) -> _PublishedLock:
+        _require_protected_path(self.destination.parent)
+        _check_lock_version(self.destination, self.previous)
+        _create_lock_directory(self.destination.parent)
+        if self.previous is not None:
+            # Readers must see the previous lock until its replacement is ready.
+            copy2(self.destination, backup)
+        if not WINDOWS:
+            self.source.chmod((self.previous.mode if self.previous is not None else self.source.stat().st_mode) & 0o755)
+        published = _PublishedLock(
+            destination=self.destination,
+            version=_LockVersion.read(self.source),
+            digest=_lock_digest(self.source),
+            backup=backup if self.previous is not None else None,
+        )
+        _check_lock_version(self.destination, self.previous)
+        self.source.replace(self.destination)
+        return published
+
+
+def _create_lock_directory(path: Path) -> None:
+    if not path.is_dir():
+        _create_lock_directory(path.parent)
+        path.mkdir(mode=0o755, exist_ok=True)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _PublishedLock:
+    destination: Path
+    version: _LockVersion
+    digest: bytes
+    backup: Path | None
+
+    def restore(self) -> None:
+        _require_protected_path(self.destination.parent)
+        current = _lock_identity(self.destination)
+        # POSIX rename changes ctime even when the file contents and permissions stay the same.
+        if (
+            current is None
+            or replace(current, changed=self.version.changed) != self.version
+            or _lock_digest(self.destination) != self.digest
+            or _lock_identity(self.destination) != current
+        ):
+            return
+        if self.backup is not None:
+            self.backup.replace(self.destination)
+        else:
+            self.destination.unlink()
+
+
+def _lock_digest(path: Path) -> bytes:
+    with path.open("rb") as file:
+        return file_digest(file, "sha256").digest()
+
+
+def _publish_locks(generated: list[_GeneratedLock], backups_dir: Path) -> list[str]:
+    applied: Final[list[_PublishedLock]] = []
+    try:
+        for index, lock in enumerate(generated):
+            applied.append(lock.publish(backups_dir / str(index)))
+    except (OSError, PipxError):
+        for published in reversed(applied):
+            with suppress(OSError, PipxError):
+                published.restore()
         raise
-    return locked
+    return [str(lock.destination) for lock in generated]
 
 
 __all__ = [

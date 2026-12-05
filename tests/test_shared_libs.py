@@ -57,6 +57,7 @@ def test_create_venv_lists_every_shared_site_packages_path(tmp_path: Path, monke
         pytest.param(["-qr", "requirements.txt"], ["-q"], id="requirement-file-with-short-flag"),
         pytest.param(["--requirement=requirements.txt"], [], id="requirement-file-equals"),
         pytest.param(["--group", "pyproject.toml:dev"], [], id="dependency-group"),
+        pytest.param(["--prefix=/private/venv", "--root=/", "--no-cache-dir"], ["--no-cache-dir"], id="private-script"),
         pytest.param(["-e", "project"], [], id="editable"),
         pytest.param(["--editable=project"], [], id="editable-equals"),
         pytest.param(["corelib"], [], id="bare-requirement"),
@@ -311,6 +312,18 @@ def shared_pip_layout(pipx_ultra_temp_env: None) -> dict[str, Path]:  # ruff:ign
 @pytest.mark.usefixtures("shared_pip_layout")
 def test_shared_libs_validity_accepts_complete_layout() -> None:
     assert shared_libs.SHARED_LIBS.is_valid
+
+
+@pytest.mark.usefixtures("shared_pip_layout")
+def test_shared_libs_needs_repair_when_site_packages_cannot_be_found(mocker: MockerFixture) -> None:
+    mocker.patch.object(
+        type(shared_libs.SHARED_LIBS),
+        "site_packages",
+        new_callable=mocker.PropertyMock,
+        side_effect=PipxError("No site-packages"),
+    )
+
+    assert (shared_libs.SHARED_LIBS.is_valid, shared_libs.SHARED_LIBS.needs_upgrade) == (False, True)
 
 
 @pytest.mark.parametrize(

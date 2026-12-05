@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from pipx.pipx_metadata_file import PackageInfo
 
 from pipx.commands.common import (
-    drop_copies_claimed_elsewhere,
     drop_links_taken_over,
     get_venv_package_infos,
     get_venv_resource_paths,
@@ -135,7 +134,7 @@ def uninstall(
             package_infos,
         )
 
-    for path in drop_links_taken_over(drop_copies_claimed_elsewhere(resource_paths, venv.bin_path), venv_dir):
+    for path in drop_links_taken_over(resource_paths, venv_dir):
         _remove_resource(path)
 
     package_info: Final[PackageInfo | None] = next(

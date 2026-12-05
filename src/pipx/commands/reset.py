@@ -15,7 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from pipx.commands.common import get_venv_package_infos, get_venv_resource_paths
+from pipx.commands.common import drop_links_taken_over, get_venv_package_infos, get_venv_resource_paths
 from pipx.commands.uninstall import UninstallData, uninstall_all
 from pipx.paths import CTX
 from pipx.result import OperationData, OperationResult, OutputMessage, OutputStream
@@ -101,18 +101,19 @@ def _exposed_resource_paths(
     for venv_dir in venv_container.iter_venv_dirs():
         venv = Venv(venv_dir)
         package_infos = get_venv_package_infos(venv)
-        exposed |= get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
+        owned = get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
         for man_section in MAN_SECTIONS:
-            exposed |= get_venv_resource_paths(
+            owned |= get_venv_resource_paths(
                 "man", venv.man_path / man_section, local_man_dir / man_section, package_infos
             )
         for completion_section in COMPLETION_SECTIONS:
-            exposed |= get_venv_resource_paths(
+            owned |= get_venv_resource_paths(
                 "completion",
                 venv.man_path.parent / completion_section,
                 CTX.completion_dir / completion_section,
                 package_infos,
             )
+        exposed |= drop_links_taken_over(owned, venv_dir)
     return tuple(sorted(exposed))
 
 

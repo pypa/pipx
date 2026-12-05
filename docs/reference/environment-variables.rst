@@ -81,8 +81,10 @@ instead:
     ``PIP_KEYRING_PROVIDER`` to ``subprocess``. See :doc:`Troubleshoot <../how-to/troubleshoot>` if ``pip`` behaves
     unexpectedly.
 
-    For package installs and outdated checks, pip runs from the pipx home. Use absolute paths for pip environment
-    variables, configuration settings and requirements file options that name a location.
+    For package installs and outdated checks, pip runs from the pipx home. Relative locations in installer variables
+    such as ``PIP_FIND_LINKS``, ``PIP_CONFIG_FILE`` and ``UV_INDEX`` resolve from the directory where you ran pipx.
+    An explicit uv working directory changes that base. uv resolves bare index names against its configuration and the
+    caller’s directory. Use absolute paths inside configuration and requirements files.
 
 Legacy fallback home
 ====================

@@ -383,6 +383,37 @@ def test_trusted_recorded_pip_args_refuses_local_index_others_can_change(shared_
 
 @SKIP_IF_WINDOWS
 @pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["--find-links", "{uri}"], id="wheelhouse"),
+        pytest.param(["--index-url", "{uri}"], id="index"),
+        pytest.param(["-e", "{alias}"], id="editable"),
+        pytest.param(["project @ {uri}"], id="direct-reference"),
+        pytest.param(["--", "{alias}"], id="operand"),
+    ],
+)
+def test_replayed_sources_require_protected_link_targets(tmp_path: Path, args: list[str]) -> None:
+    source: Final[Path] = tmp_path / "project"
+    source.mkdir()
+    source.chmod(0o770)
+    alias: Final[Path] = tmp_path / "alias"
+    alias.symlink_to(source, target_is_directory=True)
+    with pytest.raises(PipxError, match=re.escape(str(source))):
+        trusted_recorded_pip_args([arg.format(uri=alias.as_uri(), alias=alias) for arg in args], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+def test_link_entry_ownership_can_be_checked_without_reading_the_target(tmp_path: Path) -> None:
+    target: Final[Path] = tmp_path / "completion"
+    target.touch()
+    target.chmod(0o660)
+    alias: Final[Path] = tmp_path / "published"
+    alias.symlink_to(target)
+    assert (changeable_by_others(alias), changeable_by_others(alias, follow_leaf_symlink=False)) == (target, None)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
     "pip_args",
     [
         pytest.param(["-c", "{sticky}/constraints.txt"], id="missing-path"),
