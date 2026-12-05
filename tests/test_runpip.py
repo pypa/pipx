@@ -251,25 +251,71 @@ def test_runpip_records_an_opaque_vcs_source(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_runpip_matches_vcs_packages_by_subdirectory(
-    tmp_path: Path, empty_project: Path, empty_project_wheel: Path
+def test_runpip_updates_source_when_pip_skips_an_archive_requirement(
+    empty_project: Path, empty_project_wheel: Path
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project)])
+
+    assert not run_pipx_cli([
+        "runpip",
+        "empty-project",
+        "install",
+        "--force-reinstall",
+        "compat.zip==1; python_version < '3'",
+        str(empty_project_wheel),
+    ])
+
+    assert PipxMetadata(CTX.venvs / "empty-project").main_package.package_or_url == str(empty_project_wheel)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [pytest.param("archive", id="local-archive"), pytest.param("git", id="local-git")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_records_opaque_source_alongside_index_install(
+    tmp_path: Path, empty_project_wheel: Path, runpip_source: str
+) -> None:
+    wheel = write_wheel(tmp_path, "plug", "0.1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project_wheel)])
+    assert not run_pipx_cli(["inject", "empty-project", str(wheel)])
+
+    assert not run_pipx_cli([
+        "runpip",
+        "empty-project",
+        "install",
+        "--force-reinstall",
+        "--find-links",
+        str(tmp_path),
+        runpip_source,
+        "plug",
+    ])
+
+    metadata = PipxMetadata(CTX.venvs / "empty-project")
+    assert (metadata.main_package.package_or_url, metadata.injected_packages["plug"].package_or_url) == (
+        runpip_source,
+        "plug",
+    )
+
+
+@pytest.fixture
+def runpip_source(origin: str, empty_project: Path) -> str:
+    if origin == "git":
+        return f"{local_git_spec(empty_project)}@pipx-test"
+    return shutil.make_archive(str(empty_project.parent / "source"), "zip", empty_project.parent, empty_project.name)
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [pytest.param("directories", id="subdirectories"), pytest.param("revisions", id="revisions")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_matches_packages_from_same_repository(
+    tmp_path: Path, empty_project_wheel: Path, vcs_specs: tuple[str, str]
 ) -> None:
     assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project_wheel)])
     assert not run_pipx_cli(["inject", "empty-project", str(write_wheel(tmp_path, "plug", "0.1.0"))])
-    repository: Final[Path] = tmp_path / "repo"
-    repository.mkdir()
-    main: Final[Path] = empty_project.rename(repository / "main")
-    plug: Final[Path] = shutil.copytree(main, repository / "plug")
-    (plug / "empty_project").rename(plug / "plug")
-    pyproject: Final[Path] = plug / "pyproject.toml"
-    pyproject.write_text(
-        pyproject.read_text(encoding="utf-8").replace("empty-project", "plug").replace("empty_project", "plug"),
-        encoding="utf-8",
-    )
-    source: Final[str] = local_git_spec(repository)
-    main_spec: Final[str] = f"{source}@pipx-test#subdirectory=main"
-    plug_spec: Final[str] = f"{source}@pipx-test#subdirectory=plug"
-
+    main_spec, plug_spec = vcs_specs
     assert not run_pipx_cli(["runpip", "empty-project", "install", "--force-reinstall", main_spec, plug_spec])
 
     metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "empty-project")
@@ -277,6 +323,28 @@ def test_runpip_matches_vcs_packages_by_subdirectory(
         main_spec,
         plug_spec,
     )
+
+
+@pytest.fixture
+def vcs_specs(layout: str, empty_project: Path, tmp_path: Path) -> tuple[str, str]:
+    if layout == "directories":
+        repository = tmp_path / "repo"
+        repository.mkdir()
+        plug = shutil.copytree(empty_project.rename(repository / "main"), repository / "plug")
+    else:
+        local_git_spec(empty_project)
+        repository = plug = empty_project
+
+    (plug / "empty_project").rename(plug / "plug")
+    pyproject = plug / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("empty-project", "plug").replace("empty_project", "plug"),
+        encoding="utf-8",
+    )
+    source = local_git_spec(repository)
+    if layout == "directories":
+        return f"{source}@pipx-test#subdirectory=main", f"{source}@pipx-test#subdirectory=plug"
+    return f"{source}@pipx-test~1", f"{source}@pipx-test"
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
