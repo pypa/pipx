@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import operator
 import os
+import shutil
 import stat
 import sys
 from dataclasses import replace
@@ -341,6 +342,18 @@ def test_write_preserves_existing_metadata_after_os_error(venv_dir: Path, mocker
     )
 
 
+def test_optional_metadata_write_warns_when_the_destination_is_busy(
+    venv_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir, read=False)
+    metadata.main_package = _MAIN_PACKAGE
+    (venv_dir / PIPX_INFO_FILENAME).mkdir()
+
+    metadata.write(raise_on_error=False)
+
+    assert f"Unable to write {PIPX_INFO_FILENAME} for {venv_dir.name}" in caplog.text
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -405,6 +418,25 @@ def test_nested_installers_share_the_saved_record() -> None:
         record.unlink()
 
     assert record.read_bytes() == original
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_recovery_is_scoped_to_the_managed_store(tmp_path: Path) -> None:
+    managed: Final[Path] = CTX.venvs / "example"
+    managed.mkdir(parents=True)
+    (managed / PIPX_INFO_FILENAME).write_bytes(b"current")
+    (CTX.venvs / ".example.txn").write_bytes(b"previous")
+    outside: Final[Path] = shutil.copytree(CTX.venvs, tmp_path / "outside") / "example"
+
+    PipxMetadata(outside, read=False).recover()
+    PipxMetadata(managed, read=False).recover()
+
+    assert (
+        (outside / PIPX_INFO_FILENAME).read_bytes(),
+        (managed / PIPX_INFO_FILENAME).read_bytes(),
+        (outside.parent / ".example.txn").is_file(),
+        (managed.parent / ".example.txn").exists(),
+    ) == (b"current", b"previous", True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
