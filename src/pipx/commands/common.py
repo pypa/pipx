@@ -75,6 +75,8 @@ if TYPE_CHECKING:
     from pipx.options import BackendOptions
     from pipx.venv_inspect import VenvMetadata
 
+    _QueuedPublication = tuple[str | None, Callable[[], tuple[OutputMessage, ...]]]
+
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _SAFE_SUFFIX: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._@+-]*")
 # Cache cross-version module names for repeated exposure checks.
@@ -162,30 +164,35 @@ _REPLACEABLE_DANGLING: Final[ContextVar[frozenset[Path] | None]] = ContextVar("r
 _RESOURCE_DIR_SCANS: Final[ContextVar[dict[Path, _ResourceDirScan] | None]] = ContextVar(
     "resource_dir_scans", default=None
 )
-_POST_INSTALL_ACTIONS: Final[ContextVar[list[Callable[[], tuple[OutputMessage, ...]]] | None]] = ContextVar(
+_POST_INSTALL_ACTIONS: Final[ContextVar[list[_QueuedPublication] | None]] = ContextVar(
     "post_install_actions", default=None
 )
 _CAN_SYMLINK_CACHE: Final[dict[Path, bool]] = {}
 
 
 @contextmanager
-def defer_post_install_actions(*, enabled: bool) -> Generator[list[OutputMessage] | None]:
+def defer_post_install_actions(
+    *, enabled: bool, before_publish: Callable[[list[str]], None] | None = None
+) -> Generator[list[OutputMessage] | None]:
     """Publish installed resources only after the enclosing rebuild succeeds.
 
     :param enabled: whether the rebuild must validate before exposing resources.
+    :param before_publish: commit the queued package names to a recovery journal before publication.
     :yields: the messages to append when publication finishes, or None when disabled.
     """
     if not enabled or _POST_INSTALL_ACTIONS.get() is not None:
         yield None
         return
-    actions: Final[list[Callable[[], tuple[OutputMessage, ...]]]] = []
+    actions: Final[list[_QueuedPublication]] = []
     messages: Final[list[OutputMessage]] = []
     token = _POST_INSTALL_ACTIONS.set(actions)
     try:
         yield messages
     finally:
         _POST_INSTALL_ACTIONS.reset(token)
-    for action in actions:
+    if before_publish is not None:
+        before_publish([name for name, _ in actions if name is not None])
+    for _, action in actions:
         messages.extend(action())
 
 
@@ -408,7 +415,7 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
                 """
             raise PipxError(msg)
 
-    actions: Final[list[Callable[[], tuple[OutputMessage, ...]]] | None] = _POST_INSTALL_ACTIONS.get()
+    actions: Final[list[_QueuedPublication] | None] = _POST_INSTALL_ACTIONS.get()
     replaceable: Final[frozenset[Path] | None] = _REPLACEABLE_RESOURCES.get()
     dangling: Final[frozenset[Path] | None] = _REPLACEABLE_DANGLING.get()
 
@@ -450,7 +457,7 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
         return tuple(messages)
 
     if actions is not None:
-        actions.append(publish)
+        actions.append((package_name, publish))
         return ()
     return publish()
 
@@ -471,7 +478,8 @@ def expose_package_resources(
     :returns: the paths pipx left in place because another file holds them.
     """
     if _defer_resource_action(
-        lambda: expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force)
+        lambda: expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force),
+        package_name=package_metadata.package,
     ):
         return []
     collisions: Final[list[Path]] = []
@@ -489,7 +497,7 @@ def expose_package_resources(
     return collisions
 
 
-def _defer_resource_action(action: Callable[[], object]) -> bool:
+def _defer_resource_action(action: Callable[[], object], *, package_name: str | None = None) -> bool:
     if (actions := _POST_INSTALL_ACTIONS.get()) is None:
         return False
 
@@ -497,7 +505,7 @@ def _defer_resource_action(action: Callable[[], object]) -> bool:
         action()
         return ()
 
-    actions.append(publish)
+    actions.append((package_name, publish))
     return True
 
 

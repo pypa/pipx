@@ -272,7 +272,6 @@ def _rebuild_venv(
 
     # a legacy environment directory can carry a name that is not canonical; the rebuild uses the canonical one
     canonical_venv_dir: Final[Path] = venv_dir.with_name(canonicalize_name(venv_dir.name))
-    cooldown: Final[int | None] = options.cooldown.days
 
     reinstall_backup_dir: Path | None = None
     rebuild_dir = venv_dir
@@ -339,8 +338,6 @@ def _rebuild_venv(
             )
 
             rebuilt: Final[Venv] = Venv(canonical_venv_dir, verbose=options.verbose)
-            if injected_pip_args and (options.pip_args or cooldown is not None):
-                _verify_rebuilt_main_version(rebuilt)
             _write_reinstall_publication(
                 reinstall_backup_dir, rebuilt, old_resources, options.local_bin_dir, options.local_man_dir
             )
@@ -529,9 +526,6 @@ def replay_injections(
                     include_dependencies=injected_package.exposure.include_dependencies,
                     include_resources_from=injected_package.exposure.include_resources_from,
                     force=True,
-                    # the venv was just rebuilt, and --force-reinstall would also refetch the main package by name
-                    # from the injected package's index when the injected package depends on it
-                    force_reinstall=False,
                     with_suffix=bool(original_suffix) and injected_package.exposure.suffix == original_suffix,
                     backend=options.backend,
                     cooldown_days=cooldown,
@@ -539,11 +533,12 @@ def replay_injections(
                     emit_output=False,
                 ),
                 inherit_cooldown=False,
+                replay=True,
                 replay_constraints=replay_constraints,
             )
         messages.extend(injected.messages)
         replayed.append(injected_package)
-    if injected_pip_args is None or any(package.pinned for package in recorded.values()):
+    if recorded:
         rebuilt: Final[Venv] = Venv(canonical_venv_dir, verbose=options.verbose)
         _verify_rebuilt_main_version(rebuilt)
         verify_replayed_pins(rebuilt, recorded.values(), validate_python=injected_pip_args is None)

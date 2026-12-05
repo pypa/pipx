@@ -78,7 +78,8 @@ For exposing apps from an already-installed environment, see :doc:`expose-apps`.
  Other flags
 ************
 
-- ``--force`` / ``-f`` reinstalls the package even when it is already injected.
+- ``--force`` / ``-f`` reinstalls the injected package from the selected source. pipx keeps the main app and the other
+  injected packages at their installed versions. If they cannot satisfy the new package, pipx restores the environment.
 - ``--editable`` / ``-e`` installs the package in editable (development) mode.
 - ``--with-suffix`` gives the injected package's apps the environment's suffix (injecting ``black`` into
   ``ipython_3.11`` exposes ``black_3.11``).

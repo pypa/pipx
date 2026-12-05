@@ -26,6 +26,7 @@ from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -921,6 +922,7 @@ def test_force_inject_reinstalls_without_storing_force(caplog: pytest.LogCapture
     ("backend", "inject_flags"),
     [
         pytest.param("pip", [["--force"]], id="pip-first-inject"),
+        pytest.param("pip", [[], ["--force"]], id="pip-reinject"),
         pytest.param("uv", [[], ["--force"]], id="uv-reinject"),
     ],
 )
@@ -937,6 +939,88 @@ def test_force_inject_keeps_main_package_a_plugin_depends_on(
     assert not any(run_pipx_cli([*inject, *flags]) for flags in inject_flags)
 
     assert module_version("tool") == "1.0"
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_restores_the_explicit_source_of_a_new_dependency(tmp_path: Path, backend: str) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    write_wheel(tmp_path, "bundle", "1", requires=("plugin",))
+    write_wheel(tmp_path, "plugin", "1")
+    write_wheel(tmp_path, "helper", "1")
+    plugin: Final[Path] = write_wheel(tmp_path / "plugins", "plugin", "1", requires=("helper",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        "bundle",
+        f"plugin @ {plugin.as_uri()}",
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    actual = venv.get_venv_metadata_for_package("plugin", set())
+    assert (set(venv.pipx_metadata.injected_packages), set(actual.resources.app_paths_of_dependencies)) == (
+        {"bundle", "plugin"},
+        {"helper"},
+    )
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_replays_editable_project(empty_project: Path, backend: str) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, "pycowsay"])
+    assert not run_pipx_cli(["inject", "--editable", "pycowsay", str(empty_project)])
+
+    assert not run_pipx_cli(["reinstall", "pycowsay"])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "pycowsay")
+    record: Final[Path] = next(venv.site_packages[0].glob("empty_project-*.dist-info/direct_url.json"))
+    assert json.loads(record.read_text(encoding="utf-8")) == {
+        "url": empty_project.as_uri(),
+        "dir_info": {"editable": True},
+    }
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_leaves_a_shared_dependency_compatible(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_wheel(tmp_path, "helper", "1.0")
+    write_wheel(tmp_path, "helper", "2.0")
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0", requires=("helper==1",))
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("helper==2",))
+    pip_args: Final[str] = f"--pip-args=--find-links='{tmp_path}'"
+    assert not run_pipx_cli(["install", "--backend", "pip", str(tool), pip_args])
+
+    assert run_pipx_cli(["inject", "tool", str(plugin), pip_args])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (
+        "it requires helper==1" in capsys.readouterr().err,
+        venv.get_venv_metadata_for_package("helper", set()).package_version,
+        venv.has_package("plugin"),
+    ) == (True, "1.0", False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_rolls_back_a_dependency_wide_reinstall(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0")
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("tool",))
+    assert not run_pipx_cli(["install", "--backend", "pip", str(tool)])
+
+    assert run_pipx_cli([
+        "inject",
+        "tool",
+        str(plugin),
+        f"--pip-args=--force-reinstall --no-index --find-links='{tmp_path}'",
+    ])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (
+        "replaced another managed package" in capsys.readouterr().err,
+        venv.has_package("plugin"),
+        venv.pipx_metadata.main_package.package_or_url,
+    ) == (True, False, str(tool))
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

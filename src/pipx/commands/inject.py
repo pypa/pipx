@@ -18,6 +18,7 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
+    "pipx.replay_constraints",
     "pipx.util",
     "pipx.venv",
     "pipx.wrap",
@@ -44,7 +45,7 @@ from pipx.commands.common import (
     remove_stale_venv_resources,
     run_post_install_actions,
 )
-from pipx.commands.transaction import marked_unfinished, preserve_venv, runs_from_venv
+from pipx.commands.transaction import marked_unfinished, preserve_venv
 from pipx.options import ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
@@ -60,6 +61,7 @@ from pipx.package_specifier import (
 )
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import verify_injection_dependencies
 from pipx.result import (
     OperationData,
     OperationError,
@@ -84,13 +86,14 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
-def inject(
+def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay constraints and final validation
     venv_dir: Path,
     package_specs: Iterable[str],
     requirement_files: Iterable[str],
     options: InjectOptions,
     *,
     replay_constraints: Path | None = None,
+    replay: bool = False,
 ) -> OperationResult[InjectionData]:
     """Inject packages into an environment.
 
@@ -99,6 +102,7 @@ def inject(
     :param requirement_files: the requirement files whose packages are injected too.
     :param options: the options of the injection.
     :param replay_constraints: temporary version constraints for a pinned replay.
+    :param replay: restore the injection before the enclosing rebuild validates dependencies.
     :returns: the result of the injection.
     :raises PipxError: when a requirements file cannot be opened or decoded.
     """
@@ -130,10 +134,17 @@ def inject(
     errors: Final[list[OperationError]] = []
     messages: Final[list[OutputMessage]] = []
     skipped: Final[list[_InjectionSkip]] = []
+    batch: Final[_InjectionBatch | None] = _InjectionBatch() if len(packages) > 1 else None
     for dependency in packages:
         try:
             result: OperationResult[InjectionData] = inject_dep(
-                venv_dir, None, dependency, dependency_options, replay_constraints=replay_constraints
+                venv_dir,
+                None,
+                dependency,
+                dependency_options,
+                replay_constraints=replay_constraints,
+                replay=replay,
+                batch=batch,
             )
         except PipxError as error:
             errors.append(
@@ -205,6 +216,16 @@ class InjectionData(OperationData):
     skipped: tuple[_InjectionSkip, ...]
 
 
+class _InjectionBatch:
+    def __init__(self) -> None:
+        self._existing: set[str] | None = None
+
+    def new_package(self, venv: Venv, name: str) -> bool:
+        if self._existing is None:
+            self._existing = venv.installed_distribution_names(include_shared=False)
+        return name not in self._existing
+
+
 def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown inheritance and transient constraints
     venv_dir: Path,
     package_name: str | None,
@@ -213,6 +234,8 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
     *,
     inherit_cooldown: bool = True,
     replay_constraints: Path | None = None,
+    replay: bool = False,
+    batch: _InjectionBatch | None = None,
 ) -> OperationResult[InjectionData]:
     """Inject one package into an environment.
 
@@ -222,6 +245,8 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
     :param options: the options of the injection.
     :param inherit_cooldown: whether to use the installed package's policy when no cooldown is supplied.
     :param replay_constraints: temporary version constraints for a pinned replay.
+    :param replay: restore the injection before the enclosing rebuild validates dependencies.
+    :param batch: the package selections in a multi-package injection.
     :returns: the result of the injection.
     :raises PipxError: when the environment does not exist, has no pipx metadata or is locked.
     """
@@ -255,7 +280,8 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
     # as at install: pip in a uv venv works for `pipx run` but breaks anyone reaching for the venv's missing pip
     assert_not_pip_under_uv(normalized_name, venv.backend_name)
 
-    already_installed: Final[bool] = not options.force and venv.has_package(package_name)
+    refresh_source: Final[bool] = replay or (batch is not None and batch.new_package(venv, normalized_name))
+    already_installed: Final[bool] = not (options.force or refresh_source) and venv.has_package(package_name)
     main_spec: Final[str | None] = (
         _main_spec_with_extras(venv, package_spec) if already_installed and is_main_package else None
     )
@@ -297,7 +323,13 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
     venv.validate_pip_cutoff(options.pip_args, cooldown_days)
     venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
     return _install_into(
-        venv, package_name, main_spec or package_spec, replace(options, cooldown_days=cooldown_days), replay_constraints
+        venv,
+        package_name,
+        main_spec or package_spec,
+        replace(options, cooldown_days=cooldown_days),
+        replay_constraints,
+        replay=replay,
+        refresh_source=refresh_source,
     )
 
 
@@ -396,12 +428,15 @@ class _InjectionSkip:
     reason: str
 
 
-def _install_into(
+def _install_into(  # ruff:ignore[too-many-arguments]  # replay defers validation until all injections finish
     venv: Venv,
     package_name: str,
     package_spec: str,
     options: InjectOptions,
     replay_constraints: Path | None,
+    *,
+    replay: bool,
+    refresh_source: bool,
 ) -> OperationResult[InjectionData]:
     venv_dir: Final[Path] = venv.root
     is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
@@ -416,11 +451,10 @@ def _install_into(
             suffix=venv.package_metadata[venv.main_package_name].exposure.suffix if options.with_suffix else "",
         )
     )
-    # pip's --force-reinstall covers the whole resolution, so it also refetches the main package by name from this
-    # package's index when this package depends on it; uv can limit the reinstall to this package
+    reinstall: Final[bool] = refresh_source or (options.force and options.force_reinstall)
     reinstall_args: Final[list[str] | None] = (
         (["--reinstall-package", package_name] if venv.backend_name == UV else ["--force-reinstall"])
-        if options.force and options.force_reinstall and venv.has_package(package_name)
+        if reinstall and venv.has_package(package_name)
         else None
     )
     previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir)
@@ -432,13 +466,7 @@ def _install_into(
     messages: Final[list[OutputMessage]] = []
     # like install, a package without the apps --include-apps asked for leaves the venv as it was
     with (
-        preserve_venv(
-            venv_dir,
-            enabled=was_exposed
-            or exposure.include_apps
-            or bool(exposure.include_resources_from)
-            or runs_from_venv(venv_dir),
-        ),
+        preserve_venv(venv_dir, enabled=True),
         marked_unfinished(venv_dir),
     ):
         install = partial(
@@ -449,6 +477,7 @@ def _install_into(
             install_only_pip_args=reinstall_args,
             exposure=exposure,
             is_main_package=is_main_package,
+            injection=True,
             pinned=main_package.pinned if is_main_package else options.pinned,
             cooldown_days=options.cooldown_days,
         )
@@ -458,6 +487,8 @@ def _install_into(
             # the spec built under another name than the one pipx resolved, so record the package the venv now holds
             install(error.installed_name)
             package_name = error.installed_name
+        if not replay:
+            verify_injection_dependencies(venv)
         if exposure.include_apps:
             messages.extend(
                 run_post_install_actions(

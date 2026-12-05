@@ -201,8 +201,8 @@ def _install_spec_venv(
             pinned_constraints((main_package,) if main_package.lock_file is None else ()) as main_constraints,
             publish_pinned_snapshot(
                 venv_dir,
-                enabled=any(package.pinned for package in packages),
-                replacing=options.existing.force,
+                options,
+                enabled=bool(venv_metadata.injected_packages) or main_package.pinned,
             ) as deferred_messages,
         ):
             package_cooldown: Final[int | None] = _resolve_cooldown(
@@ -284,6 +284,7 @@ def _install_spec_venv(
                             pinned=inject_package.pinned,
                         ),
                         replay_constraints=replay_constraints,
+                        replay=True,
                     )
                 replayed.append(inject_package)
             if deferred_messages is not None and not installed.data.skipped:

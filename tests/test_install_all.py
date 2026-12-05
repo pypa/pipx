@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from functools import partial
 from pathlib import Path
@@ -12,11 +13,20 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from packaging.utils import canonicalize_name
 
-from harness import SKIP_IF_WINDOWS, app_name, current_log_file, hold_first_venv_until_others_start, run_pipx_cli
+from harness import (
+    SKIP_IF_WINDOWS,
+    app_name,
+    current_log_file,
+    hold_first_venv_until_others_start,
+    pipx_subprocess_env,
+    run_pipx_cli,
+)
 from package_info import PKG
+from pipx.commands import common
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.util import PipxError
+from pipx.venv import Venv
 from pipx.wrap import pipx_wrap
 
 from harness import write_wheel  # isort: skip
@@ -57,6 +67,140 @@ def test_install_all_keeps_the_version_of_a_pinned_injection(
         "plugin>=1",
         ["--no-index", f"--find-links={plugin_index.resolve()}"],
     )
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize(
+    "rebuild",
+    [
+        pytest.param([], id="snapshot"),
+        pytest.param([["reinstall", "--python", sys.executable, "tool"]], id="reinstall"),
+        pytest.param([["inject", "--force", "tool", "tool"]], id="refresh-main"),
+    ],
+)
+def test_rebuilt_injection_uses_its_recorded_source(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path], backend: str, rebuild: list[list[str]]
+) -> None:
+    app_index: Final[Path] = tmp_path / "application"
+    plugins: Final[Path] = tmp_path / "plugins"
+    write_wheel(app_index, "plugin", "1.0")
+    app: Final[Path] = write_wheel(app_index, "tool", "1.0", requires=("plugin",))
+    write_wheel(plugins, "plugin", "1.0", requires=("helper",))
+    write_wheel(plugins, "helper", "1.0")
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", backend, str(app), f"--pip-args=--find-links='{app_index}'"],
+        ["inject", "--force", "tool", "plugin", f"--pip-args=--no-index --find-links='{plugins}'"],
+    ])
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+    assert not any(run_pipx_cli(command) for command in rebuild)
+
+    venv_dir: Final[Path] = CTX.venvs / "tool"
+    plugin: Final[PackageInfo] = PipxMetadata(venv_dir).injected_packages["plugin"]
+    actual = Venv(venv_dir).get_venv_metadata_for_package("plugin", set())
+    assert (plugin.package_version, list(actual.resources.app_paths_of_dependencies)) == ("1.0", ["helper"])
+
+
+def test_snapshot_restores_nothing_when_unpinned_dependencies_conflict(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_wheel(tmp_path, "helper", "1.0")
+    write_wheel(tmp_path, "helper", "2.0")
+    app: Final[Path] = write_wheel(tmp_path, "tool", "1.0", requires=("helper>=1",))
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("helper==2",))
+    pip_args: Final[str] = f"--pip-args=--find-links='{tmp_path}'"
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", str(app), pip_args],
+        ["inject", "tool", str(plugin), pip_args],
+    ])
+    write_wheel(tmp_path, "tool", "1.0", requires=("helper==1",))
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+
+    assert ("it requires helper==1" in capsys.readouterr().err, (CTX.venvs / "tool").exists()) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("old_versions", "flags"),
+    [pytest.param([], [], id="new"), pytest.param(["0.9"], ["--force"], id="replace")],
+)
+def test_snapshot_finishes_interrupted_publication(
+    tmp_path: Path,
+    snapshot_with_injection: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    old_versions: list[str],
+    flags: list[str],
+) -> None:
+    assert not any(run_pipx_cli(["install", str(write_wheel(tmp_path, "tool", version))]) for version in old_versions)
+    expose = common.expose_package_resources
+
+    def interrupt(package: PackageInfo, local_bin_dir: Path, local_man_dir: Path, *, force: bool) -> list[Path]:
+        if package.package == "plugin":
+            msg = "Cannot publish plugin."
+            raise PipxError(msg)
+        return expose(package, local_bin_dir, local_man_dir, force=force)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(common, "expose_package_resources", interrupt)
+        assert run_pipx_cli(["install-all", *flags, str(snapshot_with_injection)])
+    assert (CTX.bin_dir / app_name("tool")).is_file()
+    assert not (CTX.bin_dir / app_name("plugin")).exists()
+
+    assert not run_pipx_cli(["install-all", str(snapshot_with_injection)])
+
+    assert (
+        PipxMetadata(CTX.venvs / "tool").main_package.package_version,
+        (CTX.bin_dir / app_name("plugin")).is_file(),
+    ) == (
+        "1.0",
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("old_versions", "flags", "expected"),
+    [
+        pytest.param([], [], ("1.0", True), id="new"),
+        pytest.param(["0.9"], ["--force"], ("0.9", False), id="replace"),
+    ],
+)
+def test_snapshot_recovers_before_injections_finish(
+    tmp_path: Path,
+    snapshot_with_injection: Path,
+    old_versions: list[str],
+    flags: list[str],
+    expected: tuple[str, bool],
+) -> None:
+    assert not any(run_pipx_cli(["install", str(write_wheel(tmp_path, "tool", version))]) for version in old_versions)
+    stopped = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os\nfrom pipx.commands import install\nfrom pipx.main import cli\n"
+                "install.inject = lambda *args, **kwargs: os._exit(73)\ncli()"
+            ),
+            "install-all",
+            *flags,
+            str(snapshot_with_injection),
+        ],
+        env=pipx_subprocess_env(),
+        check=False,
+    )
+
+    assert stopped.returncode == 73
+    assert not run_pipx_cli(["install-all", str(snapshot_with_injection)])
+
+    record: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (record.main_package.package_version, "plugin" in record.injected_packages) == expected
+
+
+@pytest.fixture
+def snapshot_with_injection(tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path]) -> Path:
+    return make_snapshot([
+        ["install", "--backend", "pip", str(write_wheel(tmp_path, "tool", "1.0"))],
+        ["inject", "--include-apps", "tool", str(write_wheel(tmp_path, "plugin", "1.0"))],
+    ])
 
 
 def test_install_all_can_retry_after_a_pinned_injection_fails(

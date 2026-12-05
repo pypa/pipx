@@ -964,6 +964,48 @@ def test_constrained_upgrade_holds_main_version_for_injected_resolution(
     assert "plug is unchanged at version 1.5" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_injected_keeps_main_from_its_own_source(tmp_path: Path, package_cache_dir: Path, backend: str) -> None:
+    main_wheels: Final[Path] = tmp_path / "main"
+    plugin_wheels: Final[Path] = tmp_path / "plugin"
+    write_wheel(main_wheels, "tool", "1.0")
+    write_wheel(plugin_wheels, "plug", "1.0", requires=("tool>=1",))
+    main_args = f"--pip-args=--no-index --find-links='{main_wheels}' --find-links='{package_cache_dir}'"
+    plugin_args = f"--pip-args=--no-index --find-links='{plugin_wheels}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", "--backend", backend, main_args, "tool"])
+    assert not run_pipx_cli(["inject", plugin_args, "tool", "plug"])
+    write_wheel(plugin_wheels, "tool", "2.0")
+    write_wheel(plugin_wheels, "plug", "1.5", requires=("tool>=1",))
+    write_wheel(plugin_wheels, "plug", "2.0", requires=("tool>=2",))
+
+    assert not run_pipx_cli(["upgrade", "tool", "--include-injected"])
+
+    records: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (module_version("tool"), records.injected_packages["plug"].package_version) == ("1.0", "1.5")
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_rolls_back_incompatible_plugin_dependencies(
+    tmp_path: Path, package_cache_dir: Path, backend: str
+) -> None:
+    write_wheel(tmp_path, "tool", "1.0", requires=("lib==1",))
+    write_wheel(tmp_path, "lib", "1.0")
+    write_wheel(tmp_path, "plug", "1.0")
+    args = f"--pip-args=--no-index --find-links='{tmp_path}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", "--backend", backend, args, "tool"])
+    assert not run_pipx_cli(["inject", args, "tool", "plug"])
+    write_wheel(tmp_path, "tool", "1.5", requires=("lib==1",))
+    write_wheel(tmp_path, "lib", "2.0")
+    write_wheel(tmp_path, "plug", "2.0", requires=("lib>=2",))
+
+    assert run_pipx_cli(["upgrade", "tool", "--include-injected"]) == 1
+
+    records: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (module_version("tool"), records.injected_packages["plug"].package_version) == ("1.0", "1.0")
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_version_bound_refuses_to_replace_a_direct_source(
     empty_project_wheel: Path, capsys: pytest.CaptureFixture[str]
@@ -1309,8 +1351,8 @@ def test_upgrade_repair_keeps_pinned_injected_settings(upgrade_repair_indexes: d
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_repair_restores_environment_if_reinjection_changes_main(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_upgrade_repair_rejects_injection_that_would_replace_main(
+    tmp_path: Path, package_cache_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     recorded: Final[Path] = tmp_path.resolve() / "recorded"
     selected: Final[Path] = tmp_path.resolve() / "selected"
@@ -1318,7 +1360,7 @@ def test_upgrade_repair_restores_environment_if_reinjection_changes_main(
     write_wheel(recorded, "bar", "1.0", requires=("foo==2.0",))
     with zipfile.ZipFile(write_wheel(selected, "foo", "1.0"), "a") as wheel:
         wheel.writestr("foo-1.0.data/scripts/repair-only", "#!python\nprint('example')\n")
-    recorded_args: Final[str] = f"--pip-args=--no-index --find-links='{recorded}'"
+    recorded_args: Final[str] = f"--pip-args=--no-index --find-links='{recorded}' --find-links='{package_cache_dir}'"
     assert not run_pipx_cli(["install", "foo", recorded_args])
     assert not run_pipx_cli(["inject", "foo", "bar", recorded_args])
     venv_dir: Final[Path] = CTX.venvs / "foo"
@@ -1326,10 +1368,16 @@ def test_upgrade_repair_restores_environment_if_reinjection_changes_main(
     marker.touch()
     capsys.readouterr()
 
-    assert run_pipx_cli(["upgrade-all", f"--pip-args=--no-index --find-links='{selected}'"]) == 1
+    assert (
+        run_pipx_cli([
+            "upgrade-all",
+            f"--pip-args=--no-index --find-links='{selected}' --find-links='{package_cache_dir}'",
+        ])
+        == 1
+    )
 
     assert (
-        "Reinjecting packages changed foo from 1.0 to 2.0." in unwrap_log_text(capsys.readouterr().err),
+        "Error installing bar." in unwrap_log_text(capsys.readouterr().err),
         marker.exists(),
         PipxMetadata(venv_dir).main_package.package_version,
         module_version("foo"),

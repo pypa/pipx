@@ -269,20 +269,10 @@ def _dfs_package_resources(
     share_path: Final[Path] = venv_inspect_info.man_path.parent
     for dep_req in _get_package_dependencies(dist, package_req.extras, venv_inspect_info.env):
         dep_name = canonicalize_name(dep_req.name)
-        if (
-            venv_inspect_info.pin_versions is not None
-            and (version := venv_inspect_info.pin_versions.get(dep_name)) is not None
-            and not dep_req.specifier.contains(version, prereleases=True)
-        ):
-            msg = f"Cannot pin {dep_name} at {version}: {package_req.name} requires {dep_req.specifier}."
-            raise PipxError(msg)
+        dep_dist: Final[metadata.Distribution] = _dependency_distribution(venv_inspect_info, package_req, dep_req)
         if dep_name in dep_visited and dep_req.extras <= dep_visited[dep_name]:
-            # revisiting a dependency with no new extras would recurse forever and repeat its resources
+            # A repeated dependency can carry a different version requirement.
             continue
-
-        if (dep_dist := venv_inspect_info.distributions.get(dep_name)) is None:
-            msg = f"Pipx Internal Error: cannot find package {dep_req.name!r} metadata."
-            raise PipxError(msg)
         if dep_name not in dep_visited:
             app_names, man_names, completion_names = _get_resources(
                 dep_dist, venv_inspect_info.bin_path, venv_inspect_info.man_path
@@ -313,6 +303,26 @@ def _get_package_dependencies(dist: metadata.Distribution, extras: set[str], env
                     break
 
     return dependencies
+
+
+def _dependency_distribution(
+    info: _VenvInspectInformation, package: Requirement, dependency: Requirement
+) -> metadata.Distribution:
+    dep_name: Final[str] = canonicalize_name(dependency.name)
+    if (
+        info.pin_versions is not None
+        and (version := info.pin_versions.get(dep_name)) is not None
+        and not dependency.specifier.contains(version, prereleases=True)
+    ):
+        msg = f"Cannot pin {dep_name} at {version}: {package.name} requires {dependency.specifier}."
+        raise PipxError(msg)
+    if (dep_dist := info.distributions.get(dep_name)) is None:
+        msg = f"Pipx Internal Error: cannot find package {dependency.name!r} metadata."
+        raise PipxError(msg)
+    if info.pin_versions is not None and not dependency.specifier.contains(dep_dist.version, prereleases=True):
+        msg = f"Cannot restore {package.name}: it requires {dependency}, but {dep_name} has version {dep_dist.version}."
+        raise PipxError(msg)
+    return dep_dist
 
 
 def _get_resources(dist: metadata.Distribution, bin_path: Path, man_path: Path) -> _Resources:
