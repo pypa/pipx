@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -406,7 +407,7 @@ def test_preference_keeps_metadata_errors(tmp_path: Path, mocker: MockerFixture)
     assert not run_pipx_cli(["install", "--backend", "uv", str(write_wheel(tmp_path, "tool", "1"))])
     write_wheel(tmp_path, "plugin", "1")
     write_wheel(tmp_path, "plugin", "2")
-    mocker.patch("pipx.replay_wheels.distributions", autospec=True, return_value=iter(()))
+    mocker.patch.object(ZipFile, "namelist", autospec=True, return_value=[])
     with pytest.raises(PipxError, match="no unique distribution metadata"):
         select_replay_wheel(
             Venv(CTX.venvs / "tool"),
@@ -416,3 +417,22 @@ def test_preference_keeps_metadata_errors(tmp_path: Path, mocker: MockerFixture)
             tmp_path,
             preferred_version="1",
         )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_preferred_wheel_is_released_before_removing_staging(tmp_path: Path) -> None:
+    assert not run_pipx_cli(["install", "--backend", "uv", str(write_wheel(tmp_path, "tool", "1"))])
+    source = write_wheel(tmp_path, "plugin", "1")
+    with TemporaryDirectory(dir=tmp_path) as temporary:
+        selected = select_replay_wheel(
+            Venv(CTX.venvs / "tool"),
+            "plugin",
+            ["--no-index", "--find-links", str(source.parent)],
+            None,
+            Path(temporary),
+            preferred_version="1",
+        )
+        staged = Path(url2pathname(urlsplit(selected).path))
+        assert staged.read_bytes() == source.read_bytes()
+        staged.unlink()
+    assert not Path(temporary).exists()

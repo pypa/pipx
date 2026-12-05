@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 __lazy_modules__ = [
+    "email.parser",
     "hashlib",
-    "importlib.metadata",
     "json",
     "packaging",
     "packaging.pylock",
@@ -23,6 +23,7 @@ __lazy_modules__ = [
     "tomllib",
     "urllib.parse",
     "urllib.request",
+    "zipfile",
 ]
 
 import hashlib
@@ -31,12 +32,13 @@ import os
 import re
 import shutil
 import tomllib
-from importlib.metadata import distributions
+from email.parser import BytesHeaderParser
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import TYPE_CHECKING, Final
 from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
+from zipfile import BadZipFile, ZipFile
 
 import packaging
 from packaging.pylock import Pylock, PylockValidationError
@@ -366,7 +368,7 @@ def _supports_preference(venv: Venv, name: str, url: str, args: list[str], direc
     location = urlsplit(url)
     with TemporaryDirectory(dir=directory) as target:
         if location.scheme == "file":
-            path = url2pathname(location.path)
+            path = Path(url2pathname(location.path))
         else:
             process = venv.backend.install(
                 venv_root=venv.root,
@@ -378,14 +380,23 @@ def _supports_preference(venv: Venv, name: str, url: str, args: list[str], direc
                 verbose=False,
             )
             subprocess_post_check(process)
-            path = target
+            path = Path(target)
         try:
-            (distribution,) = distributions(path=[path])
-        except ValueError as error:
+            if path.is_dir():
+                (payload,) = (entry.read_bytes() for entry in path.glob("*.dist-info/METADATA"))
+            else:
+                # importlib.metadata caches ZIP readers, keeping staged wheels locked on Windows after selection.
+                with ZipFile(path) as wheel:
+                    (payload,) = (
+                        wheel.read(entry)
+                        for entry in wheel.namelist()
+                        if entry.count("/") == 1 and entry.endswith(".dist-info/METADATA")
+                    )
+        except (OSError, BadZipFile, ValueError) as error:
             msg = "The selected wheel has no unique distribution metadata."
             raise PipxError(msg) from error
-        requires = distribution.metadata.get("Requires-Python")
-        return not requires or unsatisfied_by_interpreter(requires, str(venv.installer_python)) is None
+    requires = BytesHeaderParser().parsebytes(payload).get("Requires-Python")
+    return not requires or unsatisfied_by_interpreter(str(requires), str(venv.installer_python)) is None
 
 
 def materialize_replay_wheel(venv: Venv, name: str, url: str, pip_args: list[str], directory: Path) -> str:
