@@ -235,6 +235,7 @@ def _repaired_venv(
                     python=base_python,
                     verbose=options.verbose,
                     backend=options.backend,
+                    prefer_recorded_injections=False,
                     # the rebuild installs what the upgrade then keeps, so it obeys the upgrade's index and cooldown
                     pip_args=options.pip_args,
                     cooldown=options.cooldown,

@@ -507,7 +507,7 @@ def bind_reinstall_sources(
                 package if package.pinned else None,
                 tuple(package.expected_apps),
                 preferred_version=package.package_version
-                if not package.pinned and not (options and options.include_injected)
+                if not package.pinned and (options is None or options.prefer_recorded_injections)
                 else None,
             )
             for name, package in records.items()

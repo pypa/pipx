@@ -260,6 +260,7 @@ class ReinstallOptions:
     :param pip_args: installer arguments from the upgrade that requested the repair.
     :param cooldown: the cooldown applied in place of the recorded one, when set.
     :param include_injected: whether ``pip_args`` and ``cooldown`` apply to the injected packages too.
+    :param prefer_recorded_injections: whether to keep compatible recorded versions when restoring injections.
     """
 
     local_bin_dir: Path
@@ -272,6 +273,7 @@ class ReinstallOptions:
     pip_args: Sequence[str] = ()
     cooldown: CooldownOptions = DEFAULT_COOLDOWN_OPTIONS
     include_injected: bool = False
+    prefer_recorded_injections: bool = True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
