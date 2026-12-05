@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from importlib.machinery import all_suffixes
@@ -171,35 +171,13 @@ _CAN_SYMLINK_CACHE: Final[dict[Path, bool]] = {}
 
 
 @contextmanager
-def force_replaces_only(
-    resource_paths: Iterable[Path], *, replace_dangling: Iterable[Path] | None = None
-) -> Generator[None]:
-    """Let the enclosed exposures replace the given resource paths.
-
-    :param resource_paths: the paths a rebuild may replace.
-    :param replace_dangling: limit dangling-link replacement to these paths, or ``None`` for normal ownership checks.
-    :yields: nothing, while the enclosed block runs.
-    """
-    # a rebuild forces only to refresh its own exposed files, not to take names install left with their owner
-    token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_RESOURCES.set(frozenset(resource_paths))
-    dangling_token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_DANGLING.set(
-        None if replace_dangling is None else frozenset(replace_dangling)
-    )
-    try:
-        yield
-    finally:
-        _REPLACEABLE_DANGLING.reset(dangling_token)
-        _REPLACEABLE_RESOURCES.reset(token)
-
-
-@contextmanager
 def defer_post_install_actions(*, enabled: bool) -> Generator[list[OutputMessage] | None]:
     """Publish installed resources only after the enclosing rebuild succeeds.
 
     :param enabled: whether the rebuild must validate before exposing resources.
     :yields: the messages to append when publication finishes, or None when disabled.
     """
-    if not enabled:
+    if not enabled or _POST_INSTALL_ACTIONS.get() is not None:
         yield None
         return
     actions: Final[list[Callable[[], tuple[OutputMessage, ...]]]] = []
@@ -494,12 +472,19 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
             raise PipxError(msg)
 
     actions: Final[list[Callable[[], tuple[OutputMessage, ...]]] | None] = _POST_INSTALL_ACTIONS.get()
+    replaceable: Final[frozenset[Path] | None] = _REPLACEABLE_RESOURCES.get()
+    replaceable_dangling: Final[frozenset[Path] | None] = _REPLACEABLE_DANGLING.get()
 
     def publish() -> tuple[OutputMessage, ...]:
         if actions is not None:
             venv.pipx_metadata.read()
         if venv.pipx_metadata.exposure_enabled:
-            expose_package_resources(venv.package_metadata[package_name], local_bin_dir, local_man_dir, force=force)
+            with (
+                force_replaces_only(replaceable, replace_dangling=replaceable_dangling)
+                if actions is not None and replaceable is not None
+                else nullcontext()
+            ):
+                expose_package_resources(venv.package_metadata[package_name], local_bin_dir, local_man_dir, force=force)
             remove_stale_venv_resources(previous_resource_paths, venv, local_bin_dir, local_man_dir)
 
         package_summary, _ = get_venv_summary(venv_dir, package_name=package_name, new_install=True)
@@ -530,6 +515,38 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
         actions.append(publish)
         return ()
     return publish()
+
+
+@contextmanager
+def force_replaces_only(
+    resource_paths: Iterable[Path], *, replace_dangling: Iterable[Path] | None = None
+) -> Generator[None]:
+    """Let the enclosed exposures replace the given resource paths.
+
+    :param resource_paths: the paths a rebuild may replace.
+    :param replace_dangling: limit dangling-link replacement to these paths, or ``None`` for normal ownership checks.
+    :yields: nothing, while the enclosed block runs.
+    """
+    # a rebuild forces only to refresh its own exposed files, not to take names install left with their owner
+    allowed: Final[frozenset[Path]] = frozenset(resource_paths)
+    existing: Final[frozenset[Path] | None] = _REPLACEABLE_RESOURCES.get()
+    token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_RESOURCES.set(
+        allowed if existing is None else existing & allowed
+    )
+    existing_dangling: Final[frozenset[Path] | None] = _REPLACEABLE_DANGLING.get()
+    dangling: Final[frozenset[Path] | None] = (
+        existing_dangling
+        if replace_dangling is None
+        else frozenset(replace_dangling)
+        if existing_dangling is None
+        else existing_dangling & frozenset(replace_dangling)
+    )
+    dangling_token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_DANGLING.set(dangling)
+    try:
+        yield
+    finally:
+        _REPLACEABLE_DANGLING.reset(dangling_token)
+        _REPLACEABLE_RESOURCES.reset(token)
 
 
 def expose_package_resources(
@@ -1616,6 +1633,29 @@ def locked_package_message(package_name: str) -> str:
     return f"Not upgrading locked package {package_name}. Update its lock file and run `pipx reinstall {package_name}`."
 
 
+def get_exposed_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
+    """Return all currently exposed resource paths belonging to an environment.
+
+    :param venv: the environment.
+    :param local_bin_dir: the directory the apps are exposed in.
+    :param local_man_dir: the directory the man pages are exposed in.
+    :returns: the exposed app, man page, and completion paths.
+    """
+    package_infos: Final[tuple[PackageInfo, ...] | None] = get_venv_package_infos(venv)
+    return get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos).union(
+        *(
+            get_venv_resource_paths("man", venv.man_path / section, local_man_dir / section, package_infos)
+            for section in MAN_SECTIONS
+        ),
+        *(
+            get_venv_resource_paths(
+                "completion", venv.man_path.parent / section, CTX.completion_dir / section, package_infos
+            )
+            for section in COMPLETION_SECTIONS
+        ),
+    )
+
+
 def get_venv_package_infos(venv: Venv) -> tuple[PackageInfo, ...] | None:
     """Return the packages of an environment, or None when they cannot be read.
 
@@ -1741,6 +1781,7 @@ __all__ = [
     "get_expected_venv_resource_paths",
     "get_exposed_man_paths_for_package",
     "get_exposed_paths_for_package",
+    "get_exposed_venv_resource_paths",
     "get_package_bin_dir_app_paths",
     "get_package_completion_paths",
     "get_package_man_paths",

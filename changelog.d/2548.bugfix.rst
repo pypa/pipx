@@ -1,0 +1,2 @@
+Replay recorded injected packages, options, pins, and exposed resources when ``pipx manifest sync`` or
+``pipx install --force`` rebuilds an environment on a different Python for ``Requires-Python``.
