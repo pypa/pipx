@@ -65,13 +65,14 @@ _DISTRIBUTION_SEPARATOR: Final[re.Pattern[str]] = re.compile(r"[-_.]+")
 
 @contextmanager
 def installable_script(
-    package_name: str, package_or_url: str, expected_apps: tuple[str, ...]
+    package_name: str, package_or_url: str, expected_apps: tuple[str, ...], *, directory: Path | None = None
 ) -> Generator[str, None, None]:
     """Yield the requirement to install for a package spec, writing a script to a wheel when the spec is a script.
 
     :param package_name: the name of the package the script provides.
     :param package_or_url: the package spec or URL, or the path of a script.
     :param expected_apps: the apps the user expects the package to provide.
+    :param directory: the private replay directory when other packages need the same wheel.
     :yields: the requirement to install, the spec itself when it is not a script.
     :raises PipxError: when the script provides a different package than package_name.
     """
@@ -90,8 +91,8 @@ def installable_script(
     except OSError as error:
         msg = f"Could not read or create the script version key in {CTX.home}: {error}"
         raise PipxError(msg) from error
-    with TemporaryDirectory(prefix="pipx-script-") as directory:
-        yield str(_write_wheel(Path(directory), package_name, script, secret))
+    with TemporaryDirectory(prefix="pipx-script-", dir=directory) as temporary:
+        yield str(_write_wheel(Path(temporary), package_name, script, secret))
 
 
 def script_name_from_spec(package_spec: str, expected_apps: tuple[str, ...]) -> str | None:
@@ -488,17 +489,22 @@ def _digest(data: bytes) -> str:
 
 
 @contextmanager
-def script_installer_args(source: str, root: Path, pip_args: list[str], *, uv: bool) -> Generator[list[str]]:
+def script_installer_args(
+    source: str | None, root: Path, pip_args: list[str], *, uv: bool, private: bool = False
+) -> Generator[list[str]]:
     """Protect a local script whose source or containing directory restricts access.
 
     :param source: the requirement being installed.
     :param root: the environment receiving it.
     :param pip_args: the caller's installer options.
     :param uv: whether uv installs the requirement.
+    :param private: whether a resolver constraint can select an already staged private script.
     :yields: the effective installer options.
     :raises PipxError: when pipx cannot protect the script.
     """
-    if not validate_script_install(source, pip_args):
+    if private:
+        validate_private_script_options(pip_args)
+    elif source is None or not validate_script_install(source, pip_args):
         yield pip_args
         return
     args: Final[list[str]] = private_script_options(pip_args, root, uv=uv)

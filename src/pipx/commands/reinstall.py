@@ -97,13 +97,14 @@ from pipx.package_specifier import (
 )
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
-from pipx.replay_constraints import pinned_constraints, verify_replayed_pins
+from pipx.replay_constraints import ReplaySource, bind_replay_sources, pinned_constraints, verify_replayed_pins
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import safe_unlink
 from pipx.util import PipxError
 from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
     from os import stat_result
 
     from filelock import BaseFileLock
@@ -282,6 +283,7 @@ def _rebuild_venv(
             if running:
                 import_from_copy(reinstall_backup_dir)
         with (
+            bind_reinstall_sources(venv, canonical_venv_dir, injected_pip_args, options),
             force_replaces_only(old_resource_paths),
             defer_post_install_actions(enabled=True) as deferred_messages,
         ):
@@ -477,6 +479,53 @@ def _create_reinstall_backup(venv_dir: Path) -> Path:
     return backup_dir
 
 
+def bind_reinstall_sources(
+    venv: Venv, target: Path, args: dict[str, list[str]] | None, options: ReinstallOptions | None
+) -> AbstractContextManager[None]:
+    """Bind recorded injections before any package resolver runs in the replacement environment.
+
+    :param venv: the environment holding the source records.
+    :param target: the directory where pipx rebuilds it.
+    :param args: translated per-injection installer arguments.
+    :param options: the requested reinstall options, or None after an interpreter switch.
+    :returns: the source-binding scope covering the rebuild.
+    """
+    records = venv.pipx_metadata.injected_packages
+    return bind_replay_sources(
+        target,
+        (
+            ReplaySource(
+                name,
+                _require_injected_url(package, venv.name),
+                _repair_pip_args(venv, package, []) if args is None else args[name],
+                options.cooldown.days
+                if options is not None
+                and options.include_injected
+                and not package.pinned
+                and options.cooldown.days is not None
+                else package.cooldown_days,
+                package if package.pinned else None,
+                tuple(package.expected_apps),
+                preferred_version=package.package_version
+                if not package.pinned and not (options and options.include_injected)
+                else None,
+            )
+            for name, package in records.items()
+        ),
+        venv.pipx_metadata.main_package.lock_file,
+    )
+
+
+def _require_injected_url(injected_package: PackageInfo, venv_name: str) -> str:
+    # the record types package_or_url as optional, though reinstall metadata always carries it
+    if injected_package.package_or_url is None:
+        msg: Final[str] = (
+            f"Internal Error injecting package {redact_url_credentials(str(injected_package))} into {venv_name}"
+        )
+        raise PipxError(msg)
+    return injected_package.package_or_url
+
+
 def _raise_first_error(errors: tuple[OperationError, ...]) -> None:
     # raising from a helper keeps the raise out of the caller's try block
     if errors:
@@ -543,16 +592,6 @@ def replay_injections(
         _verify_rebuilt_main_version(rebuilt)
         verify_replayed_pins(rebuilt, recorded.values(), validate_python=injected_pip_args is None)
     return messages
-
-
-def _require_injected_url(injected_package: PackageInfo, venv_name: str) -> str:
-    # the record types package_or_url as optional, though reinstall metadata always carries it
-    if injected_package.package_or_url is None:
-        msg: Final[str] = (
-            f"Internal Error injecting package {redact_url_credentials(str(injected_package))} into {venv_name}"
-        )
-        raise PipxError(msg)
-    return injected_package.package_or_url
 
 
 def _verify_rebuilt_main_version(venv: Venv) -> None:
@@ -823,6 +862,7 @@ def _publication_replacements(root: Path, planned: JsonValue) -> set[Path]:
 __all__ = [
     "RebuildPublication",
     "ReinstallData",
+    "bind_reinstall_sources",
     "reinstall",
     "reinstall_all",
     "replay_injections",

@@ -87,6 +87,7 @@ _UV_REQUIREMENT_URL: Final[re.Pattern[str]] = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+_REFRESH_CLOCK: Final[re.Pattern[str]] = re.compile(r"(?<=refresh: None\()\s*Timestamp\(\s*SystemTime \{[^{}]*\}")
 _MIN_UV_VERSION: Final[Version] = Version("0.9.17")
 # Version() validates the captured token
 _VERSION_RE: Final[re.Pattern[str]] = re.compile(r"uv\s+(\S+)")
@@ -328,6 +329,63 @@ class UvBackend(Backend):
     @staticmethod
     def _strip_pip_quiet_flags(pip_args: list[str]) -> list[str]:
         return [arg for arg in pip_args if arg not in {"-q", "-qq", "--quiet"}]
+
+    def compile_replay_wheel(
+        self, venv_python: Path, requirements: Path, output: Path, pip_args: list[str]
+    ) -> CompletedProcess[str]:
+        """Resolve one named wheel for the target interpreter without building packages.
+
+        :param venv_python: the trusted interpreter of the target environment.
+        :param requirements: a file containing the package requirement.
+        :param output: the private lock file to write.
+        :param pip_args: source and resolver options for the recorded package.
+        :returns: the uv resolver process.
+        """
+        reject_empty_index(pip_args)
+        args, env = self._source_arguments(self._strip_pip_quiet_flags(pip_args))
+        return run_subprocess(
+            [
+                *self._uv_pip_command("compile", venv_python, verbose=False),
+                *args,
+                "--no-deps",
+                "--only-binary=:all:",
+                "--no-header",
+                "--output-file",
+                str(output),
+                str(requirements),
+            ],
+            run_dir=None if uv_index_names(pip_args) else str(venv_python.parent.parent),
+            env_overrides=env,
+        )
+
+    def uses_default_replay_settings(self) -> bool:
+        """Check whether replacing anonymous index selectors can retain this uv configuration.
+
+        :returns: whether uv reports its configuration-free default settings.
+        """
+        settings: list[str] = []
+        for flags in ([], ["--no-config"]):
+            process = run_subprocess(
+                [self._binary, "pip", "install", "--dry-run", "--show-settings", *flags, "pipx"],
+                run_dir=str(CTX.home),
+                env_overrides=self._env_overrides(),
+                log_stdout=False,
+                log_stderr=False,
+            )
+            # Older uv versions can lack the settings report. It can contain secrets, so use only a boolean result.
+            known_indexes = any(
+                field in process.stdout
+                for field in ("index_options: IndexLocations {", "index_locations: IndexLocations {")
+            )
+            if (
+                process.returncode
+                or not known_indexes
+                or not all(field in process.stdout for field in ("PipInstallSettings {", "keyring_provider:"))
+            ):
+                return False
+            # The refresh clock changes on each invocation, including when refresh is disabled.
+            settings.append(_REFRESH_CLOCK.sub("SystemTime {}", process.stdout))
+        return settings[0] == settings[1]
 
     @staticmethod
     def cooldown_args(cooldown_days: int | None) -> list[str]:

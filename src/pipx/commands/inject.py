@@ -5,6 +5,7 @@ from pipx.constants import EXIT_CODE_INJECT_ERROR, EXIT_CODE_OK
 from pipx.emojis import HAZARD, STARS
 
 __lazy_modules__ = [
+    "contextlib",
     "functools",
     "itertools",
     "packaging.requirements",
@@ -19,23 +20,27 @@ __lazy_modules__ = [
     "pipx.paths",
     "pipx.redact",
     "pipx.replay_constraints",
+    "pipx.script",
     "pipx.util",
     "pipx.venv",
     "pipx.wrap",
+    "urllib.parse",
 ]
 
 import logging
 import os
 import re
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
+from urllib.parse import unquote, urlsplit
 
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 
 from pipx.backends import PIP, UV
 from pipx.backends.registry import assert_not_pip_under_uv
@@ -55,13 +60,19 @@ from pipx.package_specifier import (
     get_extras,
     local_project_name,
     source_without_extras,
+    uv_local_project,
     valid_pypi_name,
     validate_recorded_source,
     with_recorded_index,
 )
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
-from pipx.replay_constraints import verify_injection_dependencies
+from pipx.replay_constraints import (
+    ReplaySource,
+    bind_replay_sources,
+    finish_injection_operand,
+    verify_injection_dependencies,
+)
 from pipx.result import (
     OperationData,
     OperationError,
@@ -73,6 +84,7 @@ from pipx.result import (
     render_messages,
     render_result,
 )
+from pipx.script import script_name_from_spec
 from pipx.util import InstalledNameMismatchError, PipxError
 from pipx.venv import Venv
 from pipx.wrap import pipx_wrap
@@ -134,32 +146,34 @@ def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay con
     errors: Final[list[OperationError]] = []
     messages: Final[list[OutputMessage]] = []
     skipped: Final[list[_InjectionSkip]] = []
-    batch: Final[_InjectionBatch | None] = _InjectionBatch() if len(packages) > 1 else None
-    for dependency in packages:
-        try:
-            result: OperationResult[InjectionData] = inject_dep(
-                venv_dir,
-                None,
-                dependency,
-                dependency_options,
-                replay_constraints=replay_constraints,
-                replay=replay,
-                batch=batch,
-            )
-        except PipxError as error:
-            errors.append(
-                OperationError(
-                    code="package_inject_failed",
-                    message=error.raw_message,
-                    environment=venv_dir.name,
-                    package=redact_url_credentials(dependency),
+    with ExitStack() as contexts:
+        batch = _InjectionBatch(packages, contexts) if len(packages) > 1 else None
+        for dependency in packages:
+            try:
+                result: OperationResult[InjectionData] = inject_dep(
+                    venv_dir,
+                    None,
+                    dependency,
+                    dependency_options,
+                    replay_constraints=replay_constraints,
+                    replay=replay,
+                    batch=batch,
                 )
-            )
-            messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
-            break
-        changed.extend(result.data.packages)
-        skipped.extend(result.data.skipped)
-        messages.extend(result.messages)
+            except PipxError as error:
+                failed = batch.preparing if batch is not None and batch.preparing is not None else dependency
+                errors.append(
+                    OperationError(
+                        code="package_inject_failed",
+                        message=error.raw_message,
+                        environment=venv_dir.name,
+                        package=redact_url_credentials(failed),
+                    )
+                )
+                messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+                break
+            changed.extend(result.data.packages)
+            skipped.extend(result.data.skipped)
+            messages.extend(result.messages)
 
     return _finish_inject(
         OperationResult(
@@ -217,13 +231,120 @@ class InjectionData(OperationData):
 
 
 class _InjectionBatch:
-    def __init__(self) -> None:
-        self._existing: set[str] | None = None
+    def __init__(self, packages: list[str], contexts: ExitStack) -> None:
+        self._packages = packages
+        self._contexts = contexts
+        self._existing: set[str] = set()
+        self._names: dict[str, str] = {}
+        self._invalid: dict[str, PipxError] = {}
+        self.preparing: str | None = None
 
-    def new_package(self, venv: Venv, name: str) -> bool:
-        if self._existing is None:
-            self._existing = venv.installed_distribution_names(include_shared=False)
+    def name_for(self, venv: Venv, spec: str, options: InjectOptions) -> str | None:
+        if self._packages:
+            self._prepare(venv, options)
+        if error := self._invalid.get(spec):
+            raise error
+        return self._names.get(spec)
+
+    def _prepare(self, venv: Venv, options: InjectOptions) -> None:
+        self._existing = venv.installed_distribution_names(include_shared=False)
+        valid: list[str] = []
+        for spec in self._packages:
+            try:
+                source_without_extras(spec)
+            except PipxError as error:
+                # Report this operand in order while binding the sources of all the others.
+                self._invalid[spec] = error
+                continue
+            valid.append(spec)
+        self._packages = []
+        if len(valid) <= 1:
+            return
+        for spec in valid:
+            self.preparing = spec
+            self._names[spec] = self._name(spec)
+        self.preparing = None
+        main_name: Final[str] = canonicalize_name(venv.main_package_name)
+        if (
+            not options.force
+            and options.pinned is not True
+            and all(
+                canonicalize_name(name) in self._existing
+                and not (canonicalize_name(name) == main_name and get_extras(spec))
+                for spec, name in self._names.items()
+            )
+        ):
+            return
+        sources: Final[dict[str, ReplaySource]] = {}
+        recorded: Final[dict[str, PackageInfo]] = {
+            canonicalize_name(key): package for key, package in venv.package_metadata.items()
+        }
+        for spec, name in self._names.items():
+            self.preparing = spec
+            normalized: Final[str] = canonicalize_name(name)
+            source = self._source(venv, normalized, spec, options, recorded.get(normalized))
+            if sources.setdefault(normalized, source).spec != source.spec:
+                msg = f"Cannot inject multiple sources or versions of {normalized} into one environment."
+                raise PipxError(msg)
+        self.preparing = None
+        keep_installed = frozenset(self._existing.intersection(sources)) if not options.force else frozenset()
+        self._contexts.enter_context(
+            bind_replay_sources(venv.root, sources.values(), None, keep_installed=keep_installed)
+        )
+
+    @staticmethod
+    def _name(spec: str) -> str:
+        if (
+            name := script_name_from_spec(spec, ())
+            or valid_pypi_name(spec)
+            or _direct_reference_name(spec)
+            or local_project_name(spec)
+        ):
+            return name
+        url = urlsplit(spec)
+        if url.scheme in {"https", "http", "file"} and uv_local_project(spec, Path.cwd()) is None:
+            try:
+                return parse_wheel_filename(Path(unquote(url.path)).name)[0]
+            except InvalidWheelFilename:
+                pass
+        msg = f"To inject {redact_url_credentials(spec)!r} with other packages, use 'name @ URL'."
+        raise PipxError(msg)
+
+    def _source(
+        self, venv: Venv, name: str, spec: str, options: InjectOptions, record: PackageInfo | None
+    ) -> ReplaySource:
+        if not options.force and not self.new_package(name):
+            if record is None or record.package_or_url is None:
+                msg = f"{name} is already installed without a recorded source. Inject it separately or pass --force."
+                raise PipxError(msg)
+            validate_recorded_source(record.package_or_url, venv.root)
+            return ReplaySource(
+                name,
+                record.package_or_url,
+                with_recorded_index([], record.pip_args, venv.root, venv.backend_name),
+                record.cooldown_days,
+                record,
+                tuple(record.expected_apps),
+            )
+        main: Final[PackageInfo] = venv.pipx_metadata.main_package
+        cooldown = (record or main).cooldown_days if options.cooldown_days is None else options.cooldown_days
+        pip_args: Final[list[str]] = (
+            with_recorded_index(options.pip_args, main.pip_args, venv.root, venv.backend_name)
+            if name == canonicalize_name(venv.main_package_name)
+            else options.pip_args
+        )
+        return ReplaySource(name, source_without_extras(spec), pip_args, cooldown)
+
+    def new_package(self, name: str) -> bool:
         return name not in self._existing
+
+
+def _direct_reference_name(package_spec: str) -> str | None:
+    try:
+        requirement: Final[Requirement] = Requirement(package_spec)
+    except InvalidRequirement:
+        return None
+    return requirement.name if requirement.url else None
 
 
 def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown inheritance and transient constraints
@@ -259,6 +380,8 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
         else options.cooldown_days
     )
 
+    if batch is not None:
+        package_name = batch.name_for(venv, package_spec, options)
     probe_pip_args: list[str] | None = None
     if package_name is None:
         package_name, probe_pip_args = _resolve_injection_source(venv, package_spec, options, cooldown_days)
@@ -280,7 +403,7 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
     # as at install: pip in a uv venv works for `pipx run` but breaks anyone reaching for the venv's missing pip
     assert_not_pip_under_uv(normalized_name, venv.backend_name)
 
-    refresh_source: Final[bool] = replay or (batch is not None and batch.new_package(venv, normalized_name))
+    refresh_source: Final[bool] = replay or (batch is not None and batch.new_package(normalized_name))
     already_installed: Final[bool] = not (options.force or refresh_source) and venv.has_package(package_name)
     main_spec: Final[str | None] = (
         _main_spec_with_extras(venv, package_spec) if already_installed and is_main_package else None
@@ -383,14 +506,6 @@ def _resolve_injection_source(
     )
 
 
-def _direct_reference_name(package_spec: str) -> str | None:
-    try:
-        requirement: Final[Requirement] = Requirement(package_spec)
-    except InvalidRequirement:
-        return None
-    return requirement.name if requirement.url else None
-
-
 def _opaque_source_args(venv: Venv, pip_args: list[str]) -> list[str]:
     # The build that identifies a direct source may turn out to be replacing the main package.
     backend: Final[str] = venv.backend_name
@@ -489,6 +604,7 @@ def _install_into(  # ruff:ignore[too-many-arguments]  # replay defers validatio
             package_name = error.installed_name
         if not replay:
             verify_injection_dependencies(venv)
+            finish_injection_operand(venv, package_name)
         if exposure.include_apps:
             messages.extend(
                 run_post_install_actions(

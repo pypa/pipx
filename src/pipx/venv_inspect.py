@@ -267,7 +267,7 @@ def _dfs_package_resources(
     dep_visited: dict[str, set[str]],
 ) -> None:
     share_path: Final[Path] = venv_inspect_info.man_path.parent
-    for dep_req in _get_package_dependencies(dist, package_req.extras, venv_inspect_info.env):
+    for dep_req in get_package_dependencies(dist, package_req.extras, venv_inspect_info.env):
         dep_name = canonicalize_name(dep_req.name)
         dep_dist: Final[metadata.Distribution] = _dependency_distribution(venv_inspect_info, package_req, dep_req)
         if dep_name in dep_visited and dep_req.extras <= dep_visited[dep_name]:
@@ -287,7 +287,14 @@ def _dfs_package_resources(
         _dfs_package_resources(dep_dist, dep_req, venv_inspect_info, resources, dep_visited)
 
 
-def _get_package_dependencies(dist: metadata.Distribution, extras: set[str], env: dict[str, str]) -> list[Requirement]:
+def get_package_dependencies(dist: metadata.Distribution, extras: set[str], env: dict[str, str]) -> list[Requirement]:
+    """Read direct dependency requirements active for these extras and the target interpreter.
+
+    :param dist: the installed distribution.
+    :param extras: the requested extras.
+    :param env: the target interpreter's marker environment.
+    :returns: the active dependency requirements.
+    """
     eval_env: Final[dict[str, str]] = env.copy()
     # an empty extra selects the base dependencies, which pip installs beside those of every requested extra
     marker_extras: Final[set[str]] = extras | {""}
@@ -676,7 +683,7 @@ def get_required_dependency_names(dist: metadata.Distribution, env: dict[str, st
     # removable while the package declaring it is installed
     return {
         canonicalize_name(req.name)
-        for req in _get_package_dependencies(dist, set(dist.metadata.get_all("Provides-Extra") or []), env)
+        for req in get_package_dependencies(dist, set(dist.metadata.get_all("Provides-Extra") or []), env)
     }
 
 
@@ -684,6 +691,7 @@ __all__ = [
     "VenvMetadata",
     "fetch_info_in_venv",
     "get_distributions_by_name",
+    "get_package_dependencies",
     "get_required_dependency_names",
     "inspect_venv",
     "list_not_required_packages",

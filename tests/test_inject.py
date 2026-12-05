@@ -955,10 +955,127 @@ def test_force_inject_keeps_main_package_a_plugin_depends_on(
 
 @pytest.mark.parametrize("backend", ["pip", "uv"])
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_multi_inject_restores_the_explicit_source_of_a_new_dependency(tmp_path: Path, backend: str) -> None:
+def test_multi_inject_accepts_named_source_only_packages(tmp_path: Path, backend: str) -> None:
+    write_wheel(tmp_path, "peer", "1")
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        "peer==1",
+        PKG["shell-functools"]["spec"],
+        f"--pip-args=--find-links='{tmp_path}' --no-binary=shell-functools",
+    ])
+
+    venv = Venv(CTX.venvs / "tool")
+    assert {name: record.package_version for name, record in venv.pipx_metadata.injected_packages.items()} == {
+        "peer": "1",
+        "shell-functools": "0.3.0",
+    }
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_reuses_a_skipped_named_operand_with_a_source_only_package(tmp_path: Path, backend: str) -> None:
+    write_wheel(tmp_path, "peer", "1")
+    write_wheel(tmp_path, "peer", "2")
+    write_wheel(tmp_path, "bundle", "1", requires=("peer",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+    options = f"--pip-args=--find-links='{tmp_path}' --no-binary=shell-functools"
+    assert not run_pipx_cli(["inject", "tool", "peer==1", options])
+    record = next(Venv(CTX.venvs / "tool").site_packages[0].glob("peer-*.dist-info/RECORD"))
+    prior = (record.read_bytes(), record.stat().st_ino)
+
+    assert not run_pipx_cli(["inject", "tool", "bundle", "peer", PKG["shell-functools"]["spec"], options])
+
+    assert (record.read_bytes(), record.stat().st_ino) == prior
+    packages = Venv(CTX.venvs / "tool").pipx_metadata.injected_packages
+    assert {name: package.package_version for name, package in packages.items()} == {
+        "bundle": "1",
+        "peer": "1",
+        "shell-functools": "0.3.0",
+    }
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_rolls_back_only_the_operand_with_a_provenance_failure(
+    tmp_path: Path, backend: str, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_wheel(tmp_path, "alpha", "1", requires=("gamma",))
+    write_wheel(tmp_path, "gamma", "1")
+    beta = write_wheel(tmp_path, "beta", "1", requires=("alpha",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+    replace_file = Path.replace
+
+    def refuse_beta_record(source: Path, target: str | Path) -> Path:
+        path = Path(target)
+        if path.name == "RECORD" and path.parent.name == "beta-1.dist-info":
+            raise PermissionError(path)
+        return replace_file(source, target)
+
+    mocker.patch.object(Path, "replace", autospec=True, side_effect=refuse_beta_record)
+    capsys.readouterr()
+    assert run_pipx_cli([
+        "inject",
+        "--output",
+        "json",
+        "tool",
+        "--include-apps",
+        "alpha",
+        f"beta @ {beta.as_uri()}",
+        "gamma",
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    assert (
+        json.loads(capsys.readouterr().out)["errors"][0]["message"]
+        == "Cannot restore the original package source for beta."
+    )
+    venv = Venv(CTX.venvs / "tool")
+    assert (
+        set(venv.pipx_metadata.injected_packages),
+        venv.has_package("beta"),
+        venv.has_package("gamma"),
+        (CTX.bin_dir / app_name("alpha")).exists(),
+        (CTX.bin_dir / app_name("beta")).exists(),
+        list(venv.site_packages[0].glob("alpha-*.dist-info/direct_url.json")),
+        list(venv.site_packages[0].glob("gamma-*.dist-info/direct_url.json")),
+    ) == ({"alpha"}, False, True, True, False, [], [])
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_consumes_a_previously_normalized_named_package(tmp_path: Path, backend: str) -> None:
+    write_wheel(tmp_path, "alpha", "1")
+    beta = write_wheel(tmp_path, "beta", "1", requires=("alpha",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
+
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        "alpha",
+        f"beta @ {beta.as_uri()}",
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    venv = Venv(CTX.venvs / "tool")
+    assert set(venv.pipx_metadata.injected_packages) == {"alpha", "beta"}
+    assert not list(venv.site_packages[0].glob("alpha-*.dist-info/direct_url.json"))
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize(
+    "reference", [pytest.param("plugin @ {uri}", id="named-wheel"), pytest.param("{uri}", id="wheel-url")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_uses_the_explicit_source_for_an_earlier_dependency(
+    tmp_path: Path, backend: str, reference: str
+) -> None:
     tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
     write_wheel(tmp_path, "bundle", "1", requires=("plugin",))
-    write_wheel(tmp_path, "plugin", "1")
+    write_wheel(tmp_path, "plugin", "1", requires=("index-helper",))
+    write_wheel(tmp_path, "index_helper", "1")
     write_wheel(tmp_path, "helper", "1")
     plugin: Final[Path] = write_wheel(tmp_path / "plugins", "plugin", "1", requires=("helper",))
     assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
@@ -967,16 +1084,136 @@ def test_multi_inject_restores_the_explicit_source_of_a_new_dependency(tmp_path:
         "inject",
         "tool",
         "bundle",
-        f"plugin @ {plugin.as_uri()}",
+        reference.format(uri=plugin.as_uri()),
         f"--pip-args=--find-links='{tmp_path}'",
     ])
 
     venv: Final[Venv] = Venv(CTX.venvs / "tool")
     actual = venv.get_venv_metadata_for_package("plugin", set())
-    assert (set(venv.pipx_metadata.injected_packages), set(actual.resources.app_paths_of_dependencies)) == (
-        {"bundle", "plugin"},
-        {"helper"},
-    )
+    assert (
+        set(venv.pipx_metadata.injected_packages),
+        set(actual.resources.app_paths_of_dependencies),
+        venv.has_package("index-helper"),
+    ) == ({"bundle", "plugin"}, {"helper"}, False)
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_binds_sources_past_an_invalid_operand(tmp_path: Path, backend: str) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    write_wheel(tmp_path, "bundle", "1", requires=("plugin",))
+    plugin: Final[Path] = write_wheel(tmp_path / "plugins", "plugin", "1")
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+
+    assert run_pipx_cli([
+        "inject",
+        "tool",
+        "bundle",
+        "invalid!",
+        f"plugin @ {plugin.as_uri()}",
+        f"--pip-args=--find-links='{tmp_path}'",
+    ])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (set(venv.pipx_metadata.injected_packages), venv.has_package("plugin")) == ({"bundle"}, True)
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize("initial_spec", [pytest.param("{path}", id="direct"), pytest.param("plugin==1", id="named")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_preserves_the_source_of_an_already_recorded_package(
+    tmp_path: Path, backend: str, initial_spec: str
+) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    plugin: Final[Path] = write_wheel(tmp_path / "plugins", "plugin", "1")
+    alternate: Final[Path] = write_wheel(tmp_path, "plugin", "2")
+    bundle: Final[Path] = write_wheel(tmp_path, "bundle", "1", requires=("plugin",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+    source = initial_spec.format(path=plugin)
+    assert not run_pipx_cli(["inject", "tool", source, f"--pip-args=--find-links='{plugin.parent}'"])
+    record = next(Venv(CTX.venvs / "tool").site_packages[0].glob("plugin-*.dist-info/RECORD"))
+    previous = (record.read_bytes(), record.stat().st_ino)
+
+    assert not run_pipx_cli(["inject", "tool", str(bundle), f"plugin @ {alternate.as_uri()}"])
+
+    assert Venv(CTX.venvs / "tool").pipx_metadata.injected_packages["plugin"].package_or_url == source
+    assert (record.read_bytes(), record.stat().st_ino) == previous
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_rolls_back_if_a_skipped_package_cannot_satisfy_a_dependency(tmp_path: Path, backend: str) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    write_wheel(tmp_path, "plugin", "1")
+    bundle: Final[Path] = write_wheel(tmp_path, "bundle", "1", requires=("plugin>=2",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(tool)])
+    assert not run_pipx_cli(["inject", "tool", "plugin", f"--pip-args=--find-links='{tmp_path}'"])
+
+    assert run_pipx_cli(["inject", "tool", str(bundle), "plugin"])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (venv.has_package("bundle"), venv.pipx_metadata.injected_packages["plugin"].package_version) == (False, "1")
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_skips_already_installed_dependencies_without_source_records(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_wheel(tmp_path, "left", "1")
+    write_wheel(tmp_path, "right", "1")
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1", requires=("left", "right"))
+    assert not run_pipx_cli(["install", str(tool), f"--pip-args=--find-links='{tmp_path}'"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["inject", "--output", "json", "tool", "left", "right"])
+
+    assert [entry["package"] for entry in json.loads(capsys.readouterr().out)["data"]["skipped"]] == ["left", "right"]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_refuses_unrecorded_installed_operand(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_wheel(tmp_path, "helper", "1")
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1", requires=("helper",))
+    assert not run_pipx_cli(["install", str(tool), f"--pip-args=--find-links='{tmp_path}'"])
+    bundle: Final[Path] = write_wheel(tmp_path, "bundle", "1")
+
+    assert run_pipx_cli(["inject", "tool", str(bundle), "helper"])
+
+    assert (
+        "alreadyinstalledwithoutarecordedsource" in "".join(capsys.readouterr().err.split()),
+        Venv(CTX.venvs / "tool").has_package("bundle"),
+    ) == (True, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_multi_inject_refuses_conflicting_sources_before_install(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    first: Final[Path] = write_wheel(tmp_path / "one", "plugin", "1")
+    second: Final[Path] = write_wheel(tmp_path / "two", "plugin", "1")
+    assert not run_pipx_cli(["install", str(tool)])
+
+    assert run_pipx_cli(["inject", "tool", str(first), str(second)])
+
+    assert (
+        "multiplesourcesorversionsofplugin" in "".join(capsys.readouterr().err.split()),
+        Venv(CTX.venvs / "tool").has_package("plugin"),
+    ) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "spec", [pytest.param("{project}", id="project"), pytest.param("{uri}/distribution.tar.gz", id="archive-url")]
+)
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_multi_inject_requires_a_name_for_an_opaque_source(
+    project_ignoring_project_table: Path, capsys: pytest.CaptureFixture[str], spec: str
+) -> None:
+    source = spec.format(project=project_ignoring_project_table, uri=project_ignoring_project_table.as_uri())
+    assert run_pipx_cli(["inject", "--output", "json", "pycowsay", source, "black"])
+
+    error = json.loads(capsys.readouterr().out)["errors"][0]
+    assert (error["package"], "use 'name @ URL'" in error["message"]) == (source, True)
 
 
 @pytest.mark.parametrize("backend", ["pip", "uv"])

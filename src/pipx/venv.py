@@ -16,7 +16,6 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.pipx_metadata_file",
     "pipx.redact",
-    "pipx.replay_constraints",
     "pipx.requires_python",
     "pipx.script",
     "pipx.shared_libs",
@@ -81,7 +80,6 @@ from pipx.package_specifier import (
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
-from pipx.replay_constraints import add_replay_constraints, preserve_injection_sources
 from pipx.requires_python import IncompatiblePythonError, rejected_constraint
 from pipx.script import installable_script, local_script, script_installer_args
 from pipx.shared_libs import (
@@ -395,10 +393,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         if self.uses_shared_libs or self._backend.name == "uv":
             return
         with self.pipx_metadata.preserved():
-            self.backend.upgrade_packaging_libraries(self._installer_python, pip_args)
+            self.backend.upgrade_packaging_libraries(self.installer_python, pip_args)
 
     @property
-    def _installer_python(self) -> Path:
+    def installer_python(self) -> Path:
+        """The validated environment interpreter to pass to installers.
+
+        :raises PipxError: when the interpreter or environment cannot be trusted.
+        """
         self._validate_python_trust()
         # without pyvenv.cfg the venv's python link starts the base interpreter, and the installer would write there
         if not (self.root / "pyvenv.cfg").is_file():
@@ -447,7 +449,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             _LOGGER.info("Uninstalling %s", package)
         names: Final[str] = ", ".join(packages)
         # resolved outside the try, which would replace the reason with a generic "Error uninstalling"
-        venv_python: Final[Path] = self._installer_python
+        venv_python: Final[Path] = self.installer_python
         try:
             with animate(f"uninstalling {names}", do_animation=self.do_animation), self.pipx_metadata.preserved():
                 self.backend.uninstall(
@@ -506,6 +508,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :raises IncompatiblePythonError: when the package needs another Python than the environment's.
         :raises InstalledNameMismatchError: when the installed name differs from the one requested.
         """
+        from pipx.replay_constraints import (  # ruff:ignore[import-outside-top-level]  # loads the wheel resolver
+            add_replay_constraints,
+            preserve_injection_sources,
+            replay_installer_args,
+            replay_source_args,
+            replay_target_spec,
+        )
+
         recorded_cooldown_days: Final[int | None] = cooldown_days
         if lock_file is not None:
             cooldown_days = None
@@ -515,12 +525,13 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         # a user can pass a package name that does not match the one in the URL
         package_or_url = fix_package_name(package_or_url, package_name)
         package_or_url, pip_args = parse_specifier_for_install(package_or_url, pip_args)
-        force_target_only: Final[bool] = (bool(preinstall_packages) or injection) and install_only_pip_args == [
-            "--force-reinstall"
-        ]
-        install_args: list[str] = [*(install_only_pip_args or []), *pip_args]
+        bound_args = replay_source_args(self, package_name, pip_args) if lock_file is None else pip_args
+        force_target_only: Final[bool] = (
+            bool(preinstall_packages) or injection or bound_args is not pip_args
+        ) and install_only_pip_args == ["--force-reinstall"]
+        install_args: list[str] = [*(() if force_target_only else install_only_pip_args or ()), *bound_args]
         if lock_file is None:
-            install_args = self._with_cooldown(pip_args if force_target_only else install_args, cooldown_days)
+            install_args = self._with_cooldown(install_args, cooldown_days)
             add_replay_constraints(install_args, replay_constraints)
         local_source: Final[Path | None] = (
             Path(source_without_extras(package_or_url))
@@ -533,13 +544,10 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
         with (
             preserve_injection_sources(self, package_name, enabled=injection) as source_constraints,
-            script_installer_args(
-                package_or_url,
-                self.root,
-                install_args,
-                uv=self._backend.name == UV,
-            ) as installer_args,
-            installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec,
+            replay_installer_args(self, install_args, source=package_or_url) as installer_args,
+            installable_script(
+                package_name, replay_target_spec(self, package_name, package_or_url), tuple(expected_apps or ())
+            ) as install_spec,
         ):
             if lock_file is None:
                 add_replay_constraints(installer_args, source_constraints)
@@ -551,7 +559,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 if force_target_only:
                     # pip's force flag refreshes dependencies too. Limit it to the requested distribution.
                     self._install_unlocked_package(
-                        package_descr, [install_spec], ["--no-deps", "--force-reinstall", *installer_args]
+                        package_descr, [requirements[0]], ["--no-deps", "--force-reinstall", *installer_args]
                     )
                 self._install_unlocked_package(package_descr, requirements, installer_args)
             else:
@@ -621,7 +629,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         ):
             process = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=requirements,
                 pip_args=pip_args,
                 log_pip_errors=False,
@@ -655,7 +663,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         ):
             process = self.backend.install_lock(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 lock_file=lock_file,
                 pip_args=without_editable_pip_args(pip_args),
                 verbose=self.verbose,
@@ -669,7 +677,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             with animate(f"installing {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
                 process = self.backend.install(
                     venv_root=self.root,
-                    venv_python=self._installer_python,
+                    venv_python=self.installer_python,
                     requirements=[package_or_url],
                     pip_args=pip_args,
                     no_deps=True,
@@ -690,7 +698,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
         process = self.backend.run_raw_pip(
             venv_root=self.root,
-            venv_python=self._installer_python,
+            venv_python=self.installer_python,
             args=["check"],
             verbose=self.verbose,
         )
@@ -925,22 +933,36 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 assert_single_pip_cutoff(pip_args, package.cooldown_days if cooldown_days is None else cooldown_days)
 
     def install_unmanaged_packages(
-        self, requirements: list[str], pip_args: list[str], cooldown_days: int | None
+        self,
+        requirements: list[str],
+        pip_args: list[str],
+        cooldown_days: int | None,
+        *,
+        package_name: str | None = None,
     ) -> None:
         """Install requirements into the environment, without recording them as a package.
 
         :param requirements: the requirements to install.
         :param pip_args: extra arguments for the installer.
         :param cooldown_days: skip releases uploaded fewer days ago than this.
+        :param package_name: the recorded name when installing a temporary wheel.
         :raises PipxError: when the installation fails.
         """
-        _LOGGER.info("Installing %s", package_descr := ", ".join(map(redact_url_credentials, requirements)))
-        with animate(f"installing {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
+        from pipx.replay_constraints import replay_installer_args  # ruff:ignore[import-outside-top-level]  # loads the wheel resolver
+
+        _LOGGER.info(
+            "Installing %s", package_descr := package_name or ", ".join(map(redact_url_credentials, requirements))
+        )
+        with (
+            animate(f"installing {package_descr}", do_animation=self.do_animation),
+            self.pipx_metadata.preserved(),
+            replay_installer_args(self, self._with_cooldown(pip_args, cooldown_days)) as installer_args,
+        ):
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=list(requirements),
-                pip_args=self._with_cooldown(pip_args, cooldown_days),
+                pip_args=installer_args,
                 verbose=self.verbose,
             )
         if process.returncode:
@@ -969,7 +991,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             old_dist_info_dirs: Final[set[Path]] = self._dist_info_dirs()
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=[package_or_url],
                 pip_args=self._with_cooldown(pip_args, cooldown_days),
                 no_deps=True,
@@ -1024,7 +1046,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         """
         return self.backend.list_installed(
             venv_root=self.root,
-            venv_python=self._installer_python,
+            venv_python=self.installer_python,
             not_required=not_required,
         )
 
@@ -1038,7 +1060,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         # pip and uv query the index for every installed distribution unless told to exclude it
         return self.backend.list_outdated(
             venv_root=self.root,
-            venv_python=self._installer_python,
+            venv_python=self.installer_python,
             index_args=index_args,
             exclude=sorted(self.installed_distribution_names(include_shared=True).difference(packages)),
         )
@@ -1144,19 +1166,29 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param pip_args: extra arguments for the installer.
         :param cooldown_days: skip releases uploaded fewer days ago than this.
         """
+        from pipx.replay_constraints import (  # ruff:ignore[import-outside-top-level]  # loads the wheel resolver
+            replay_installer_args,
+            replay_source_args,
+        )
+
         _LOGGER.info("Upgrading %s", package_descr := full_package_description(package_spec, package_spec))
         selector: Final[str | None] = (
             valid_pypi_name(package_spec) or local_project_name(package_spec)
             if self.backend_name == "uv"
             else package_spec
         )
-        with animate(f"upgrading {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
-            pip_args = absolute_path_pip_args(pip_args, Path.cwd())
+        pip_args = absolute_path_pip_args(pip_args, Path.cwd())
+        args = replay_source_args(self, None, self._with_cooldown(pip_args, cooldown_days), transport=pip_args)
+        with (
+            animate(f"upgrading {package_descr}", do_animation=self.do_animation),
+            self.pipx_metadata.preserved(),
+            replay_installer_args(self, args) as installer_args,
+        ):
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=[package_spec],
-                pip_args=self._with_cooldown(pip_args, cooldown_days),
+                pip_args=installer_args,
                 upgrade_package=selector,
                 log_pip_errors=False,
                 verbose=self.verbose,
@@ -1203,7 +1235,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         ):
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
-                venv_python=self._installer_python,
+                venv_python=self.installer_python,
                 requirements=[install_spec],
                 pip_args=self._with_cooldown(installer_args, cooldown_days),
                 upgrade_package=package_name,
@@ -1228,7 +1260,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param cmd: the arguments to pass to pip.
         :returns: the exit code of pip.
         """
-        installer: Final[Path] = self._installer_python
+        installer: Final[Path] = self.installer_python
         installs: Final[bool] = cmd[:1] == ["install"]
         packages: Final[dict[str, PackageInfo]] = self.package_metadata if installs else {}
         indexes, working_dir = self._runpip_index_args(cmd[1:]) if installs else ([], None)

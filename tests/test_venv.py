@@ -298,6 +298,21 @@ def test_install_unmanaged_packages_logs_without_url_credentials(
     assert f"Installing {redact_url_credentials(_CREDENTIALED_REQUIREMENT)}" in caplog.messages
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_legacy_environment_with_its_own_pip(tmp_path: Path, package_cache_dir: Path) -> None:
+    EnvBuilder(with_pip=True).create(root := tmp_path / "standalone")
+    venv = Venv(root, backend=BackendOptions(cli="pip"))
+    old_wheel = next(package_cache_dir.glob("pip-26.1.2-*.whl"))
+    subprocess.run([venv.python_path, "-m", "pip", "install", "--no-index", str(old_wheel)], check=True)
+
+    venv.upgrade_packaging_libraries(["--no-index", "--find-links", str(package_cache_dir)])
+
+    version = subprocess.check_output(
+        [venv.python_path, "-c", "from importlib.metadata import version; print(version('pip'))"], text=True
+    )
+    assert version.strip() == "26.2.2"
+
+
 @pytest.mark.parametrize(
     "operation",
     [

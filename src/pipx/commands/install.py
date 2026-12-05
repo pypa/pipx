@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import sys
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple
@@ -50,7 +51,7 @@ from pipx.commands.common import (
     validate_expected_apps,
     validate_suffix,
 )
-from pipx.commands.inject import inject
+from pipx.commands.inject import inject_dep
 from pipx.commands.transaction import VenvBackup, marked_unfinished, preserve_venv, recover_reinstall
 from pipx.fanout import fan_out, locked_in_order
 from pipx.interpreter import get_default_python, recordable_interpreter
@@ -83,7 +84,17 @@ from pipx.package_specifier import (
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata, load_spec_file
 from pipx.redact import redact_url_credentials
-from pipx.replay_constraints import pinned_constraints, publish_pinned_snapshot, verify_replayed_pins
+from pipx.replay_constraints import (
+    ReplaySource,
+    add_replay_constraints,
+    bind_replay_sources,
+    pinned_constraints,
+    prepare_replay_sources,
+    preserve_injection_sources,
+    publish_pinned_snapshot,
+    verify_injection_dependencies,
+    verify_replayed_pins,
+)
 from pipx.requires_python import IncompatiblePythonError, interpreter_for
 from pipx.result import (
     OperationData,
@@ -102,7 +113,8 @@ from pipx.venv import Venv, VenvContainer
 from pipx.wrap import escape_control_chars, pipx_wrap
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Generator, Iterator, Sequence
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from filelock import BaseFileLock
@@ -197,24 +209,33 @@ def _install_spec_venv(
                 options,
                 enabled=bool(venv_metadata.injected_packages) or main_package.pinned,
             ) as deferred_messages,
+            ExitStack() as replay,
         ):
             package_cooldown: Final[int | None] = _resolve_cooldown(
                 main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
             restores = options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
-            if (options.backend.cli or venv_metadata.backend) == PIP and restores:
-                for package, pip_args in zip(packages[1:], package_pip_args[1:], strict=True):
-                    assert_single_pip_cutoff(
-                        pip_args, _first_cooldown(options.cooldown.days, package.cooldown_days, package_cooldown)
-                    )
             validate_recorded_source(main_package.lock_file, venv_dir)
             main_spec, *injected_specs = [
                 _generate_package_spec(package, venv_dir) for package in (packages if restores else (main_package,))
             ]
+            replay.enter_context(
+                bind_replay_sources(
+                    venv_dir,
+                    _snapshot_injections(
+                        zip(packages[1:], injected_specs, package_pip_args[1:], strict=False),
+                        options.cooldown.days,
+                        package_cooldown,
+                        backend=options.backend.cli or venv_metadata.backend,
+                    ),
+                    main_package.lock_file,
+                    main_record=main_package,
+                )
+            )
             interpreter, python_from_snapshot = _snapshot_interpreter(venv_dir, venv_metadata, options)
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
-                None,
+                [main_package.package] if injected_specs and main_package.package else None,
                 [main_spec],
                 InstallOptions(
                     local_bin_dir=options.local_bin_dir,
@@ -261,10 +282,10 @@ def _install_spec_venv(
                 () if installed.data.skipped else zip(packages[1:], injected_specs, package_pip_args[1:], strict=True)
             ):
                 with pinned_constraints((*replayed, inject_package)) as replay_constraints:
-                    inject(
+                    inject_dep(
                         venv_dir,
-                        [inject_spec],
-                        [],
+                        inject_package.package,
+                        inject_spec,
                         InjectOptions(
                             pip_args=inject_pip_args,
                             verbose=options.verbose,
@@ -348,10 +369,6 @@ def _resolve_cooldown(
     return _first_cooldown(requested.cli_days, requested.env_days, stored)
 
 
-def _first_cooldown(*candidates: int | None) -> int | None:
-    return next((candidate for candidate in candidates if candidate is not None), None)
-
-
 def _generate_package_spec(package_info: PackageInfo, venv_dir: Path) -> str:
     if not package_info.package_or_url:
         msg = f"A package spec is not available for {package_info.package}"
@@ -361,6 +378,28 @@ def _generate_package_spec(package_info: PackageInfo, venv_dir: Path) -> str:
     if package_info.package == package_info.package_or_url:
         return f"{package_info.package}=={package_info.package_version}"
     return package_info.package_or_url
+
+
+def _snapshot_injections(
+    packages: Iterator[tuple[PackageInfo, str, list[str]]],
+    days: int | None,
+    main_cooldown: int | None,
+    *,
+    backend: str,
+) -> Iterator[ReplaySource]:
+    for package, spec, args in packages:
+        cooldown = _first_cooldown(days, package.cooldown_days, main_cooldown)
+        if backend == PIP:
+            assert_single_pip_cutoff(args, cooldown)
+        yield ReplaySource(
+            package.package or "",
+            spec,
+            args,
+            cooldown,
+            package if package.pinned else None,
+            tuple(package.expected_apps),
+            preferred_version=package.package_version if not package.pinned else None,
+        )
 
 
 def _snapshot_interpreter(venv_dir: Path, metadata: PipxMetadata, options: InstallOptions) -> tuple[str | None, bool]:
@@ -780,7 +819,7 @@ class _EnvironmentBuild:
     cooldown_days: int | None
     pinned: bool
 
-    def run(self, venv: Venv) -> VenvMetadata:
+    def run(self, venv: Venv, *, preserve_injections: bool = False) -> VenvMetadata:
         if validate_script_install(self.package_spec, self.pip_args):
             venv.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         venv.create_venv(self.creation.venv_args, self.pip_args, override_shared=self.creation.override_shared)
@@ -788,14 +827,27 @@ class _EnvironmentBuild:
         venv.pipx_metadata.environment = venv.root.name
         # pipx writes the record last; a kill before it must not leave what looks like a pre-0.15 environment
         with marked_unfinished(venv.root):
-            if self.creation.preinstall_packages:
-                preinstall_pip_args: Final[list[str]] = drop_main_editable(self.pip_args)
-                for dependency in self.creation.preinstall_packages:
-                    venv.upgrade_package_no_metadata(
-                        dependency,
-                        preinstall_pip_args,
-                        cooldown_days=self.cooldown_days if self.lock_file is None else None,
-                    )
+            preinstalls = prepare_replay_sources(
+                venv,
+                ReplaySource(
+                    self.package_name,
+                    self.package_spec,
+                    self.pip_args,
+                    self.cooldown_days,
+                    expected_apps=self.expected_apps,
+                ),
+                self.creation.preinstall_packages,
+            )
+            if preinstalls:
+                with preserve_injection_sources(venv, self.package_name, enabled=preserve_injections) as constraints:
+                    preinstall_pip_args: Final[list[str]] = drop_main_editable(self.pip_args).copy()
+                    add_replay_constraints(preinstall_pip_args, constraints)
+                    for dependency in preinstalls:
+                        venv.upgrade_package_no_metadata(
+                            dependency,
+                            preinstall_pip_args,
+                            cooldown_days=self.cooldown_days if self.lock_file is None else None,
+                        )
             return venv.install_package(
                 package_name=self.package_name,
                 package_or_url=self.package_spec,
@@ -804,6 +856,7 @@ class _EnvironmentBuild:
                 install_only_pip_args=["--force-reinstall"] if self.force_reinstall else None,
                 exposure=self.exposure,
                 is_main_package=True,
+                injection=preserve_injections,
                 expected_apps=self.expected_apps,
                 lock_file=self.lock_file,
                 cooldown_days=self.cooldown_days,
@@ -1039,8 +1092,10 @@ def _build_and_expose(
                     preinstall_packages=[resolve_local_path(spec) for spec in build.creation.preinstall_packages],
                 ),
             )
-        with preserve_venv(venv_dir, enabled=exists, copy_upfront=preserve_existing_venv) as venv_backup:
-            installed: Final[Venv] = _build_install(venv, build, run, venv_backup, exists=exists)
+        with (
+            preserve_venv(venv_dir, enabled=exists, copy_upfront=preserve_existing_venv) as venv_backup,
+            _build_install(venv, build, run, venv_backup, exists=exists) as installed,
+        ):
             messages: Final[list[OutputMessage]] = []
             replayed: list[str] = []
             with defer_post_install_actions(enabled=publication is not None) as deferred:
@@ -1096,7 +1151,9 @@ def _capture_rebuild_publication(venv: Venv, options: InstallOptions) -> Rebuild
     return RebuildPublication.capture(venv, options.local_bin_dir, options.local_man_dir)
 
 
-def _build_install(venv: Venv, build: _EnvironmentBuild, run: _InstallRun, backup: VenvBackup, *, exists: bool) -> Venv:
+def _build_install(
+    venv: Venv, build: _EnvironmentBuild, run: _InstallRun, backup: VenvBackup, *, exists: bool
+) -> AbstractContextManager[Venv]:
     options: Final[InstallOptions] = run.options
     recorded: Final[PackageInfo] = venv.pipx_metadata.main_package
     if (
@@ -1130,6 +1187,7 @@ def _build_install(venv: Venv, build: _EnvironmentBuild, run: _InstallRun, backu
     return _install_on_supported_python(venv, build, options, venv_backup=backup, messages=run.messages)
 
 
+@contextmanager
 def _install_on_supported_python(
     venv: Venv,
     build: _EnvironmentBuild,
@@ -1137,27 +1195,36 @@ def _install_on_supported_python(
     *,
     venv_backup: VenvBackup,
     messages: list[OutputMessage],
-) -> Venv:
+) -> Generator[Venv]:
+    preserve_injections: Final[bool] = (
+        options.existing.replay_injections and build.lock_file is None and bool(venv.pipx_metadata.injected_packages)
+    )
     try:
         # uv installs onto an interpreter above the package's upper bound, so ask the metadata as well
-        constraint = build.run(venv).unsupported_python
+        constraint = build.run(venv, preserve_injections=preserve_injections).unsupported_python
     except IncompatiblePythonError as error:
         constraint = error.constraint
     if constraint is None:
-        return venv
+        if preserve_injections:
+            verify_injection_dependencies(venv)
+        yield venv
+        return
 
     interpreter: Final[str] = _supported_python(
         constraint,
         options.environment,
         messages=messages,
     )
-    venv_backup.remove_venv()
-    # the rebuild deletes the recorded backend; resolving it again could switch installer and index
-    rebuilt: Final[Venv] = Venv(
-        venv.root, python=interpreter, verbose=options.verbose, backend=BackendOptions(cli=venv.backend_name)
-    )
-    replace(build, force_reinstall=False).run(rebuilt)
-    return rebuilt
+    from pipx.commands.reinstall import bind_reinstall_sources  # ruff:ignore[import-outside-top-level]  # reinstall imports install
+
+    with bind_reinstall_sources(venv, venv.root, None, None) if preserve_injections else nullcontext():
+        venv_backup.remove_venv()
+        # the rebuild deletes the recorded backend; resolving it again could switch installer and index
+        rebuilt: Final[Venv] = Venv(
+            venv.root, python=interpreter, verbose=options.verbose, backend=BackendOptions(cli=venv.backend_name)
+        )
+        replace(build, force_reinstall=False).run(rebuilt)
+        yield rebuilt
 
 
 def _should_replay_injections(previous: Venv, installed: Venv, original: PackageInfo) -> bool:
@@ -1226,6 +1293,10 @@ class _InstalledPackage:
     location: str
     interpreter: str | None
     backend: str
+
+
+def _first_cooldown(*candidates: int | None) -> int | None:
+    return next((candidate for candidate in candidates if candidate is not None), None)
 
 
 __all__ = [

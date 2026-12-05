@@ -335,6 +335,25 @@ def test_install_force_moving_to_a_supported_python_keeps_recorded_install_optio
     assert find_links_locations(metadata.main_package.pip_args) == [str(tmp_path.resolve())]
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+def test_forced_install_keeps_injected_distributions_on_the_same_python(backend: str, tmp_path: Path) -> None:
+    app: Final[Path] = write_wheel(tmp_path, "tool", "1", requires=("plugin>=1",))
+    write_wheel(tmp_path, "plugin", "1")
+    source: Final[str] = f"--pip-args=--find-links='{tmp_path}'"
+    assert not run_pipx_cli(["install", "--backend", backend, "--preinstall", "plugin", str(app), source])
+    assert not run_pipx_cli(["inject", "--force", "tool", "plugin", source])
+    write_wheel(tmp_path, "plugin", "2")
+
+    assert not run_pipx_cli(["install", "--force", str(app), source])
+
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    assert (
+        venv.get_venv_metadata_for_package("plugin", set()).package_version,
+        venv.pipx_metadata.injected_packages["plugin"].package_version,
+    ) == ("1", "1")
+
+
 @_REQUIRES_UV
 def test_install_force_restores_existing_package_when_no_python_matches(
     make_needs_project: Callable[[str], Path], mocker: MockerFixture

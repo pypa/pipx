@@ -32,8 +32,10 @@ from pipx.commands import common, transaction
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import ReplaySource, bind_replay_sources, replay_source_args, replay_source_constraint
 from pipx.trash import rmdir
-from pipx.util import get_venv_paths
+from pipx.util import PipxError, get_venv_paths
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -435,6 +437,138 @@ def test_reinstall_self_failure_imports_from_the_restored_venv(running_venv: Pat
     assert run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
     assert importlib.import_module("running_probe.late").VALUE == "old"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_private_script_with_dependent_injection(inline_script: Path, backend: str) -> None:
+    inline_script.chmod(0o600)
+    assert not run_pipx_cli(["install", "--backend", backend, "--app", "greet", str(inline_script)])
+    wheel = write_wheel(inline_script.parent, "plug", "1.0", ("greet",))
+    assert not run_pipx_cli(["inject", "greet", str(wheel)])
+
+    assert not run_pipx_cli(["reinstall", "greet"])
+
+    environment = CTX.venvs / "greet"
+    metadata = PipxMetadata(environment)
+    (installed,) = environment.glob("**/_pipx_script_greet/_script.py")
+    assert (
+        metadata.main_package.package_or_url,
+        metadata.main_package.expected_apps,
+        metadata.injected_packages["plug"].package_or_url,
+        installed.read_bytes(),
+        installed.stat().st_mode & 0o077,
+        environment.stat().st_mode & 0o077,
+    ) == (str(inline_script), ["greet"], str(wheel), inline_script.read_bytes(), 0, 0)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_private_injected_script_with_dependent_package(
+    inline_script: Path, empty_project_wheel: Path, backend: str
+) -> None:
+    inline_script.chmod(0o600)
+    assert not run_pipx_cli(["install", "--backend", backend, str(empty_project_wheel)])
+    wheel = write_wheel(inline_script.parent, "plug", "1.0", ("hello",))
+    assert not run_pipx_cli(["inject", "empty-project", str(inline_script), str(wheel)])
+
+    assert not run_pipx_cli(["reinstall", "empty-project"])
+
+    environment = CTX.venvs / "empty-project"
+    records = PipxMetadata(environment).injected_packages
+    (installed,) = environment.glob("**/_pipx_script_hello/_script.py")
+    assert (records["hello"].package_or_url, records["plug"].package_or_url, installed.stat().st_mode & 0o077) == (
+        str(inline_script),
+        str(wheel),
+        0,
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("backend", "option"), [pytest.param("pip", "--report", id="pip"), pytest.param("uv", "--target", id="uv")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_replay_private_script_refuses_a_consumer_output_override(
+    inline_script: Path, backend: str, option: str
+) -> None:
+    inline_script.chmod(0o600)
+    assert not run_pipx_cli(["install", "--backend", backend, str(inline_script)])
+    venv = Venv(CTX.venvs / "hello")
+    output = inline_script.parent / "installer-output"
+    wheel = write_wheel(inline_script.parent, "plug", "1.0", ("hello",))
+    with bind_replay_sources(venv.root, [ReplaySource("hello", str(inline_script), [], None)], None):
+        args = replay_source_args(venv, "plug", [option, str(output)])
+        with pytest.raises(PipxError, match=f"Cannot use {option} when installing a private script"):
+            venv.install_unmanaged_packages([str(wheel)], args, None)
+    assert not output.exists()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_injections_with_cyclic_dependencies(tmp_path: Path) -> None:
+    tool = write_wheel(tmp_path, "tool", "1")
+    first = write_wheel(tmp_path, "first", "1", ("second==2",))
+    second = write_wheel(tmp_path, "second", "2", ("first==1",))
+    assert not run_pipx_cli(["install", str(tool)])
+    assert not run_pipx_cli([
+        "inject",
+        "tool",
+        str(first),
+        str(second),
+        f"--pip-args=--no-index --find-links='{tmp_path}'",
+    ])
+    environment = CTX.venvs / "tool"
+    (before := environment / "before-reinstall").touch()
+
+    assert not run_pipx_cli(["reinstall", "tool"])
+
+    records = PipxMetadata(environment).injected_packages
+    assert (
+        before.exists(),
+        {name: (record.package_version, record.package_or_url) for name, record in records.items()},
+    ) == (False, {"first": ("1", str(first)), "second": ("2", str(second))})
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        pytest.param(
+            "plug @ https://packages.invalid/${WHEEL}/plug.tar.gz",
+            "Use an explicit wheel URL",
+            id="unexpanded-variable",
+        ),
+        pytest.param(
+            "plug @ https://user:sample@packages.invalid/plug.tar.gz", "Use a credential helper", id="credentials"
+        ),
+    ],
+)
+def test_replay_refuses_unresolved_or_credentialed_sources(
+    installed_pycowsay: Path, tmp_path: Path, spec: str, message: str
+) -> None:
+    with pytest.raises(PipxError, match=message) as error:
+        replay_source_constraint(Venv(installed_pycowsay), ReplaySource("plug", spec, [], None), spec, tmp_path)
+    assert "sample" not in str(error.value)
+
+
+def test_replay_rejects_invalid_recorded_distribution_name(installed_pycowsay: Path) -> None:
+    venv = Venv(installed_pycowsay)
+    with (
+        bind_replay_sources(venv.root, [ReplaySource("plug?", "plug", [], None)], None),
+        pytest.raises(PipxError, match="without a valid distribution name"),
+    ):
+        replay_source_args(venv, None, [])
+
+
+def test_locked_environment_rejects_a_separate_injection(tmp_path: Path) -> None:
+    lock = tmp_path / "tool.lock"
+    with (
+        pytest.raises(PipxError, match="Cannot replay injections into locked environment tool") as error,
+        bind_replay_sources(tmp_path / "tool", [ReplaySource("plug", "plug", [], None)], lock),
+    ):
+        pytest.fail("replay started before the lock was checked")
+    assert lock.name in str(error.value)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
