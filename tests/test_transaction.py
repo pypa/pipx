@@ -172,6 +172,31 @@ def test_restore_venv_keeps_the_backup_if_rename_fails(venv_dir: Path, mocker: M
     assert (str(backup_dir) in str(raised.value), _trash_contents()) == (True, ["v1"])
 
 
+def test_recover_interrupted_in_place_rollback(venv_dir: Path, mocker: MockerFixture) -> None:
+    backup: Final[VenvBackup] = VenvBackup(venv_dir, enabled=True)
+    backup.copy()
+    (venv_dir / "marker").write_text("v2", encoding="utf-8")
+    busy = mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError(errno.EBUSY, "restore is busy"))
+    with pytest.raises(PipxError, match="restore is busy"):
+        backup.restore()
+    mocker.stop(busy)
+
+    transaction.recover_reinstall(venv_dir)
+
+    assert ((venv_dir / "marker").read_text(encoding="utf-8"), transaction.find_reinstall_backup(venv_dir)) == (
+        "v1",
+        None,
+    )
+
+
+def test_unsuccessful_retry_keeps_an_existing_marker(venv_dir: Path) -> None:
+    (venv_dir / "pipx_unfinished_v2").touch()
+    msg = "retry failed"
+    with pytest.raises(PipxError, match="retry failed"), transaction.marked_unfinished(venv_dir):
+        raise PipxError(msg)
+    assert transaction.is_unfinished(venv_dir)
+
+
 def test_preserve_venv_keeps_the_backup_through_a_sweep_when_the_restore_copy_fails(
     venv_dir: Path, mocker: MockerFixture
 ) -> None:

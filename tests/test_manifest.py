@@ -91,6 +91,34 @@ def test_sync_manifest_installs_declared_tool(
     ) == ("pycowsay==0.0.0.2", "-managed", ["pycowsay"], True)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["manifest", "sync", "{manifest}"], id="manifest-sync"),
+        pytest.param(["install", "--upgrade", "pycowsay"], id="install-upgrade"),
+        pytest.param(["install", "--force", "pycowsay"], id="install-force"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_update_refuses_unreadable_existing_metadata(
+    command: list[str], write_manifest: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    record: Final[Path] = CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME
+    record.write_text("{", encoding="utf-8")
+    manifest = write_manifest(_manifest("pycowsay", "pycowsay"))
+
+    assert run_pipx_cli([arg.format(manifest=manifest) for arg in command]) == 1
+
+    assert (
+        "Not updating pycowsay. It has no internal pipx metadata" in " ".join(capsys.readouterr().err.split()),
+        record.read_bytes(),
+    ) == (
+        True,
+        b"{",
+    )
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_sync_manifest_again_keeps_a_file_it_did_not_expose(write_manifest: Callable[[str], Path]) -> None:
     manifest: Final[Path] = write_manifest(_manifest("pycowsay==0.0.0.2", "pycowsay"))

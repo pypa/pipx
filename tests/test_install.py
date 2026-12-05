@@ -145,6 +145,21 @@ def test_install_multiple_packages_reports_success_before_failure(capsys: pytest
     ) == (1, True, True, True, False)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_reports_its_completed_packages_when_a_saved_record_is_unreadable(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (CTX.venvs / "broken").mkdir(parents=True)
+    (CTX.venvs / ".broken.txn").mkdir()
+
+    assert run_pipx_cli(["install", "pycowsay", "broken"]) == 1
+
+    assert (
+        "Expected a regular file." in " ".join(capsys.readouterr().err.split()),
+        PipxMetadata(CTX.venvs / "pycowsay").main_package.package,
+    ) == (True, "pycowsay")
+
+
 @pytest.mark.parametrize(
     "suffix",
     [
@@ -2549,14 +2564,14 @@ def test_install_killed_before_recording_leaves_environment_unfinished(mocker: M
     with pytest.raises(SystemExit):
         run_pipx_cli(["install", "pycowsay"])
 
-    assert (CTX.venvs / "pycowsay" / "pipx_unfinished").is_file()
+    assert (CTX.venvs / "pycowsay" / "pipx_unfinished_v2").is_file()
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_leaves_recorded_environment_finished() -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
 
-    assert not (CTX.venvs / "pycowsay" / "pipx_unfinished").exists()
+    assert not (CTX.venvs / "pycowsay" / "pipx_unfinished_v2").exists()
 
 
 @pytest.mark.usefixtures("pipx_ultra_temp_env")

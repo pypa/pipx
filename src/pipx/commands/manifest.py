@@ -91,12 +91,12 @@ def sync_manifest(
         with venv_container.venv_lock(requested) as venv_lock:
             try:
                 venv_dir: Final[Path] = recover_reinstall(requested)
+                state: Final[_VenvState] = _read_venv_state(venv_dir)
             except PipxError as error:
                 message: Final[str] = str(error)
                 failures.append(_FailedTool(environment=tool.environment, error=message))
                 messages.append(OutputMessage(text=message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
                 continue
-            state: Final[_VenvState] = _read_venv_state(venv_dir)
             if state.existed and state.recorded.main_package.pinned:
                 messages.append(
                     OutputMessage(
@@ -374,15 +374,11 @@ class _Manifest:
     tools: tuple[_ManifestTool, ...]
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedTool:
-    environment: str
-    error: str
-
-
 def _read_venv_state(venv_dir: Path) -> _VenvState:
-    existed: Final[bool] = venv_dir.is_dir()
+    existed: Final[bool] = venv_dir.is_dir() and any(venv_dir.iterdir())
     recorded: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    if existed:
+        recorded.require_source("updating")
     return _VenvState(existed=existed, recorded=recorded)
 
 
@@ -390,6 +386,12 @@ def _read_venv_state(venv_dir: Path) -> _VenvState:
 class _VenvState:
     existed: bool
     recorded: PipxMetadata
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedTool:
+    environment: str
+    error: str
 
 
 def _install_tool(

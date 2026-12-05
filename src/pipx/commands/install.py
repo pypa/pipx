@@ -688,10 +688,10 @@ def _install_into_venv(
 ) -> bool:
     options: Final[InstallOptions] = run.options
     with run.venv_lock or run.venv_container.venv_lock(venv_dir):
-        venv_dir = recover_reinstall(venv_dir, enabled=not options.existing.reinstall)
-        exists: Final[bool] = venv_dir.exists() and any(venv_dir.iterdir())
-        installs_pip: Final[bool] = canonicalize_name(package_name) == "pip"
         try:  # ruff:ignore[too-many-statements-in-try-clause]  # one PipxError handler must cover the whole existing-venv resolution
+            venv_dir = recover_reinstall(venv_dir, enabled=not options.existing.reinstall)
+            exists: Final[bool] = venv_dir.exists() and any(venv_dir.iterdir())
+            installs_pip: Final[bool] = canonicalize_name(package_name) == "pip"
             venv = Venv(
                 venv_dir,
                 python=package_python,
@@ -832,6 +832,8 @@ def _handle_existing_install(
     venv: Venv, build: _EnvironmentBuild, options: InstallOptions, *, python: str
 ) -> _ExistingInstall:
     messages: Final[list[OutputMessage]] = []
+    if options.existing.upgrade or options.existing.force:
+        venv.pipx_metadata.require_source("updating")
     if not options.existing.reinstall and options.existing.force and options.environment.python_flag_passed:
         messages.append(
             OutputMessage(

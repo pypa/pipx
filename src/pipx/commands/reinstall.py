@@ -25,7 +25,6 @@ __lazy_modules__ = [
     "pipx.options",
     "pipx.package_specifier",
     "pipx.paths",
-    "pipx.pipx_metadata_file",
     "pipx.redact",
     "pipx.replay_constraints",
     "pipx.trash",
@@ -67,7 +66,6 @@ from pipx.commands.transaction import (
     REINSTALL_RECOVERY_SUFFIX,
     discard_backup,
     import_from_copy,
-    is_unfinished,
     missing_reinstall_venvs,
     move_dir,
     recover_reinstall,
@@ -98,7 +96,6 @@ from pipx.package_specifier import (
     with_recorded_index,
 )
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PIPX_INFO_FILENAME
 from pipx.redact import redact_url_credentials
 from pipx.replay_constraints import pinned_constraints, verify_replayed_pins
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
@@ -220,24 +217,7 @@ def reinstall(
         )
 
     venv: Final[Venv] = Venv(venv_dir, verbose=options.verbose, backend=replace(options.backend, cli=None))
-    main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
-    given: Final[list[str]] = list(options.pip_args) if main_package.lock_file is None else []
-    # checked before the backup, so a refused source leaves the environment as it was
-    backend: Final[str] = options.backend.cli or venv.pipx_metadata.backend
-    main_pip_args: Final[list[str]] = _repair_pip_args(venv, main_package, given, backend)
-    if main_package.lock_file is None:
-        trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
-    injected_pip_args: Final[dict[str, list[str]]] = {
-        name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [], backend)
-        for name, package in venv.pipx_metadata.injected_packages.items()
-    }
-    if backend == PIP:
-        if main_package.lock_file is None:
-            venv.validate_pip_cutoff(
-                main_pip_args, main_package.cooldown_days if options.cooldown.days is None else options.cooldown.days
-            )
-        venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
-    return _rebuild_venv(venv, options, main_pip_args, injected_pip_args, venv_lock=venv_lock)
+    return _rebuild_venv(venv, options, venv.pipx_metadata.require_source("reinstalling"), venv_lock=venv_lock)
 
 
 def _outcome(environment: str, message: OutputMessage, *, exit_code: ExitCode) -> OperationResult[ReinstallData]:
@@ -267,62 +247,22 @@ def _refuse_canonical_name_taken(venv_dir: Path) -> None:
     raise PipxError(msg)
 
 
-def _repair_pip_args(venv: Venv, package: PackageInfo, given: list[str], backend: str | None = None) -> list[str]:
-    validate_recorded_source(package.package_or_url, venv.root)
-    validate_recorded_source(package.lock_file, venv.root)
-    recorded_backend: Final[str] = venv.backend_name
-    pip_args: Final[list[str]] = (
-        with_recorded_index(given, package.pip_args, venv.root, recorded_backend)
-        if backend is None or backend == recorded_backend
-        else _convert_reinstall_pip_args(venv, package, given, backend)
-    )
-    return preserve_editable_install(pip_args, package.pip_args, package.package, package_spec=package.package_or_url)
-
-
-def _convert_reinstall_pip_args(venv: Venv, package: PackageInfo, given: list[str], backend: str) -> list[str]:
-    recorded: Final[list[str]] = drop_main_editable(
-        trusted_recorded_pip_args(
-            kept_recorded_pip_args(given, package.pip_args, venv.backend_name, backend), venv.root
-        )
-    )
-    translated, dropped = translate_pip_args(
-        absolute_pip_index_paths(recorded, venv.root) if venv.backend_name == PIP else recorded,
-        backend,
-        venv.name,
-    )
-    if dropped:
-        _LOGGER.warning(
-            "%s  Ignoring pip args recorded for the %s backend of %s: %s",
-            HAZARD,
-            venv.backend_name,
-            package.package,
-            " ".join(map(redact_url_credentials, dropped)),
-        )
-    return [*translated, *given]
-
-
 def _rebuild_venv(
     venv: Venv,
     options: ReinstallOptions,
-    main_pip_args: list[str],
-    injected_pip_args: dict[str, list[str]],
+    package_or_url: str,
     *,
     venv_lock: BaseFileLock | None,
 ) -> OperationResult[ReinstallData]:
     venv_dir: Final[Path] = venv.root
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
-    package_or_url: Final[str] = (
-        venv.pipx_metadata.main_package.package_or_url
-        if venv.pipx_metadata.main_package.package_or_url is not None
-        else _unrecorded_package_spec(venv)
-    )
-
     if main_package.pinned:
         msg: Final[str] = (
             f"{ERROR} Package {venv_dir.name} is pinned. Run `pipx unpin {venv_dir.name}` to unpin it first."
         )
         raise PipxError(msg)
 
+    main_pip_args, injected_pip_args = _reinstall_args(venv, options, main_package)
     old_resource_paths: Final[set[Path]] = _reinstall_resources(venv, options.local_bin_dir, options.local_man_dir)
     running: Final[bool] = runs_from_venv(venv_dir)
     old_resources: Final[dict[Path, _ResourceIdentity]] = {
@@ -430,18 +370,60 @@ def _rebuild_venv(
     )
 
 
-def _unrecorded_package_spec(venv: Venv) -> str:
-    # only pipx before 0.15.0.0 wrote no record, and it named the environment after the package inside; a killed install
-    # or an unreadable record hides a spec, index and suffix the directory name cannot recover
-    if not (venv.root / PIPX_INFO_FILENAME).exists() and not is_unfinished(venv.root):
-        with contextlib.suppress(OSError):
-            if venv.has_package(venv.main_package_name):
-                return venv.main_package_name
-    msg: Final[str] = (
-        f"Not reinstalling {venv.name}. It has no internal pipx metadata, so pipx cannot tell what it was "
-        "installed from. Uninstall and install this package to fix it."
+def _reinstall_args(
+    venv: Venv, options: ReinstallOptions, main_package: PackageInfo
+) -> tuple[list[str], dict[str, list[str]]]:
+    given: Final[list[str]] = list(options.pip_args) if main_package.lock_file is None else []
+    # checked before the backup, so a refused source leaves the environment as it was
+    backend: Final[str] = options.backend.cli or venv.pipx_metadata.backend
+    main_pip_args: Final[list[str]] = _repair_pip_args(venv, main_package, given, backend)
+    if main_package.lock_file is None:
+        trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv.root)
+    injected_pip_args: Final[dict[str, list[str]]] = {
+        name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [], backend)
+        for name, package in venv.pipx_metadata.injected_packages.items()
+    }
+    if backend == PIP:
+        if main_package.lock_file is None:
+            venv.validate_pip_cutoff(
+                main_pip_args, main_package.cooldown_days if options.cooldown.days is None else options.cooldown.days
+            )
+        venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
+    return main_pip_args, injected_pip_args
+
+
+def _repair_pip_args(venv: Venv, package: PackageInfo, given: list[str], backend: str | None = None) -> list[str]:
+    validate_recorded_source(package.package_or_url, venv.root)
+    validate_recorded_source(package.lock_file, venv.root)
+    recorded_backend: Final[str] = venv.backend_name
+    pip_args: Final[list[str]] = (
+        with_recorded_index(given, package.pip_args, venv.root, recorded_backend)
+        if backend is None or backend == recorded_backend
+        else _convert_reinstall_pip_args(venv, package, given, backend)
     )
-    raise PipxError(msg)
+    return preserve_editable_install(pip_args, package.pip_args, package.package, package_spec=package.package_or_url)
+
+
+def _convert_reinstall_pip_args(venv: Venv, package: PackageInfo, given: list[str], backend: str) -> list[str]:
+    recorded: Final[list[str]] = drop_main_editable(
+        trusted_recorded_pip_args(
+            kept_recorded_pip_args(given, package.pip_args, venv.backend_name, backend), venv.root
+        )
+    )
+    translated, dropped = translate_pip_args(
+        absolute_pip_index_paths(recorded, venv.root) if venv.backend_name == PIP else recorded,
+        backend,
+        venv.name,
+    )
+    if dropped:
+        _LOGGER.warning(
+            "%s  Ignoring pip args recorded for the %s backend of %s: %s",
+            HAZARD,
+            venv.backend_name,
+            package.package,
+            " ".join(map(redact_url_credentials, dropped)),
+        )
+    return [*translated, *given]
 
 
 def _reinstall_resources(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:

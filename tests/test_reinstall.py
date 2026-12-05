@@ -27,7 +27,7 @@ from harness import (
     write_wheel,
 )
 from package_info import PKG
-from pipx import paths, venv_inspect
+from pipx import paths
 from pipx.commands import common, transaction
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
@@ -520,24 +520,13 @@ def test_reinstall_nonexistent(capsys: pytest.CaptureFixture[str]) -> None:
     assert "Nothing to reinstall for nonexistent" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("metadata_version", PIPX_METADATA_LEGACY_VERSIONS)
+@pytest.mark.parametrize("metadata_version", [version for version in PIPX_METADATA_LEGACY_VERSIONS if version])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_legacy_venv(metadata_version: str | None) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     mock_legacy_venv("pycowsay", metadata_version=metadata_version)
 
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
-
-
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_reinstall_legacy_venv_inspects_once_for_resources(mocker: MockerFixture) -> None:
-    assert not run_pipx_cli(["install", "pycowsay"])
-    mock_legacy_venv("pycowsay")
-    run_subprocess: Final[MockType] = mocker.spy(venv_inspect, "run_subprocess")
-
-    assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
-
-    assert ((CTX.bin_dir / app_name("pycowsay")).exists(), run_subprocess.call_count) == (True, 2)
 
 
 def _record_from_newer_pipx(venv_dir: Path) -> None:
@@ -568,6 +557,7 @@ def _killed_while_creating(venv_dir: Path) -> None:
     "lose_record",
     [
         pytest.param(_record_from_newer_pipx, id="record-from-newer-pipx"),
+        pytest.param(lambda root: (root / PIPX_INFO_FILENAME).unlink(), id="missing"),
         pytest.param(_killed_before_recording, id="killed-before-recording"),
         pytest.param(_killed_before_installing, id="killed-before-installing"),
         pytest.param(_killed_while_creating, id="killed-while-creating"),
@@ -596,6 +586,34 @@ def test_reinstall_refuses_to_guess_source_of_unrecorded_venv(
         install.called,
         (CTX.venvs / "pycowsay").is_dir(),
     ) == (True, False, True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["reinstall", "pycowsay"], id="reinstall"),
+        pytest.param(["repair", "pycowsay"], id="repair"),
+        pytest.param(["install", "--force", "pycowsay"], id="install-force"),
+        pytest.param(["runpip", "pycowsay", "list"], id="runpip"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_old_interrupted_install_requires_the_original_source(
+    command: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    root: Final[Path] = CTX.venvs / "pycowsay"
+    record: Final[Path] = root / PIPX_INFO_FILENAME
+    original: Final[bytes] = record.read_bytes()
+    (root / "pipx_unfinished").touch()
+    capsys.readouterr()
+
+    assert run_pipx_cli(command) == 1
+
+    assert (
+        "installation record cannot be verified" in " ".join(capsys.readouterr().err.split()),
+        record.read_bytes(),
+    ) == (True, original)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1052,7 +1070,7 @@ def test_reinstall_preserves_short_editable_option_with_overrides(
 ) -> None:
     assert not run_pipx_cli(["install", "--pip-args=-e", specifier(empty_project)])
     installed = CTX.venvs / "empty-project"
-    (marker := installed / "pipx_unfinished").touch()
+    (marker := installed / "pipx_unfinished_v2").touch()
 
     assert not run_pipx_cli(["upgrade-all", f"--pip-args={pip_args}"])
 

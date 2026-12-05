@@ -1,20 +1,19 @@
 from __future__ import annotations
 
-from pipx.emojis import HAZARD
-
 __lazy_modules__ = [
     "packaging.utils",
     "pathlib",
     "pipx.backends",
     "pipx.package_specifier",
+    "pipx.paths",
     "pipx.redact",
     "pipx.util",
-    "pipx.wrap",
     "tempfile",
 ]
 
 import json
 import logging
+import stat
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
@@ -25,10 +24,10 @@ from packaging.utils import canonicalize_name
 
 from pipx.backends import KNOWN_BACKENDS
 from pipx.options import ExposureOptions
-from pipx.package_specifier import reject_relative_snapshot_config_paths, replayable_pip_args
+from pipx.package_specifier import changeable_by_others, reject_relative_snapshot_config_paths, replayable_pip_args
+from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
-from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -39,6 +38,8 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 #: Name of the file that records a virtual environment's pipx metadata.
 PIPX_INFO_FILENAME: Final[str] = "pipx_metadata.json"
+#: Marker used by releases that kept the original record only in memory during installer runs.
+LEGACY_UNFINISHED_MARKER: Final[str] = "pipx_unfinished"
 # bump only when the file format changes
 _METADATA_VERSION: Final[str] = "0.13"
 
@@ -149,12 +150,37 @@ class PipxMetadata:
 
         :param source_dir: where a backup stores the metadata, or None to read the environment's file.
         """
-        with (
-            suppress(AttributeError, KeyError, OSError, PipxError, TypeError, ValueError),
-            ((source_dir or self.venv_dir) / PIPX_INFO_FILENAME).open("rb") as pipx_metadata_fh,
-        ):
-            payload: _RawMetadata = json.load(pipx_metadata_fh, object_hook=_json_decoder_object_hook)
+        with suppress(AttributeError, KeyError, OSError, PipxError, TypeError, ValueError):
+            directory: Final[Path] = source_dir or self.venv_dir
+            try:
+                checkpoint = self._checkpoint if source_dir is None else None
+                content = self._read_checkpoint(checkpoint) if checkpoint is not None else None
+            except FileNotFoundError:
+                content = None
+            if content is None:
+                if (directory / LEGACY_UNFINISHED_MARKER).exists():
+                    self.read_metadata_version = None
+                    return
+                content = (directory / PIPX_INFO_FILENAME).read_bytes()
+            payload: _RawMetadata = json.loads(content, object_hook=_json_decoder_object_hook)
             self.from_dict(payload)
+
+    @property
+    def _checkpoint(self) -> Path | None:
+        # Only persistent managed environments have a locked parent directory outside the installer's prefix.
+        if self.venv_dir.parent == CTX.venvs:
+            return self.venv_dir.with_name(f".{self.venv_dir.name}.txn")
+        return None
+
+    @staticmethod
+    def _read_checkpoint(checkpoint: Path) -> bytes:
+        if not stat.S_ISREG(checkpoint.lstat().st_mode):
+            msg = f"Cannot recover pipx metadata from {checkpoint}. Expected a regular file."
+            raise PipxError(msg)
+        if location := changeable_by_others(checkpoint) or changeable_by_others(checkpoint.resolve()):
+            msg = f"Cannot recover pipx metadata from {checkpoint}. Another account can change {location}."
+            raise PipxError(msg)
+        return checkpoint.read_bytes()
 
     def from_dict(self, input_dict: _RawMetadata, *, from_snapshot: bool = False) -> None:
         """Load the metadata from a dictionary, converting the layout of older pipx versions.
@@ -247,11 +273,36 @@ class PipxMetadata:
     def _package_info(self, data: _RawPackageInfo) -> PackageInfo:
         return replace(PackageInfo.from_dict(data), pip_args=replayable_pip_args(data["pip_args"], self.venv_dir))
 
-    def write(self, *, raise_on_error: bool = False) -> None:
+    def require_source(self, operation: str) -> str:
+        """Return the recorded source before updating an existing environment.
+
+        :param operation: the operation named in the error message.
+        :returns: the source recorded for the main package.
+        :raises PipxError: when the original installation choices cannot be recovered.
+        """
+        if self.read_metadata_version is None or self.main_package.package_or_url is None:
+            if (self.venv_dir / PIPX_INFO_FILENAME).is_file():
+                self._check_legacy_marker(operation)
+            msg = (
+                f"Not {operation} {self.venv_dir.name}. It has no internal pipx metadata, so pipx cannot tell what "
+                "it was installed from. Uninstall and install this package with its original options."
+            )
+            raise PipxError(msg)
+        return self.main_package.package_or_url
+
+    def _check_legacy_marker(self, operation: str) -> None:
+        if (self.venv_dir / LEGACY_UNFINISHED_MARKER).exists():
+            msg = (
+                f"Not {operation} {self.venv_dir.name}. An earlier pipx run was interrupted and its installation "
+                "record cannot be verified. Uninstall and install it with its original source and options."
+            )
+            raise PipxError(msg)
+
+    def write(self, *, raise_on_error: bool = True) -> None:
         """Save the metadata to the file, replacing it atomically.
 
-        :param raise_on_error: report a failed write as an error.
-        :raises PipxError: when metadata is incomplete, or when writing fails with ``raise_on_error`` enabled.
+        :param raise_on_error: raise on a failed write, or log a warning when explicitly disabled.
+        :raises PipxError: when metadata is incomplete or a required write fails.
         """
         if (
             self.main_package.package is None
@@ -261,10 +312,15 @@ class PipxMetadata:
             _LOGGER.debug("PipxMetadata corrupt:\n%s", redact_url_credentials(str(self.to_dict())))
             msg = "Internal Error: PipxMetadata is corrupt, cannot write."
             raise PipxError(msg)
-        self._replace_file(
-            json.dumps(self.to_dict(), indent=4, sort_keys=True, cls=JsonEncoderHandlesPath).encode("utf-8"),
-            raise_on_error=raise_on_error,
-        )
+        content: Final[bytes] = json.dumps(
+            self.to_dict(), indent=4, sort_keys=True, cls=JsonEncoderHandlesPath
+        ).encode()
+        try:
+            self._replace_file(self.venv_dir / PIPX_INFO_FILENAME, content)
+        except PipxError as error:
+            if raise_on_error:
+                raise
+            _LOGGER.warning("%s", error)
 
     def to_dict(
         self,
@@ -285,34 +341,22 @@ class PipxMetadata:
             "pipx_metadata_version": _METADATA_VERSION,
         }
 
-    def _replace_file(self, content: bytes, *, raise_on_error: bool = False) -> None:
+    def _replace_file(self, path: Path, content: bytes) -> None:
         # replace instead of writing through: uv hard-links installed files to its cache
         temporary_path: Path | None = None
         try:
             with NamedTemporaryFile(
-                dir=self.venv_dir,
+                dir=path.parent,
                 prefix=f".{PIPX_INFO_FILENAME}.",
                 suffix=".tmp",
                 delete=False,
             ) as pipx_metadata_fh:
                 temporary_path = Path(pipx_metadata_fh.name)
                 pipx_metadata_fh.write(content)
-            temporary_path.replace(self.venv_dir / PIPX_INFO_FILENAME)
+            temporary_path.replace(path)
         except OSError as error:
-            if raise_on_error:
-                msg = f"Unable to write {PIPX_INFO_FILENAME} for {self.venv_dir.name}. {error}"
-                raise PipxError(msg) from error
-            _LOGGER.warning(
-                pipx_wrap(
-                    f"""
-                    {HAZARD}  Unable to write {PIPX_INFO_FILENAME} to
-                    {self.venv_dir}.  This may cause future pipx operations
-                    involving {self.venv_dir.name} to fail or behave
-                    incorrectly.
-                    """,
-                    subsequent_indent=" " * 4,
-                )
-            )
+            msg = f"Unable to write {PIPX_INFO_FILENAME} for {self.venv_dir.name}. {error}"
+            raise PipxError(msg) from error
         finally:
             if temporary_path is not None:
                 with suppress(OSError):
@@ -325,23 +369,66 @@ class PipxMetadata:
         Installers unpack wheel data files into the environment, so a package can overwrite the file.
 
         :yields: nothing, while the enclosed block runs.
+        :raises PipxError: when the recovery record cannot be saved or restored safely.
         """
-        # installers unpack a wheel's data files into the venv root, so any package can ship a file of this name
-        before: Final[bytes | None] = self._file_content()
+        path: Final[Path] = self.venv_dir / PIPX_INFO_FILENAME
+        checkpoint: Final[Path | None] = self._checkpoint
+        created: Path | None = None
+        if checkpoint is None:
+            before = self._file_content(path)
+        else:
+            try:
+                before = self._read_checkpoint(checkpoint) or None
+            except FileNotFoundError:
+                if location := changeable_by_others(checkpoint.parent) or changeable_by_others(
+                    checkpoint.parent.resolve()
+                ):
+                    msg = f"Cannot save pipx metadata for {self.venv_dir.name}. Another account can change {location}."
+                    raise PipxError(msg) from None
+                before = self._file_content(path)
+                # A killed installer never reaches finally. An empty checkpoint records a new environment.
+                self._replace_file(checkpoint, before or b"")
+                created = checkpoint
         try:
             yield
         finally:
-            if self._file_content() != before:
-                if before is None:
-                    (self.venv_dir / PIPX_INFO_FILENAME).unlink(missing_ok=True)
-                else:
-                    self._replace_file(before)
+            self._restore_file(path, before)
+            if created is not None:
+                created.unlink()
 
-    def _file_content(self) -> bytes | None:
+    def _file_content(self, path: Path) -> bytes | None:
+        self._check_legacy_marker("updating")
         try:
-            return (self.venv_dir / PIPX_INFO_FILENAME).read_bytes()
-        except OSError:
+            return path.read_bytes()
+        except FileNotFoundError:
             return None
+
+    def _restore_file(self, path: Path, content: bytes | None) -> None:
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            self._replace_file(path, content)
+        (self.venv_dir / LEGACY_UNFINISHED_MARKER).unlink(missing_ok=True)
+
+    def recover(self, *, discard: bool = False) -> None:
+        """Restore a saved record while the caller holds the environment lock.
+
+        :param discard: a complete environment backup supersedes the saved record.
+        :raises PipxError: when the saved record cannot be recovered.
+        """
+        checkpoint: Final[Path | None] = self._checkpoint
+        if checkpoint is None:
+            return
+        try:
+            if not discard and self.venv_dir.is_dir():
+                content: Final[bytes] = self._read_checkpoint(checkpoint)
+                self._restore_file(self.venv_dir / PIPX_INFO_FILENAME, content or None)
+            checkpoint.unlink(missing_ok=True)
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            msg = f"Cannot recover pipx metadata for {self.venv_dir.name} from {checkpoint}: {error}"
+            raise PipxError(msg) from error
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -556,6 +643,7 @@ def load_spec_file(path: Path) -> _RawSpecFile:
 
 
 __all__ = [
+    "LEGACY_UNFINISHED_MARKER",
     "PIPX_INFO_FILENAME",
     "JsonEncoderHandlesPath",
     "PackageInfo",

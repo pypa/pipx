@@ -3,13 +3,15 @@
 ##################
 
 pipx has no user configuration file. You configure it only through :doc:`environment variables
-<environment-variables>`. The only per-installation state pipx keeps is a metadata file inside each managed virtual
-environment.
+<environment-variables>`. Each managed environment has an installation record.
 
 Every environment under ``$PIPX_HOME/venvs/<environment>/`` holds a ``pipx_metadata.json`` file. pipx writes it after
-each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uninstall``, and the rest. Treat it as
-pipx-owned; pipx rewrites it atomically and may change its shape between versions. pipx puts the file back after each
-installer run, including ``pipx runpip``, so a wheel's data file of the same name cannot replace it.
+each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uninstall``, and the rest. pipx rewrites it atomically and may
+change its shape between versions. During installer runs, including ``pipx runpip``, pipx keeps a private copy outside the
+environment. An interrupted installer leaves that copy available for recovery. Reinstalling or updating an existing
+environment requires a readable record. If the record is lost, uninstall and install the package with its original
+source and options. An older, interrupted pipx install can leave a record whose origin pipx cannot verify. It needs the
+same manual recovery.
 
 pipx masks passwords and tokens in URLs it prints or logs, but keeps credentials in ``package_or_url``, ``pip_args`` and
 ``preinstall_packages`` here as given,

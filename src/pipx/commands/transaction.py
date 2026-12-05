@@ -26,7 +26,7 @@ from uuid import uuid4
 
 from pipx.fanout import finished_on_interrupt, uninterrupted
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PipxMetadata
+from pipx.pipx_metadata_file import LEGACY_UNFINISHED_MARKER, PipxMetadata
 from pipx.trash import rmdir
 from pipx.util import PipxError, owner_only_file_lock
 from pipx.venv import RESTORE_STAGE_PREFIX, VenvContainer
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     from filelock import BaseFileLock
 
-_UNFINISHED_MARKER: Final[str] = "pipx_unfinished"
+_UNFINISHED_MARKER: Final[str] = "pipx_unfinished_v2"
 _IN_USE_LOCK: Final[str] = "pipx_in_use.lock"
 _BACKUP_SUFFIX: Final[str] = "-pipx-backup"
 #: Suffix of the backup directory that holds an environment while it is rebuilt.
@@ -298,6 +298,7 @@ def restore_backup(backup_dir: Path, venv_dir: Path, restore_dir: Path) -> None:
         # Protect the complete backup before removing any part of the failed rebuild.
         _hold_backup(backup_dir)
         release_copy(backup_dir)
+        PipxMetadata(venv_dir, read=False).recover(discard=True)
         rmdir(venv_dir)
         _publish_backup(backup_dir, restore_dir)
     except OSError as error:
@@ -378,13 +379,15 @@ def marked_unfinished(venv_dir: Path) -> Generator[None]:
     # environment; an error pipx reports clears it
     with finished_on_interrupt():
         marker: Final[Path] = venv_dir / _UNFINISHED_MARKER
+        existing: Final[bool] = marker.exists()
         marker.touch()
         try:
             yield
         except PipxError:
-            marker.unlink()
+            if not existing:
+                marker.unlink(missing_ok=True)
             raise
-        marker.unlink()
+        marker.unlink(missing_ok=True)
 
 
 def is_unfinished(venv_dir: Path) -> bool:
@@ -393,7 +396,11 @@ def is_unfinished(venv_dir: Path) -> bool:
     :param venv_dir: the directory of the environment.
     :returns: whether the environment is marked unfinished.
     """
-    return (venv_dir / _UNFINISHED_MARKER).is_file() or find_reinstall_backup(venv_dir) is not None
+    return (
+        (venv_dir / _UNFINISHED_MARKER).is_file()
+        or (venv_dir / LEGACY_UNFINISHED_MARKER).is_file()
+        or find_reinstall_backup(venv_dir) is not None
+    )
 
 
 def find_reinstall_backup(venv_dir: Path) -> tuple[Path, Path] | None:
@@ -429,7 +436,9 @@ def _pending_reinstall_backups() -> Generator[tuple[Path, Path]]:
             continue
         if entry.name.endswith(REINSTALL_RECOVERY_SUFFIX) and not _completed_reinstall_marker(entry).is_file():
             stem = entry.name.removesuffix(REINSTALL_RECOVERY_SUFFIX)
-        elif entry.name.endswith(_BACKUP_SUFFIX) and reinstall_publication_path(entry).is_file():
+        elif entry.name.endswith(_BACKUP_SUFFIX) and (
+            _restore_marker(entry).is_file() or reinstall_publication_path(entry).is_file()
+        ):
             stem = entry.name.removesuffix(_BACKUP_SUFFIX)
         else:
             continue
@@ -460,7 +469,10 @@ def recover_reinstall(venv_dir: Path, *, enabled: bool = True) -> Path:
     :returns: the original environment path when a backup was restored, otherwise the requested path.
     :raises PipxError: when the backup cannot be selected or restored safely.
     """
-    if not enabled or (pending := find_reinstall_backup(venv_dir)) is None:
+    if not enabled:
+        return venv_dir
+    if (pending := find_reinstall_backup(venv_dir)) is None:
+        PipxMetadata(venv_dir, read=False).recover()
         return venv_dir
     from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
 

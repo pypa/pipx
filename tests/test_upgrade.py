@@ -383,7 +383,7 @@ def test_upgrade_repairs_locked_venv_with_cooldown(
     ])
     assert not run_pipx_cli(["install", "--force", "--lock", str(lock_file), "pycowsay"])
     venv_dir: Final[Path] = CTX.venvs / "pycowsay"
-    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker: Final[Path] = venv_dir / "pipx_unfinished_v2"
     marker.touch()
     monkeypatch.setattr("pipx.main._COOLDOWN", 7)
 
@@ -408,7 +408,7 @@ def test_upgrade_all_repairs_then_skips_editable_venv(
 ) -> None:
     assert not run_pipx_cli(["install", *editable, str(empty_project)])
     venv_dir: Final[Path] = CTX.venvs / "empty-project"
-    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker: Final[Path] = venv_dir / "pipx_unfinished_v2"
     marker.touch()
     capsys.readouterr()
 
@@ -1247,7 +1247,7 @@ def upgrade_repair_indexes(
         for name in ("foo", "bar"):
             releases["public"].append((write_wheel(tmp_path, name, "2.0"), now - dt.timedelta(hours=1)))
             releases["private"].append((write_wheel(tmp_path, name, "1.1"), now - dt.timedelta(days=10)))
-        (CTX.venvs / "foo" / "pipx_unfinished").touch()
+        (CTX.venvs / "foo" / "pipx_unfinished_v2").touch()
 
         try:
             yield url
@@ -1322,7 +1322,7 @@ def test_upgrade_repair_restores_environment_if_reinjection_changes_main(
     assert not run_pipx_cli(["install", "foo", recorded_args])
     assert not run_pipx_cli(["inject", "foo", "bar", recorded_args])
     venv_dir: Final[Path] = CTX.venvs / "foo"
-    marker: Final[Path] = venv_dir / "pipx_unfinished"
+    marker: Final[Path] = venv_dir / "pipx_unfinished_v2"
     marker.touch()
     capsys.readouterr()
 

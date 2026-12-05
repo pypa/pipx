@@ -316,7 +316,7 @@ def _open_injection_target(venv_dir: Path, package_spec: str, options: InjectOpt
             Can't inject {redact_url_credentials(package_spec)!r} into Virtual Environment
             {venv.name!r}. {venv.name!r} has no internal pipx metadata, which
             pipx versions before 0.15.0.0 did not record. Uninstall and install
-            {venv.name!r}, or run 'pipx reinstall-all', to fix it.
+            {venv.name!r} with its original source and options.
             """
         raise PipxError(msg)
     if (lock_file := venv.pipx_metadata.main_package.lock_file) is not None:

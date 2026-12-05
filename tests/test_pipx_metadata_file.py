@@ -22,6 +22,7 @@ from harness import (
 from package_info import PKG
 from pipx import pipx_metadata_file
 from pipx.backends import UV
+from pipx.commands.transaction import recover_reinstall
 from pipx.constants import PIPX_SHARED_PTH
 from pipx.options import ExposureOptions
 from pipx.paths import CTX
@@ -323,9 +324,7 @@ def test_pipx_metadata_file_validation(venv_dir: Path, test_package: PackageInfo
         pipx_metadata.write()
 
 
-def test_write_preserves_existing_metadata_after_os_error(
-    venv_dir: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_write_preserves_existing_metadata_after_os_error(venv_dir: Path, mocker: MockerFixture) -> None:
     metadata_path: Final[Path] = venv_dir / PIPX_INFO_FILENAME
     previous_metadata: Final[str] = '{"existing": true}'
     metadata_path.write_text(previous_metadata, encoding="utf-8")
@@ -333,13 +332,13 @@ def test_write_preserves_existing_metadata_after_os_error(
     metadata.main_package = _MAIN_PACKAGE
     mocker.patch.object(Path, "replace", side_effect=OSError("disk full"), autospec=True)
 
-    metadata.write()
+    with pytest.raises(PipxError, match=f"Unable to write {PIPX_INFO_FILENAME}"):
+        metadata.write()
 
-    assert (
-        metadata_path.read_text(encoding="utf-8"),
-        sorted(path.name for path in venv_dir.iterdir()),
-        f"Unable to write {PIPX_INFO_FILENAME}" in caplog.text,
-    ) == (previous_metadata, [PIPX_INFO_FILENAME], True)
+    assert (metadata_path.read_text(encoding="utf-8"), sorted(path.name for path in venv_dir.iterdir())) == (
+        previous_metadata,
+        [PIPX_INFO_FILENAME],
+    )
 
 
 @pytest.mark.parametrize(
@@ -363,6 +362,93 @@ def test_preserved_removes_a_record_the_block_created(tmp_path: Path) -> None:
         (tmp_path / PIPX_INFO_FILENAME).write_bytes(b"{}")
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_recover_saved_metadata_after_a_failed_restore() -> None:
+    root: Final[Path] = CTX.venvs / "example"
+    root.mkdir(parents=True)
+    metadata: Final[PipxMetadata] = PipxMetadata(root, read=False)
+    metadata.main_package = _MAIN_PACKAGE
+    metadata.write()
+    record: Final[Path] = root / PIPX_INFO_FILENAME
+    original: Final[bytes] = record.read_bytes()
+
+    def make_record_unwritable() -> None:
+        with metadata.preserved():
+            record.unlink()
+            record.mkdir()
+
+    with pytest.raises(PipxError, match="Unable to write"):
+        make_record_unwritable()
+
+    assert PipxMetadata(root).main_package.package_or_url == _MAIN_PACKAGE.package_or_url
+    record.rmdir()
+    recover_reinstall(root)
+    assert record.read_bytes() == original
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_nested_installers_share_the_saved_record() -> None:
+    root: Final[Path] = CTX.venvs / "example"
+    root.mkdir(parents=True)
+    metadata: Final[PipxMetadata] = PipxMetadata(root, read=False)
+    metadata.main_package = _MAIN_PACKAGE
+    metadata.write()
+    record: Final[Path] = root / PIPX_INFO_FILENAME
+    original: Final[bytes] = record.read_bytes()
+    with metadata.preserved():
+        record.unlink()
+        with metadata.preserved():
+            assert PipxMetadata(root).main_package.package == _MAIN_PACKAGE.package
+        assert record.read_bytes() == original
+        record.unlink()
+
+    assert record.read_bytes() == original
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_recover_refuses_an_invalid_checkpoint() -> None:
+    root: Final[Path] = CTX.venvs / "example"
+    root.mkdir(parents=True)
+    (CTX.venvs / ".example.txn").mkdir()
+    with pytest.raises(PipxError, match=r"Expected\s+a\s+regular\s+file"):
+        recover_reinstall(root)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_recover_reports_a_checkpoint_read_error(mocker: MockerFixture) -> None:
+    root: Final[Path] = CTX.venvs / "example"
+    root.mkdir(parents=True)
+    checkpoint: Final[Path] = CTX.venvs / ".example.txn"
+    checkpoint.touch()
+    mocker.patch.object(Path, "read_bytes", autospec=True, side_effect=PermissionError("access denied"))
+    with pytest.raises(PipxError, match=r"access\s+denied"):
+        recover_reinstall(root)
+    assert checkpoint.is_file()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_recover_checks_checkpoint_permissions() -> None:
+    root: Final[Path] = CTX.venvs / "example"
+    root.mkdir(parents=True)
+    checkpoint: Final[Path] = CTX.venvs / ".example.txn"
+    checkpoint.touch()
+    checkpoint.chmod(0o660)
+    with pytest.raises(PipxError, match=r"Another\s+account\s+can\s+change"):
+        recover_reinstall(root)
+    assert checkpoint.is_file()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_preserve_checks_checkpoint_parent() -> None:
+    root: Final[Path] = CTX.venvs / "example"
+    root.mkdir(parents=True)
+    CTX.venvs.chmod(0o770)
+    with pytest.raises(PipxError, match=r"Another\s+account\s+can\s+change"), PipxMetadata(root).preserved():
+        pytest.fail("installer started in a writable store")
 
 
 @SKIP_IF_WINDOWS

@@ -99,7 +99,6 @@ Under the `uv <https://github.com/astral-sh/uv>`__ backend pipx runs the ``uv`` 
 
 .. note::
 
-    Upgrading from a pre-0.15.0.0 pipx to 0.15.0.0 or later requires reinstalling your packages so they gain the
-    persistent metadata files that release introduced. These files store the pip spec, injected packages, and custom pip
-    arguments in each venv. With no ``--spec`` installs and no injected packages, run ``pipx reinstall-all``. Otherwise
-    reinstall manually: ``pipx uninstall-all`` followed by ``pipx install`` and, where needed, ``pipx inject``.
+    pipx releases before 0.15.0.0 kept no installation record. To migrate an environment from one of these releases,
+    uninstall it and install it again from its original source with the same options. Use ``pipx inject`` to restore its
+    injected packages.

@@ -74,17 +74,14 @@ To rebuild healthy environments too (for example after an old pipx release), use
 
 .. note::
 
-    A package installed with a pipx before 0.15.0.0 has no recorded options. To specify options, uninstall and install
-    it manually:
+    pipx needs a readable installation record to reinstall, repair, or update a package. If a newer pipx wrote the
+    record, upgrade pipx first. If the record is missing, including for installations from before 0.15.0.0, uninstall
+    the package and install it from its original source with its original options.
 
     .. code-block:: console
 
-        $ pipx uninstall <mypackage>
-        $ pipx install <mypackage>
-
-    Do the same for an environment whose record is missing because its install was killed, or unreadable because a newer
-    pipx wrote it: ``pipx reinstall``, ``pipx reinstall-all`` and ``pipx repair`` refuse it rather than guess its
-    source.
+        $ pipx uninstall mypackage
+        $ pipx install ./private-wheels/mypackage-1.0-py3-none-any.whl
 
 ********************************
  Start over from a fresh install
