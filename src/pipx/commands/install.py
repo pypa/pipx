@@ -188,14 +188,7 @@ def _install_spec_venv(
     venv_dir: Final[Path] = venv_container.get_venv_dir(f"{main_package.package}{main_package.exposure.suffix}")
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # report setup and installer failures for this snapshot entry
-        package_pip_args: Final[list[list[str]]] = (
-            [
-                with_recorded_index(options.pip_args, package.pip_args, venv_dir, venv_metadata.backend)
-                for package in packages
-            ]
-            if options.backend.cli in {None, venv_metadata.backend}
-            else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli, options.pip_args)
-        )
+        package_pip_args: Final[list[list[str]]] = _snapshot_pip_args(venv_metadata, packages, venv_dir, options)
         with (
             locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock,
             pinned_constraints((main_package,) if main_package.lock_file is None else ()) as main_constraints,
@@ -297,9 +290,16 @@ def _install_spec_venv(
     return venv_dir.name, True
 
 
-def _translate_recorded_pip_args(
-    venv_metadata: PipxMetadata, packages: list[PackageInfo], backend: str, pip_args: list[str]
+def _snapshot_pip_args(
+    venv_metadata: PipxMetadata, packages: list[PackageInfo], venv_dir: Path, options: InstallOptions
 ) -> list[list[str]]:
+    backend = options.backend.cli
+    pip_args = options.pip_args
+    if backend is None or backend == venv_metadata.backend:
+        return [
+            with_recorded_index(pip_args, package.pip_args, venv_dir, venv_metadata.backend) for package in packages
+        ]
+
     # recorded pip args can hold options only the recording backend accepts, such as pip's --progress-bar
     environment: Final[str] = f"{venv_metadata.main_package.package}{venv_metadata.main_package.exposure.suffix}"
     translations: Final[list[tuple[list[str], list[str]]]] = [
