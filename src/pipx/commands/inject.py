@@ -220,7 +220,6 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
         if inherit_cooldown and options.cooldown_days is None
         else options.cooldown_days
     )
-    venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
 
     # the spec can be anything pip installs, such as a VCS URL or an archive, so only resolving it gives the name
     if package_name is None:
@@ -278,6 +277,8 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
             emit_output=options.emit_output,
         )
 
+    venv.validate_pip_cutoff(options.pip_args, cooldown_days)
+    venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
     return _install_into(
         venv, package_name, main_spec or package_spec, replace(options, cooldown_days=cooldown_days), replay_constraints
     )

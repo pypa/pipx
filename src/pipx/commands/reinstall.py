@@ -216,6 +216,10 @@ def reinstall(
         for name, package in venv.pipx_metadata.injected_packages.items()
     }
     if options.backend.cli != "uv":
+        if main_package.lock_file is None:
+            venv.validate_pip_cutoff(
+                main_pip_args, main_package.cooldown_days if options.cooldown.days is None else options.cooldown.days
+            )
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
     return _rebuild_venv(venv, options, main_pip_args, injected_pip_args, venv_lock=venv_lock)
 

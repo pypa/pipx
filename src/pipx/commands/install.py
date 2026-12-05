@@ -63,6 +63,7 @@ from pipx.options import (
     RecordOptions,
 )
 from pipx.package_specifier import (
+    assert_single_pip_cutoff,
     changeable_by_others,
     drop_main_editable,
     extract_index_options,
@@ -202,6 +203,13 @@ def _install_spec_venv(
             package_cooldown: Final[int | None] = _resolve_cooldown(
                 main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
+            if (options.backend.cli or venv_metadata.backend) == PIP and (
+                options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
+            ):
+                for package, pip_args in zip(packages[1:], package_pip_args[1:], strict=True):
+                    assert_single_pip_cutoff(
+                        pip_args, _first_cooldown(options.cooldown.days, package.cooldown_days, package_cooldown)
+                    )
             interpreter, python_from_snapshot = _snapshot_interpreter(venv_dir, venv_metadata, options)
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
@@ -327,6 +335,10 @@ def _resolve_cooldown(
         return stored
     # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
     return _first_cooldown(requested.cli_days, requested.env_days, stored)
+
+
+def _first_cooldown(*candidates: int | None) -> int | None:
+    return next((candidate for candidate in candidates if candidate is not None), None)
 
 
 def _snapshot_interpreter(venv_dir: Path, metadata: PipxMetadata, options: InstallOptions) -> tuple[str | None, bool]:
@@ -898,6 +910,7 @@ def _upgrade_existing_venv(
         main_pip_args: Final[list[str]] = with_recorded_index(
             options.pip_args, package_metadata.pip_args, venv.root, venv.backend_name
         )
+        venv.validate_pip_cutoff(main_pip_args, build.cooldown_days)
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
         venv.upgrade_packaging_libraries(main_pip_args)
         previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(
@@ -994,6 +1007,8 @@ def _build_and_expose(
                 ),
             )
         with preserve_venv(venv_dir, enabled=exists, copy_upfront=preserve_existing_venv) as venv_backup:
+            if build.lock_file is None:
+                venv.validate_pip_cutoff(build.pip_args, build.cooldown_days)
             venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
             if exists and (build.lock_file is not None or (options.record.replace_lock and recorded_lock is not None)):
                 venv_backup.remove_venv()
@@ -1099,10 +1114,6 @@ def _generate_package_spec(package_info: PackageInfo) -> str:
     if package_info.package == package_info.package_or_url:
         return f"{package_info.package}=={package_info.package_version}"
     return package_info.package_or_url
-
-
-def _first_cooldown(*candidates: int | None) -> int | None:
-    return next((candidate for candidate in candidates if candidate is not None), None)
 
 
 __all__ = [

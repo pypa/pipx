@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from pipx.backends import UV
+from pipx.backends import PIP, UV
 from pipx.backends.registry import resolve_backend_name
 from pipx.commands.common import package_name_from_spec
 from pipx.commands.run_uv import (
@@ -62,7 +62,7 @@ from pipx.commands.run_uv import (
     run_via_uv_tool_run,
 )
 from pipx.options import ExposureOptions
-from pipx.package_specifier import absolute_path_pip_args, resolve_local_path
+from pipx.package_specifier import absolute_path_pip_args, assert_single_pip_cutoff, resolve_local_path
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
@@ -582,6 +582,8 @@ def _exec_script(
 def _run_managed_script(
     content: str | Path, requirements: list[str], options: RunOptions, *, python: str, resolved_backend: str
 ) -> NoReturn:
+    if resolved_backend == PIP:
+        assert_single_pip_cutoff(options.pip_args, options.cooldown.days)
     script_requirements, cache_requirements = _prepare_script_requirements(
         requirements, len(options.dependencies), use_uv=resolved_backend == UV
     )
@@ -771,6 +773,9 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
             install here, or omit the flag.
             """
         raise PipxError(msg)
+
+    if resolved_backend == PIP:
+        assert_single_pip_cutoff(options.pip_args, options.cooldown.days)
 
     # ``--with`` packages share this venv, so they belong in its key, else ``pipx run foo`` and
     # ``pipx run --with bar foo`` would share one cache dir; the installer resolves local paths against the working

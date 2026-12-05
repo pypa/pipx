@@ -294,8 +294,6 @@ def _upgrade_venv_packages(
         if upgrading
         else main_package.pip_args
     )
-    if upgrading:
-        venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
 
     rollback: Final[bool] = upgrading and (
         runs_from_venv(venv.root) or any(package.expected_apps for package in venv.package_metadata.values())
@@ -359,6 +357,7 @@ def _upgrade_packages(
         for package_name in selected
     }
     cooldown_days: Final[int | None] = options.cooldown.days
+    venv.check_upgrade_cutoffs(selected_pip_args, cooldown_days)
     if cooldown_days is not None:
         cooldown_packages: Final[tuple[str, ...]] = tuple(
             package_name
@@ -366,6 +365,9 @@ def _upgrade_packages(
             if package_name not in selected
             and not venv.package_metadata[package_name].pinned
             and venv.package_metadata[package_name].cooldown_days != cooldown_days
+        )
+        venv.check_upgrade_cutoffs(
+            {name: venv.package_metadata[name].pip_args for name in cooldown_packages}, cooldown_days
         )
         for package_name in cooldown_packages:
             updated: Final[PackageInfo] = replace(venv.package_metadata[package_name], cooldown_days=cooldown_days)
@@ -376,6 +378,7 @@ def _upgrade_packages(
         if cooldown_packages:
             venv.pipx_metadata.write()
     if selected:
+        venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
         venv.upgrade_packaging_libraries(main_pip_args)
     return _upgrade_selected_packages(venv, package_names, selected_pip_args, options, main_specifier)
 

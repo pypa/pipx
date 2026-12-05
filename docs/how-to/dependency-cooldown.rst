@@ -72,6 +72,9 @@ lock is removed.
  Verify it
 **********
 
+A pipx cooldown and pip's ``--uploaded-prior-to`` both set an upload cutoff. When passing that pip option through
+``--pip-args``, use ``--cooldown 0`` to let pip apply the cutoff you supplied.
+
 Read back the variable and the value the environment recorded:
 
 .. code-block:: console

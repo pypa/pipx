@@ -54,7 +54,11 @@ from pipx.backends import PIP
 from pipx.backends.registry import env_default_backend, resolve_backend_name
 from pipx.fanout import in_turn
 from pipx.options import ExposureOptions
-from pipx.package_specifier import local_project_name, parse_specifier_for_install, valid_pypi_name
+from pipx.package_specifier import (
+    local_project_name,
+    parse_specifier_for_install,
+    valid_pypi_name,
+)
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.result import OutputMessage, OutputStream
@@ -419,6 +423,7 @@ def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver input
     with tempfile.TemporaryDirectory() as temp_venv_dir:
         venv = Venv(Path(temp_venv_dir), python=python, verbose=verbose, backend=backend)
         # under pip this can be the call that builds the shared libraries, so their pip must come from the user's index
+        venv.validate_pip_cutoff(pip_args, cooldown_days)
         venv.create_venv(venv_args=[], pip_args=pip_args)
         package_name = venv.install_package_no_deps(
             package_or_url=package_spec,

@@ -718,6 +718,37 @@ def test_install_env_cooldown_ignored_for_pylock(
 
 
 @pytest.mark.parametrize(
+    "cutoff",
+    [
+        pytest.param("--uploaded-prior-to P30D", id="separate-value"),
+        pytest.param("--uploaded-prior-to=P30D", id="attached-value"),
+        pytest.param("--uploaded-prior=P30D", id="abbreviated-option"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_pip_install_refuses_two_upload_cutoffs(
+    cutoff: str, empty_project_wheel: Path, capsys: pytest.CaptureFixture[str], mocker: MockerFixture
+) -> None:
+    create: Final[MockType] = mocker.patch.object(Venv, "create_venv", autospec=True)
+
+    assert run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        "--cooldown",
+        "7",
+        f"--pip-args={cutoff}",
+        str(empty_project_wheel),
+    ])
+
+    assert (
+        "cannot use --uploaded-prior-to together with a pipx cooldown" in unwrap_log_text(capsys.readouterr().err),
+        (CTX.venvs / "empty-project").exists(),
+    ) == (True, False)
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("package_args", "created_name", "lock_name", "expected_error"),
     [
         pytest.param(
@@ -1979,7 +2010,7 @@ def test_preinstall_cooldown(package_cache_dir: Path, caplog: pytest.LogCaptureF
     ])
 
     assert (
-        caplog.text.count("--uploaded-prior-to P7D"),
+        sum("--uploaded-prior-to P7D" in line and str(CTX.venvs / "nox") in line for line in caplog.text.splitlines()),
         PipxMetadata(CTX.venvs / "nox").main_package.cooldown_days,
     ) == (2, 7)
 

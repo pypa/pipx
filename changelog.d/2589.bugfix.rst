@@ -1,0 +1,1 @@
+Reject conflicting pip upload cutoffs when a pipx dependency cooldown is active.

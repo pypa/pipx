@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture, MockType
 
 import pipx.main
-from harness import PACKAGE_CACHE_DIR_NAME, WIN, pipx_subprocess_env, run_pipx_cli, write_wheel
+from harness import PACKAGE_CACHE_DIR_NAME, WIN, pipx_subprocess_env, run_pipx_cli, unwrap_log_text, write_wheel
 from package_info import PKG
 from pipx import shared_libs
 from pipx.commands.run import maybe_script_content, run_package
@@ -1408,6 +1408,29 @@ def test_run_script_cooldown(
     )
 
     assert (output.read_text(encoding="utf-8"), "--uploaded-prior-to P7D" in caplog.text) == ("done", True)
+
+
+@pytest.mark.parametrize("target", [pytest.param("pycowsay", id="package"), pytest.param("{script}", id="script")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_refuses_two_upload_cutoffs(
+    target: str, pycowsay_script: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    script, output = pycowsay_script
+
+    assert run_pipx_cli([
+        "run",
+        "--backend",
+        "pip",
+        "--cooldown",
+        "7",
+        "--pip-args=--uploaded-prior-to=P30D",
+        target.format(script=script),
+    ])
+
+    assert (
+        "cannot use --uploaded-prior-to together with a pipx cooldown" in unwrap_log_text(capsys.readouterr().err),
+        output.exists(),
+    ) == (True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
