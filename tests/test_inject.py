@@ -34,6 +34,18 @@ if TYPE_CHECKING:
     from pytest_mock import MockerFixture
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_after_removing_the_installed_tools_wheel(tmp_path: Path, backend: str) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0", provides_extra=("docs",))
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["install", "--backend", backend, f"{tool}[docs]"])
+    tool.unlink()
+
+    assert not run_pipx_cli(["inject", "tool", str(plugin)])
+    assert PipxMetadata(CTX.venvs / "tool").injected_packages["plugin"].package_version == "1.0"
+
+
 @pytest.mark.usefixtures("installed_pycowsay")
 def test_inject_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["inject", "--output", "json", "pycowsay", PKG["black"]["spec"]])

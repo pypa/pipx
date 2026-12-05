@@ -1325,7 +1325,8 @@ def get_extras(package_spec: str) -> set[str]:
     :param package_spec: the spec whose extras are read.
     :returns: the extras, empty when there are none.
     """
-    match _parse_specifier(package_spec):
+    # Recorded local sources are absolute. Their extras survive removal of the original wheel or checkout.
+    match _LocalPath(path=package_spec) if Path(package_spec).is_absolute() else _parse_specifier(package_spec):
         case _Pep508(requirement=requirement):
             return requirement.extras
         case _LocalPath(path=path):
