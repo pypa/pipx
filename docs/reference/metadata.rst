@@ -11,12 +11,13 @@ each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uni
 pipx-owned; pipx rewrites it atomically and may change its shape between versions. pipx puts the file back after each
 installer run, including ``pipx runpip``, so a wheel's data file of the same name cannot replace it.
 
-pipx masks passwords and tokens in URLs it prints or logs, but keeps ``package_or_url`` and ``pip_args`` here as given,
+pipx masks passwords and tokens in URLs it prints or logs, but keeps credentials in ``package_or_url``, ``pip_args`` and
+``preinstall_packages`` here as given,
 since ``reinstall`` and ``upgrade`` need them. Those credentials stay in plain text in this file and in the ``pipx list
 --json`` snapshot, so prefer a keyring or a ``.netrc`` file over credentials embedded in a URL. pipx writes the file
 readable by its owner only, whatever the umask; for a ``--global`` environment that owner is root.
 
-The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrates older files forward on read.
+The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrates older files forward on read.
 
 ******************
  Top-level fields
@@ -29,7 +30,7 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
     - - Field
       - Meaning
     - - ``pipx_metadata_version``
-      - Schema version string, currently ``"0.12"``.
+      - Schema version string, currently ``"0.13"``.
     - - ``environment``
       - The environment (venv) name, or ``null``.
     - - ``main_package``
@@ -121,6 +122,11 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
       - Suffix appended to the environment and executable names, or empty.
     - - ``pinned``
       - Whether the package is pinned against upgrades.
+    - - ``preinstall_packages``
+      - Requirements given to ``pipx install --preinstall``, in the order given. ``reinstall``, ``reinstall-all``,
+        ``repair``, ``interpreter upgrade``, ``install-all``, and ``manifest sync`` replay them before installing the main package.
+        Use a built wheel at its canonical path for a local source that must be replayed. On POSIX, replay stops
+        if another account can change the wheel. Earlier records and injected packages default to an empty list.
 
 .. note::
 

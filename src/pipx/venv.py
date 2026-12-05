@@ -60,6 +60,7 @@ from pipx.package_specifier import (
     absolute_path_pip_args,
     fix_package_name,
     get_extras,
+    local_project_name,
     package_spec_satisfied,
     parse_specifier_for_install,
     parse_specifier_for_metadata,
@@ -459,6 +460,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         pinned: bool | None = None,
         cooldown_days: int | None = None,
         extra_requirements: Sequence[str] = (),
+        preinstall_packages: Sequence[str] | None = None,
     ) -> VenvMetadata:
         """Install a package into the environment, and record its metadata.
 
@@ -474,6 +476,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param pinned: whether to pin the package, or None to keep its state.
         :param cooldown_days: skip releases uploaded within this many days.
         :param extra_requirements: requirements to install with the package.
+        :param preinstall_packages: specs to record as installed before the main package, or None to keep the
+            recorded ones.
         :returns: the metadata of the environment after the installation.
         :raises PipxError: when the installation fails or the package does not provide the expected apps.
         :raises IncompatiblePythonError: when the package needs another Python than the environment's.
@@ -485,8 +489,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         # a user can pass a package name that does not match the one in the URL
         package_or_url = fix_package_name(package_or_url, package_name)
         package_or_url, pip_args = parse_specifier_for_install(package_or_url, pip_args)
+        force_main_only: Final[bool] = bool(preinstall_packages) and install_only_pip_args == ["--force-reinstall"]
         install_pip_args: Final[list[str]] = self._with_cooldown(
-            [*(install_only_pip_args or []), *pip_args], cooldown_days
+            pip_args if force_main_only else [*(install_only_pip_args or []), *pip_args], cooldown_days
         )
         add_replay_constraints(install_pip_args, replay_constraints)
         local_source: Final[Path | None] = (
@@ -500,30 +505,17 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
         with installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec:
             if lock_file is None:
-                _LOGGER.info("Installing %s", package_descr := full_package_description(package_name, package_or_url))
-                with (
-                    animate(f"installing {package_descr}", do_animation=self.do_animation),
-                    self.pipx_metadata.preserved(),
-                ):
-                    process: Final[CompletedProcess[str]] = self.backend.install(
-                        venv_root=self.root,
-                        venv_python=self._installer_python,
-                        requirements=[
-                            install_spec,
-                            *(parse_specifier_for_install(spec, pip_args)[0] for spec in extra_requirements),
-                        ],
-                        pip_args=install_pip_args,
-                        log_pip_errors=False,
-                        verbose=self.verbose,
+                requirements: Final[list[str]] = [
+                    install_spec,
+                    *(parse_specifier_for_install(spec, pip_args)[0] for spec in extra_requirements),
+                ]
+                package_descr: Final[str] = full_package_description(package_name, package_or_url)
+                if force_main_only:
+                    # Refresh the requested package first so the final resolver can keep preinstalled dependencies.
+                    self._install_unlocked_package(
+                        package_descr, [install_spec], ["--no-deps", "--force-reinstall", *install_pip_args]
                     )
-                if process.returncode:
-                    # the backend refuses the interpreter and installs nothing, so its complaint is the only place the
-                    # constraint appears; uv ignores upper bounds, which the caller catches from the metadata instead
-                    if constraint := rejected_constraint(process.stderr or ""):
-                        raise IncompatiblePythonError(constraint)
-                    subprocess_post_check_handle_pip_error(process, tool_name=self.backend_name, streamed=self.verbose)
-                    msg = f"Error installing {full_package_description(package_name, package_or_url)}."
-                    raise PipxError(msg, backend_output=self._as_displayed(process.stderr or process.stdout or ""))
+                self._install_unlocked_package(package_descr, requirements, install_pip_args)
             else:
                 self._install_locked_package(
                     package_name, install_spec, lock_file, [*(install_only_pip_args or []), *pip_args]
@@ -545,6 +537,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             lock_file=lock_file,
             pinned=pinned,
             cooldown_days=cooldown_days,
+            preinstall_packages=preinstall_packages,
         )
 
         if self.package_metadata[package_name].package_version is None:
@@ -571,6 +564,28 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
     def _dist_info_dirs(self) -> set[Path]:
         return {path for directory in self.site_packages for path in directory.glob("*.dist-info")}
+
+    def _install_unlocked_package(self, package_descr: str, requirements: list[str], pip_args: list[str]) -> None:
+        _LOGGER.info("Installing %s", package_descr)
+        with (
+            animate(f"installing {package_descr}", do_animation=self.do_animation),
+            self.pipx_metadata.preserved(),
+        ):
+            process = self.backend.install(
+                venv_root=self.root,
+                venv_python=self._installer_python,
+                requirements=requirements,
+                pip_args=pip_args,
+                log_pip_errors=False,
+                verbose=self.verbose,
+            )
+            if process.returncode:
+                # uv ignores upper bounds, which the caller reads from the metadata after installing the package.
+                if constraint := rejected_constraint(process.stderr or ""):
+                    raise IncompatiblePythonError(constraint)
+                subprocess_post_check_handle_pip_error(process, tool_name=self.backend_name, streamed=self.verbose)
+                msg = f"Error installing {package_descr}."
+                raise PipxError(msg, backend_output=self._as_displayed(process.stderr or process.stdout or ""))
 
     @property
     def backend_name(self) -> str:
@@ -719,6 +734,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         expected_apps: Sequence[str] | None = None,
         lock_file: Path | None = None,
         cooldown_days: int | None = None,
+        preinstall_packages: Sequence[str] | None = None,
     ) -> VenvMetadata:
         """Write the metadata of a package into the environment's pipx metadata file.
 
@@ -732,6 +748,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param expected_apps: the apps the package must provide, or None to check nothing.
         :param lock_file: the lock file it was installed from.
         :param cooldown_days: the cooldown it was installed with.
+        :param preinstall_packages: specs to record as installed before the main package, or None to keep the
+            recorded ones.
         :returns: the metadata of the package.
         :raises PipxError: when a dependency whose resources are requested is not installed.
         """
@@ -778,6 +796,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             lock_file=lock_file,
             cooldown_days=cooldown_days,
             pinned=pinned,
+            preinstall_packages=self._preinstall_packages_to_record(
+                package_name, preinstall_packages, is_main_package=is_main_package
+            ),
         )
         if is_main_package:
             self.pipx_metadata.main_package = package_info
@@ -805,6 +826,18 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         )
         _LOGGER.info("get_venv_metadata_for_package: %.0fms", 1e3 * (time.time() - data_start))
         return venv_metadata
+
+    def _preinstall_packages_to_record(
+        self, package_name: str, preinstall_packages: Sequence[str] | None, *, is_main_package: bool
+    ) -> list[str]:
+        # an injected package is not a preinstall step; an upgrade of the main package names no new specs and keeps
+        # the ones already on file
+        if not is_main_package:
+            return []
+        if preinstall_packages is None:
+            recorded = self.package_metadata.get(package_name)
+            return [] if recorded is None else list(recorded.preinstall_packages)
+        return list(preinstall_packages)
 
     @property
     def package_metadata(self) -> dict[str, PackageInfo]:
@@ -1021,21 +1054,26 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             return True
         return (self.bin_path / filename).is_file()
 
-    def upgrade_package_no_metadata(self, package_name: str, pip_args: list[str], cooldown_days: int | None) -> None:
+    def upgrade_package_no_metadata(self, package_spec: str, pip_args: list[str], cooldown_days: int | None) -> None:
         """Upgrade a package of an environment that has no pipx metadata.
 
-        :param package_name: the package to upgrade, as the environment records it.
+        :param package_spec: the requirement to install before the main package.
         :param pip_args: extra arguments for the installer.
         :param cooldown_days: skip releases uploaded fewer days ago than this.
         """
-        _LOGGER.info("Upgrading %s", package_descr := full_package_description(package_name, package_name))
+        _LOGGER.info("Upgrading %s", package_descr := full_package_description(package_spec, package_spec))
+        selector: Final[str | None] = (
+            valid_pypi_name(package_spec) or local_project_name(package_spec)
+            if self.backend_name == "uv"
+            else package_spec
+        )
         with animate(f"upgrading {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
                 venv_python=self._installer_python,
-                requirements=[package_name],
+                requirements=[package_spec],
                 pip_args=self._with_cooldown(pip_args, cooldown_days),
-                upgrade_package=package_name,
+                upgrade_package=selector,
                 log_pip_errors=False,
                 verbose=self.verbose,
             )

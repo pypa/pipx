@@ -12,10 +12,11 @@ import pytest
 from flit_core.wheel import make_wheel_in
 from packaging.specifiers import SpecifierSet
 
-from harness import run_pipx_cli
+from harness import run_pipx_cli, write_wheel
 from pipx import standalone_python
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
+from pipx.package_specifier import find_links_locations
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.requires_python import interpreter_for, rejected_constraint, unsatisfied_constraint
@@ -259,21 +260,40 @@ def test_install_keeps_the_default_python_for_the_other_packages(project_excludi
     ],
 )
 @pytest.mark.usefixtures("older_python", "capsys")
-def test_install_force_moving_to_a_supported_python_keeps_the_recorded_backend(
+def test_install_force_moving_to_a_supported_python_keeps_recorded_install_options(
+    *,
     make_needs_project: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     recorded: str,
     other: str,
     backend_args: list[str],
 ) -> None:
     this_python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
-    assert not run_pipx_cli(["install", "--backend", recorded, str(make_needs_project(f">={this_python}"))])
+    write_wheel(tmp_path, "acme_toolkit", "1.0")
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        recorded,
+        f'--pip-args=--find-links="{tmp_path}"',
+        "--preinstall",
+        "acme-toolkit",
+        str(make_needs_project(f">={this_python}")),
+    ])
     monkeypatch.setenv("PIPX_DEFAULT_BACKEND", other)
 
     assert not run_pipx_cli(["install", "--force", *backend_args, str(make_needs_project(f"<{this_python}"))])
 
-    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "needs-older")
-    assert (metadata.backend, (metadata.python_version or "").startswith(f"Python {this_python}.")) == (recorded, False)
+    venv_dir: Final[Path] = CTX.venvs / "needs-older"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    assert (
+        metadata.backend,
+        (metadata.python_version or "").startswith(f"Python {this_python}."),
+        metadata.main_package.preinstall_packages,
+        sorted(path.name for path in venv_dir.rglob("acme_toolkit-*.dist-info")),
+    ) == (recorded, False, ["acme-toolkit"], ["acme_toolkit-1.0.dist-info"])
+
+    assert find_links_locations(metadata.main_package.pip_args) == [str(tmp_path.resolve())]
 
 
 @_REQUIRES_UV

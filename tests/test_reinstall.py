@@ -48,6 +48,168 @@ def test_reinstall() -> None:
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
 
+@pytest.fixture
+def preinstalled_app(
+    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    tmp_path: Path,
+) -> tuple[Path, Path]:
+    toolkit: Final[Path] = write_wheel(tmp_path, "acme_toolkit", "1.0")
+    application: Final[Path] = write_wheel(tmp_path, "acme_app", "1.0", requires=("acme-toolkit",))
+    assert not run_pipx_cli(["install", "--preinstall", str(toolkit), str(application)])
+    return toolkit, application
+
+
+@pytest.mark.parametrize(
+    "rebuild",
+    [
+        pytest.param(["reinstall", "acme-app"], id="reinstall"),
+        pytest.param(["reinstall-all"], id="reinstall-all"),
+    ],
+)
+def test_rebuild_keeps_preinstalled_package(preinstalled_app: tuple[Path, Path], rebuild: list[str]) -> None:
+    toolkit, _application = preinstalled_app
+    expected: Final[tuple[list[str], list[str]]] = (
+        ["acme_toolkit-1.0.dist-info"],
+        [str(toolkit.resolve())],
+    )
+    assert _recorded_preinstall() == expected
+
+    # upgrade leaves the environment in place and must keep both the wheel and the record
+    assert not run_pipx_cli(["upgrade", "acme-app"])
+    assert _recorded_preinstall() == expected
+
+    assert not run_pipx_cli(rebuild)
+
+    assert _recorded_preinstall() == expected
+
+
+def _recorded_preinstall() -> tuple[list[str], list[str]]:
+    return (
+        sorted(path.name for path in (CTX.venvs / "acme-app").rglob("acme_toolkit-*.dist-info")),
+        PipxMetadata(CTX.venvs / "acme-app").main_package.preinstall_packages,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_separates_preinstall_from_editable_app(empty_project: Path, tmp_path: Path) -> None:
+    toolkit: Final[Path] = write_wheel(tmp_path, "acme_toolkit", "1.0")
+    assert not run_pipx_cli(["install", "--preinstall", str(toolkit), str(empty_project)])
+    assert not run_pipx_cli(["install", "--force", "--editable", str(empty_project)])
+
+    assert not run_pipx_cli(["reinstall", "empty-project"])
+
+    venv: Final[Path] = CTX.venvs / "empty-project"
+    main: Final[PackageInfo] = PipxMetadata(venv).main_package
+    assert ("--editable" in main.pip_args, list(venv.rglob("acme_toolkit-*.dist-info")) != []) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
+def test_install_all_replays_preinstall_package(
+    preinstalled_app: tuple[Path, Path], capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+) -> None:
+    toolkit, _application = preinstalled_app
+    capsys.readouterr()
+    assert not run_pipx_cli(["list", "--json"])
+    (spec_file := tmp_path / "pipx.json").write_text(capsys.readouterr().out, encoding="utf-8")
+    assert not run_pipx_cli(["uninstall", "acme-app"])
+
+    assert not run_pipx_cli(["install-all", "--backend", backend, str(spec_file)])
+
+    assert _recorded_preinstall() == (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())])
+
+
+def test_reinstall_refuses_changeable_preinstall_source(
+    preinstalled_app: tuple[Path, Path], mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    toolkit, _application = preinstalled_app
+    mocker.patch("pipx.package_specifier.changeable_by_others", autospec=True, return_value=toolkit)
+
+    assert run_pipx_cli(["reinstall", "acme-app"]) == 1
+
+    assert "refusing to replay a preinstall source another account can change" in capsys.readouterr().err
+    assert _recorded_preinstall() == (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())])
+
+
+@pytest.mark.usefixtures("preinstalled_app")
+def test_reinstall_keeps_the_environment_when_a_preinstall_source_needs_a_wheel(
+    empty_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    venv_dir: Final[Path] = CTX.venvs / "acme-app"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    recorded: Final[list[str]] = [str(empty_project.resolve())]
+    metadata.main_package = replace(metadata.main_package, preinstall_packages=recorded)
+    metadata.write()
+
+    assert run_pipx_cli(["reinstall", "acme-app"]) == 1
+
+    assert (
+        "recorded local preinstall sources must be built wheels" in capsys.readouterr().err,
+        _recorded_preinstall(),
+    ) == (True, (["acme_toolkit-1.0.dist-info"], recorded))
+
+
+def test_force_reinstall_resolves_new_dependencies_with_preinstall_packages(
+    preinstalled_app: tuple[Path, Path], tmp_path: Path
+) -> None:
+    toolkit, _application = preinstalled_app
+    wheelhouse: Final[Path] = tmp_path / "wheelhouse"
+    newer_toolkit: Final[Path] = write_wheel(tmp_path, "acme_toolkit", "2.0")
+    write_wheel(wheelhouse, "acme_helper", "2.0")
+    write_wheel(wheelhouse, "acme_app", "2.0", requires=("acme-toolkit", "acme-helper==2.0"))
+
+    assert not run_pipx_cli([
+        "install",
+        "--force",
+        "--preinstall",
+        str(toolkit),
+        "--preinstall",
+        str(newer_toolkit),
+        f"--pip-args=--no-index --find-links='{wheelhouse}'",
+        "acme-app>=1",
+    ])
+
+    venv_dir: Final[Path] = CTX.venvs / "acme-app"
+    assert (
+        PipxMetadata(venv_dir).main_package.package_version,
+        sorted(path.name for path in venv_dir.rglob("acme_helper-*.dist-info")),
+        _recorded_preinstall(),
+    ) == (
+        "2.0",
+        ["acme_helper-2.0.dist-info"],
+        (["acme_toolkit-2.0.dist-info"], [str(toolkit.resolve()), str(newer_toolkit.resolve())]),
+    )
+
+
+def test_manifest_sync_replays_preinstall_package(preinstalled_app: tuple[Path, Path], tmp_path: Path) -> None:
+    toolkit, application = preinstalled_app
+    (tmp_path / "pipx.toml").write_text(
+        "\n".join([
+            "[project]",
+            'name = "pipx-tools"',
+            'version = "1"',
+            "dependencies = []",
+            "",
+            "[dependency-groups]",
+            f'acme-app = ["acme-app @ {application.as_uri()}"]',
+            "",
+            "[tool.pipx]",
+            'version = "1.0"',
+            "",
+        ]),
+        encoding="utf-8",
+    )
+
+    assert not run_pipx_cli(["manifest", "sync", str(tmp_path / "pipx.toml")])
+
+    assert _recorded_preinstall() == (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())])
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_resolves_recorded_relative_find_links_in_venv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

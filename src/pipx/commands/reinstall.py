@@ -76,7 +76,7 @@ from pipx.options import (
     InstallOptions,
     RecordOptions,
 )
-from pipx.package_specifier import preserve_editable_install, with_recorded_index
+from pipx.package_specifier import preserve_editable_install, trusted_recorded_preinstall_packages, with_recorded_index
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -195,6 +195,7 @@ def reinstall(
     given: Final[list[str]] = list(options.pip_args) if main_package.lock_file is None else []
     # checked before the backup, so a refused source leaves the environment as it was
     main_pip_args: Final[list[str]] = _repair_pip_args(venv, main_package, given)
+    trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
     injected_pip_args: Final[dict[str, list[str]]] = {
         name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [])
         for name, package in venv.pipx_metadata.injected_packages.items()
@@ -304,7 +305,7 @@ def _rebuild_venv(
                         python=options.python,
                         venv_args=venv.pipx_metadata.venv_args,
                         python_flag_passed=options.python_flag_passed,
-                        preinstall_packages=[],
+                        preinstall_packages=main_package.preinstall_packages,
                     ),
                     existing=ExistingOptions(force=True, reinstall=True),
                     pip_args=main_pip_args,

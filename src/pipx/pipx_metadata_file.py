@@ -40,13 +40,14 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 #: Name of the file that records a virtual environment's pipx metadata.
 PIPX_INFO_FILENAME: Final[str] = "pipx_metadata.json"
 # bump only when the file format changes
-_METADATA_VERSION: Final[str] = "0.12"
+_METADATA_VERSION: Final[str] = "0.13"
 
 
 class _RawPackageRecord(TypedDict, total=False):
     package: str | None
     package_or_url: str | None
     pip_args: list[str]
+    preinstall_packages: list[str]
     package_version: str
     expected_apps: list[str]
     lock_file: Path | None
@@ -220,7 +221,7 @@ class PipxMetadata:
                 # 0.1 recorded no suffix, so take it from the venv name
                 main_package_data["suffix"] = self.venv_dir.name.removeprefix(package_name)
             metadata_dict["source_interpreter"] = None
-        elif version not in {_METADATA_VERSION, "0.11", "0.10", "0.9", "0.8", "0.7", "0.6", "0.5"}:
+        elif version not in {_METADATA_VERSION, "0.12", "0.11", "0.10", "0.9", "0.8", "0.7", "0.6", "0.5"}:
             msg = f"""
                 {self.venv_dir.name}: Unknown metadata version {version}, written
                 by a later version of pipx. Upgrade pipx to manage this package.
@@ -350,6 +351,8 @@ class PackageInfo:
     :param lock_file: the lock file the environment was installed from, or None.
     :param cooldown_days: the cooldown in days applied to the new releases, or None.
     :param pinned: whether the package is pinned.
+    :param preinstall_packages: specs installed before the main package. Empty for an injected package and for a
+        record written before pipx stored them.
     """
 
     package: str | None
@@ -362,6 +365,7 @@ class PackageInfo:
     lock_file: Path | None = None
     cooldown_days: int | None = None
     pinned: bool = False
+    preinstall_packages: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: _RawPackageInfo) -> Self:
@@ -465,6 +469,7 @@ class PackageInfo:
             "package": self.package,
             "package_or_url": self.package_or_url,
             "pip_args": self.pip_args,
+            "preinstall_packages": self.preinstall_packages,
             "package_version": self.package_version,
             "expected_apps": self.expected_apps,
             "lock_file": self.lock_file,

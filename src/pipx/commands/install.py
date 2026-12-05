@@ -64,10 +64,14 @@ from pipx.options import (
 )
 from pipx.package_specifier import (
     changeable_by_others,
+    drop_main_editable,
+    extract_index_options,
     kept_recorded_pip_args,
     package_spec_satisfied,
+    resolve_local_path,
     translate_pip_args,
     trusted_recorded_pip_args,
+    trusted_recorded_preinstall_packages,
     with_recorded_index,
     would_replace_direct_source,
 )
@@ -211,7 +215,11 @@ def _install_spec_venv(
                         python_from_snapshot=python_from_snapshot,
                         venv_args=options.environment.venv_args or venv_metadata.venv_args,
                         python_flag_passed=options.environment.python_flag_passed,
-                        preinstall_packages=[],
+                        preinstall_packages=(
+                            trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
+                            if options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
+                            else None
+                        ),
                     ),
                     existing=ExistingOptions(force=options.existing.force, preserve=options.existing.force),
                     pip_args=package_pip_args[0],
@@ -667,7 +675,7 @@ def _install_into_venv(
                     exposure_enabled=venv.pipx_metadata.exposure_enabled
                     if options.record.exposure_enabled is None
                     else options.record.exposure_enabled,
-                    preinstall_packages=options.environment.preinstall_packages,
+                    preinstall_packages=_preinstall_for_install(options, required_lock),
                 ),
                 pip_args=options.pip_args,
                 replay_constraints=options.replay_constraints,
@@ -741,10 +749,14 @@ class _EnvironmentBuild:
         venv.pipx_metadata.environment = venv.root.name
         # pipx writes the record last; a kill before it must not leave what looks like a pre-0.15 environment
         with marked_unfinished(venv.root):
-            for dependency in self.creation.preinstall_packages or []:
-                venv.upgrade_package_no_metadata(
-                    dependency, self.pip_args, cooldown_days=self.cooldown_days if self.lock_file is None else None
-                )
+            if self.creation.preinstall_packages:
+                preinstall_pip_args: Final[list[str]] = drop_main_editable(self.pip_args)
+                for dependency in self.creation.preinstall_packages:
+                    venv.upgrade_package_no_metadata(
+                        dependency,
+                        preinstall_pip_args,
+                        cooldown_days=self.cooldown_days if self.lock_file is None else None,
+                    )
             return venv.install_package(
                 package_name=self.package_name,
                 package_or_url=self.package_spec,
@@ -757,6 +769,7 @@ class _EnvironmentBuild:
                 lock_file=self.lock_file,
                 cooldown_days=self.cooldown_days,
                 pinned=self.pinned,
+                preinstall_packages=self.creation.preinstall_packages,
             )
 
 
@@ -766,6 +779,15 @@ class _VenvCreation:
     override_shared: bool
     exposure_enabled: bool
     preinstall_packages: list[str] | None
+
+
+def _preinstall_for_install(options: InstallOptions, lock_file: Path | None) -> list[str] | None:
+    if lock_file is not None:
+        if options.environment.preinstall_packages:
+            msg = "--lock cannot be combined with --preinstall"
+            raise PipxError(msg)
+        return []
+    return options.environment.preinstall_packages
 
 
 def _handle_existing_install(
@@ -958,9 +980,18 @@ def _build_and_expose(
         options.existing.preserve
         or options.existing.force
         or bool(build.expected_apps or options.exposure.include_resources_from)
+        or bool(build.creation.preinstall_packages or venv.pipx_metadata.main_package.preinstall_packages)
         or build.lock_file is not None
     )
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # one handler must roll back the whole build-and-expose sequence on failure
+        if build.creation.preinstall_packages:
+            build = replace(
+                build,
+                creation=replace(
+                    build.creation,
+                    preinstall_packages=[resolve_local_path(spec) for spec in build.creation.preinstall_packages],
+                ),
+            )
         with preserve_venv(venv_dir, enabled=exists, copy_upfront=preserve_existing_venv) as venv_backup:
             venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
             if exists and (build.lock_file is not None or (options.record.replace_lock and recorded_lock is not None)):
@@ -1003,6 +1034,7 @@ def _install_on_supported_python(
     venv_backup: VenvBackup,
     messages: list[OutputMessage],
 ) -> Venv:
+    recorded: Final[PackageInfo] = venv.pipx_metadata.main_package
     try:
         # uv installs onto an interpreter above the package's upper bound, so ask the metadata as well
         constraint = build.run(venv).unsupported_python
@@ -1016,12 +1048,23 @@ def _install_on_supported_python(
         options.environment,
         messages=messages,
     )
+    if build.creation.preinstall_packages is None and recorded.preinstall_packages:
+        build = replace(
+            build,
+            creation=replace(
+                build.creation,
+                preinstall_packages=trusted_recorded_preinstall_packages(recorded.preinstall_packages, venv.root),
+            ),
+            pip_args=with_recorded_index(
+                build.pip_args, extract_index_options(recorded.pip_args), venv.root, venv.backend_name
+            ),
+        )
     venv_backup.remove_venv()
     # the rebuild deletes the recorded backend; resolving it again could switch installer and index
     rebuilt: Final[Venv] = Venv(
         venv.root, python=interpreter, verbose=options.verbose, backend=BackendOptions(cli=venv.backend_name)
     )
-    build.run(rebuilt)
+    replace(build, force_reinstall=False).run(rebuilt)
     return rebuilt
 
 
