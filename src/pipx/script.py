@@ -2,11 +2,9 @@ from __future__ import annotations
 
 __lazy_modules__ = [
     "base64",
-    "hmac",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
-    "pipx.cache_key",
     "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
@@ -18,7 +16,6 @@ __lazy_modules__ = [
 ]
 
 import base64
-import hmac
 import re
 import stat
 import sys
@@ -33,7 +30,6 @@ from typing import TYPE_CHECKING, Final, cast
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
-from pipx.cache_key import read_or_create_secret
 from pipx.package_specifier import (
     looks_like_requirement,
     private_script_options,
@@ -85,6 +81,8 @@ def installable_script(
     if canonicalize_name(package_name) != resolved_name:
         msg = f"Script app {resolved_name!r} does not match package name {package_name!r}."
         raise PipxError(msg)
+
+    from pipx.cache_key import read_or_create_secret  # ruff:ignore[import-outside-top-level]  # secrets loads hashlib
 
     script: Final[_Script] = _read_script(package_or_url, expected_apps)
     try:
@@ -423,6 +421,7 @@ class _Script:
 
 
 def _write_wheel(directory: Path, package_name: str, script: _Script, secret: bytes) -> Path:
+    import hmac  # ruff:ignore[import-outside-top-level]  # loads OpenSSL, slows CLI startup
     from zipfile import ZIP_DEFLATED, ZipFile  # ruff:ignore[import-outside-top-level]  # slows startup
 
     digest: Final[str] = hmac.digest(secret, script.content.encode(), "sha256").hex()[:12]
