@@ -1019,11 +1019,14 @@ def _build_and_expose(
             )
         with preserve_venv(venv_dir, enabled=exists, copy_upfront=preserve_existing_venv) as venv_backup:
             installed: Final[Venv] = _build_install(venv, build, run, venv_backup, exists=exists)
+            messages: Final[list[OutputMessage]] = []
             replayed: list[str] = []
             with defer_post_install_actions(enabled=publication is not None) as deferred:
                 if publication is not None and _should_replay_injections(venv, installed, previous):
                     with force_replaces_only(publication.resources):
-                        _restore_injections(venv, installed, run, original_suffix=previous.exposure.suffix)
+                        messages.extend(
+                            _restore_injections(venv, installed, options, original_suffix=previous.exposure.suffix)
+                        )
                     installed.pipx_metadata.read()
                     replayed = [
                         name
@@ -1031,7 +1034,7 @@ def _build_and_expose(
                         if package.exposure.include_apps
                     ]
                 validate_expected_apps(installed, build.package_name, build.expected_apps)
-                run.messages.extend(
+                messages.extend(
                     run_post_install_actions(
                         installed,
                         build.package_name,
@@ -1051,8 +1054,9 @@ def _build_and_expose(
                         publication, venv_backup, installed, replayed, force=options.existing.force
                     )
 
-            run.messages.extend(deferred or ())
-            venv = installed
+            messages.extend(deferred or ())
+        run.messages.extend(messages)
+        venv = installed
     except (Exception, KeyboardInterrupt) as error:
         # any failure, an interrupt included, rolls back a new environment; pipx reports only a PipxError
         if not exists:
@@ -1138,24 +1142,24 @@ def _should_replay_injections(previous: Venv, installed: Venv, original: Package
     )
 
 
-def _restore_injections(venv: Venv, rebuilt: Venv, run: _InstallRun, *, original_suffix: str) -> None:
+def _restore_injections(
+    venv: Venv, rebuilt: Venv, options: InstallOptions, *, original_suffix: str
+) -> list[OutputMessage]:
     from pipx.commands.reinstall import replay_injections  # ruff:ignore[import-outside-top-level]  # reinstall imports install
 
     backend: Final[BackendOptions] = BackendOptions(cli=rebuilt.backend_name)
-    run.messages.extend(
-        replay_injections(
-            venv,
-            canonical_venv_dir=rebuilt.root,
-            options=ReinstallOptions(
-                local_bin_dir=run.options.local_bin_dir,
-                local_man_dir=run.options.local_man_dir,
-                python=rebuilt.python,
-                verbose=run.options.verbose,
-                backend=backend,
-            ),
-            injected_pip_args=None,
-            original_suffix=original_suffix,
-        )
+    return replay_injections(
+        venv,
+        canonical_venv_dir=rebuilt.root,
+        options=ReinstallOptions(
+            local_bin_dir=options.local_bin_dir,
+            local_man_dir=options.local_man_dir,
+            python=rebuilt.python,
+            verbose=options.verbose,
+            backend=backend,
+        ),
+        injected_pip_args=None,
+        original_suffix=original_suffix,
     )
 
 

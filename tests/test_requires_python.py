@@ -514,6 +514,7 @@ def test_forced_python_fallback_recovers_the_main_launcher_after_a_collision(
     older_python: str,
     mocker: MockerFixture,
     empty_project_wheel: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
     original: Final[str] = f">={MINIMUM_PYTHON_VERSION}"
@@ -530,7 +531,9 @@ def test_forced_python_fallback_recovers_the_main_launcher_after_a_collision(
         "pipx.commands.common.expose_package_resources", autospec=True, side_effect=PipxError("Unable to expose app")
     )
 
+    capsys.readouterr()
     assert run_pipx_cli(["install", "--force", "--suffix=-project", str(project)])
+    assert "injected package" not in capsys.readouterr().out
     mocker.stop(interrupted)
     assert not run_pipx_cli(["pin", environment])
 
