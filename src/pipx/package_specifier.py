@@ -1089,6 +1089,40 @@ def reject_relative_snapshot_config_paths(pip_args: list[str]) -> None:
             raise PipxError(msg)
 
 
+def validate_uv_local_source(spec: str) -> None:
+    """Refuse local package paths that uv can read as a fragment.
+
+    :param spec: the package specification to pass to uv.
+    :raises PipxError: when a local package path contains a literal hash.
+    """
+    if "#" not in spec and "%23" not in spec:
+        return
+    try:
+        parsed: Final[_ParsedPackage] = _parse_specifier(spec)
+    except PipxError:
+        return
+    match parsed:
+        case _LocalPath(path=path):
+            contains_hash = "#" in _split_path_extras(path)[0] or "#" in _split_path_extras(spec)[0]
+        case _Url(url=url):
+            contains_hash = _uv_reference_contains_path_hash(url)
+        case _Pep508(requirement=requirement):
+            contains_hash = _uv_reference_contains_path_hash(requirement.url or "")
+    if contains_hash:
+        msg = "uv cannot reliably install a local package from a path containing '#'. Use --backend pip."
+        raise PipxError(msg)
+
+
+def _uv_reference_contains_path_hash(url: str) -> bool:
+    try:
+        parts: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme == "file":
+        return "#" in urllib.parse.unquote(parts.path)
+    return "#" in url and (not parts.scheme or bool(Path(url).drive)) and Path(url).expanduser().exists()
+
+
 def package_spec_satisfied(package_spec: str, package_name: str, installed_version: str, installed_spec: str) -> bool:
     """Return whether an installed package already satisfies a package spec.
 
@@ -1435,6 +1469,7 @@ __all__ = [
     "translate_pip_args",
     "trusted_recorded_pip_args",
     "valid_pypi_name",
+    "validate_uv_local_source",
     "wheel_project_name",
     "with_installer_options",
     "with_recorded_index",

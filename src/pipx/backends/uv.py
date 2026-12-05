@@ -174,7 +174,11 @@ class UvBackend(Backend):
         :param verbose: show the progress of the installation.
         :returns: the completed uv process.
         """
+        from pipx import package_specifier  # ruff:ignore[import-outside-top-level]  # uv install only
+
         reject_empty_index(pip_args)
+        for spec, _ in package_specifier.install_specs([*pip_args, *requirements]):
+            package_specifier.validate_uv_local_source(spec)
         cmd = self._uv_pip_command("install", venv_python, verbose=verbose)
         # uv's --upgrade re-resolves every dependency, pip's only-if-needed default upgrades only the named package
         if upgrade_package is not None:
