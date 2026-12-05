@@ -29,6 +29,7 @@ from pipx.package_specifier import (
     absolute_path_pip_args,
     changeable_recorded_source,
     extract_index_connection_options,
+    installs_editable,
     kept_recorded_pip_args,
     reject_empty_path_options,
     valid_pypi_name,
@@ -218,7 +219,7 @@ def _list_venv_outdated(
             )
         elif upgradable_only and package_info.pinned:
             continue
-        elif "--editable" in package_info.pip_args:
+        elif installs_editable(package_info.pip_args, package_name):
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="editable"))
         elif valid_pypi_name(package_info.package_or_url) is None:
             skipped.append(_SkippedPackage(environment=venv.name, package=display_name, reason="non-index"))

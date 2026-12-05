@@ -3,14 +3,16 @@ from __future__ import annotations
 import json
 import platform
 import shutil
+import stat
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 from venv import EnvBuilder
 
 import pytest
 
-from harness import LEGACY_MAIN_PACKAGE, CurrentMetadata, run_pipx_cli
+from harness import LEGACY_MAIN_PACKAGE, SKIP_IF_WINDOWS, CurrentMetadata, run_pipx_cli
 from package_info import PKG
 from pipx.backends import UV, Backend
 from pipx.options import BackendOptions, ExposureOptions
@@ -18,15 +20,22 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.util import InstalledNameMismatchError, PipxError, get_venv_paths
-from pipx.venv import Venv, reset_backend_override_warnings
+from pipx.venv import Venv, VenvContainer, reset_backend_override_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
 
     from pipx.constants import ExitCode
+
+
+@SKIP_IF_WINDOWS
+def test_new_environment_lock_has_owner_only_permissions(tmp_path: Path) -> None:
+    lock = VenvContainer(tmp_path).venv_lock(tmp_path / "demo")
+
+    with lock:
+        assert stat.S_IMODE(Path(lock.lock_file).stat().st_mode) == 0o600
 
 
 @pytest.fixture

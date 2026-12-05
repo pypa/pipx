@@ -28,12 +28,18 @@ Narrow or reshape it:
 
     $ pipx upgrade black
 
+To pick a version for one upgrade, include a constraint such as ``pipx upgrade 'black<26'``. Use ``pipx pin`` to keep
+the installed version on later runs.
+
 Add ``--include-injected`` to upgrade injected packages alongside the main app. Pass ``--install`` to install the
 package spec when it is missing rather than error.
 
 pipx exposes any apps, manual pages, and shell completions the new version adds, and removes the ones it no longer
 ships, so ``pipx list`` and ``PIPX_BIN_DIR`` match the upgraded package. ``upgrade-all`` and ``pipx install --upgrade``
 do the same.
+
+When you name the main package in a ``pipx runpip VENV install --upgrade PACKAGE`` command, pipx removes exposed
+launchers for commands the new release dropped.
 
 Verify:
 
@@ -58,8 +64,8 @@ one-at-a-time run. A failed environment does not stop the others. `pip <https://
 <https://github.com/astral-sh/uv>`__ cannot prompt for input, such as index credentials, during any pipx command other
 than ``pipx runpip``. Pass ``--verbose`` to upgrade them one at a time.
 
-Ctrl-C, ``SIGTERM`` or ``SIGHUP`` stops pipx from starting more upgrades, and pipx finishes the ones already in progress
-before it exits, since an upgrade cut short leaves an environment with a mix of old and new files. Press Ctrl-C again to
+Ctrl-C, ``SIGTERM``, ``SIGHUP`` or ``SIGQUIT`` stops pipx from starting more upgrades. pipx finishes those already in
+progress before it exits, since an interrupted upgrade can leave old and new files in the same environment. Press Ctrl-C again to
 stop those too. pipx then reports each environment it stopped mid-upgrade, ``pipx list`` flags it, and the next ``pipx
 upgrade-all``, ``pipx upgrade`` or ``pipx reinstall`` of it reinstalls it from its metadata. With ``--verbose`` the
 first Ctrl-C already stops the running upgrade.
@@ -138,13 +144,16 @@ Verify:
 Run it after installing a new Python version so every app moves to it. Use ``--python`` to target a specific
 interpreter and ``--skip PKG ...`` to exclude environments.
 
+If a legacy environment would rebuild under a name another environment already uses, pipx reports the collision and
+leaves the legacy environment at its current path.
+
 pipx rebuilds up to eight environments at once (fewer on machines with fewer CPUs) and holds back the output of each
 until the ones before it finish, so it reads the same as a one-at-a-time run. Resources that several environments
 expose, failed environments and credential prompts work as described for ``upgrade-all`` above. Pass ``--verbose`` to
 rebuild them one at a time and watch the pip or uv output as it happens.
 
-Ctrl-C, ``SIGTERM`` or ``SIGHUP`` stops the rebuilds in progress and restores each of those environments from its
-backup; the environments already rebuilt keep their new build.
+Ctrl-C, ``SIGTERM``, ``SIGHUP`` or ``SIGQUIT`` stops the rebuilds in progress and restores each of those environments from
+its backup. Environments that finished rebuilding keep their new build.
 
 Verify:
 

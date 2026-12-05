@@ -26,6 +26,7 @@ from harness import (
     pipx_subprocess_env,
     run_pipx_cli,
     unwrap_log_text,
+    write_wheel,
 )
 from package_info import PKG
 from pipx import main, shared_libs
@@ -381,17 +382,22 @@ def test_install_records_expected_app() -> None:
 # names that group as its default
 @pytest.mark.parametrize("group", [pytest.param(None, id="flat"), pytest.param("pycowsay", id="grouped")])
 @pytest.mark.parametrize(
-    "backend",
+    ("backend", "pip_args"),
     [
-        pytest.param("pip", id="pip"),
-        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+        pytest.param("pip", [], id="pip"),
+        pytest.param(
+            "uv",
+            ["--pip-args=--no-deps"],
+            id="uv",
+            marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed"),
+        ),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_install_from_pylock(make_pylock: MakePylock, backend: str, group: str | None) -> None:
+def test_install_from_pylock(make_pylock: MakePylock, backend: str, pip_args: list[str], group: str | None) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2", group)
 
-    assert not run_pipx_cli(["install", "--backend", backend, "--lock", str(lock_file), "pycowsay>=0"])
+    assert not run_pipx_cli(["install", "--backend", backend, *pip_args, "--lock", str(lock_file), "pycowsay>=0"])
 
     metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "pycowsay").main_package
     assert (
@@ -444,6 +450,30 @@ def test_install_cooldown(
 
     metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "pycowsay").main_package
     assert (backend_option in caplog.text, metadata.cooldown_days) == (True, 7)
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_editable_install_with_cooldown(empty_project: Path, package_cache_dir: Path, backend: str) -> None:
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        "--editable",
+        "--cooldown",
+        "7",
+        f"--pip-args=--no-index --find-links={package_cache_dir}",
+        str(empty_project),
+    ])
+
+    metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert ("--editable" in metadata.pip_args, metadata.cooldown_days) == (True, 7)
 
 
 @pytest.mark.parametrize(
@@ -1043,6 +1073,53 @@ def test_install_upgrade_satisfied_spec_is_offline(capsys: pytest.CaptureFixture
         check_shared.call_count,
         upgrade_package.call_count,
     ) == (True, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("requirement", "exit_code", "message"),
+    [
+        pytest.param("mytool", EXIT_CODE_OK, "mytool 1.0 already satisfies mytool", id="already-satisfied"),
+        pytest.param("mytool==2.0", 1, "Use `pipx upgrade mytool` to keep its recorded source", id="source-change"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_upgrade_keeps_direct_source(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, requirement: str, exit_code: int, message: str
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "original", "mytool", "1.0")
+    write_wheel(tmp_path / "index", "mytool", "2.0")
+    assert not run_pipx_cli(["install", str(wheel)])
+    original: Final[str | None] = PipxMetadata(CTX.venvs / "mytool").main_package.package_or_url
+    capsys.readouterr()
+
+    assert (
+        run_pipx_cli([
+            "install",
+            "--upgrade",
+            f'--pip-args=--no-index --find-links="{tmp_path / "index"}"',
+            requirement,
+        ])
+        == exit_code
+    )
+
+    stdout, stderr = capsys.readouterr()
+    metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "mytool").main_package
+    assert (message in stdout + stderr, metadata.package_version, metadata.package_or_url) == (
+        True,
+        "1.0",
+        original,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_upgrade_satisfied_by_recorded_local_extra(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "mytool", "1.0", provides_extra=("tools",))
+    assert not run_pipx_cli(["install", f"{wheel}[tools]"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["install", "--upgrade", "mytool[tools]"])
+
+    assert "mytool 1.0 already satisfies mytool[tools]" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1712,6 +1789,22 @@ def test_install_inline_script_by_bare_relative_name(inline_script: Path, monkey
     ) == (0, str(inline_script.resolve()))
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    "app_options", [pytest.param([], id="inferred"), pytest.param(["--app", "hello-py"], id="matching-package-name")]
+)
+def test_install_upgrade_accepts_an_explicit_relative_script(
+    inline_script: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app_options: list[str]
+) -> None:
+    monkeypatch.chdir(inline_script.parent)
+    assert not run_pipx_cli(["install", *app_options, inline_script.name])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["install", "--upgrade", *app_options, inline_script.name])
+
+    assert "upgraded package hello" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "directory",
     [pytest.param("[1]", id="whole-name"), pytest.param("a[x]b", id="inside-name")],
@@ -2301,6 +2394,7 @@ def test_install_skip_maintenance_without_index(
 ) -> None:
     (wheelhouse := tmp_path / "wheelhouse").mkdir()
     wheel: Final[str | Path] = shutil.copy2(next(package_cache_dir.glob("pycowsay-*.whl")), wheelhouse)
+    shutil.copy2(next(package_cache_dir.glob("pip-26.2.2-*.whl")), wheelhouse)
 
     assert not run_pipx_cli([
         "install",

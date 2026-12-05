@@ -4,8 +4,9 @@ from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS, WINDOWS
 
 __lazy_modules__ = [
     "ast",
+    "base64",
     "configparser",
-    "importlib",
+    "hashlib",
     "json",
     "packaging.requirements",
     "packaging.utils",
@@ -21,7 +22,9 @@ __lazy_modules__ = [
 ]
 
 import ast
+import base64
 import configparser
+import hashlib
 import json
 import logging
 import os
@@ -53,12 +56,14 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
-def inspect_venv(
+def inspect_venv(  # ruff:ignore[too-many-arguments]  # pin checking shares the resource traversal
     root_package_name: str,
     root_package_extras: set[str],
     venv_bin_path: Path,
     venv_python_path: Path,
     venv_man_path: Path,
+    *,
+    pin_versions: Mapping[str, str] | None = None,
 ) -> VenvMetadata:
     """Inspect a virtual environment for the apps, man pages and dependencies of its package.
 
@@ -67,6 +72,7 @@ def inspect_venv(
     :param venv_bin_path: the bin directory of the environment.
     :param venv_python_path: the interpreter of the environment.
     :param venv_man_path: the man directory of the environment.
+    :param pin_versions: restored pins whose versions must satisfy dependency requirements.
     :returns: the metadata found.
     :raises PipxError: when the environment has no metadata for its package or cannot be inspected.
     """
@@ -79,6 +85,7 @@ def inspect_venv(
         man_path=venv_man_path,
         env=venv_env,
         distributions=get_distributions_by_name(venv_sys_path),
+        pin_versions=pin_versions,
     )
 
     if (root_dist := venv_inspect_info.distributions.get(canonicalize_name(root_req.name))) is None:
@@ -219,6 +226,7 @@ class _VenvInspectInformation:
     env: dict[str, str]
     bin_path: Path
     man_path: Path
+    pin_versions: Mapping[str, str] | None = None
 
 
 def get_distributions_by_name(paths: list[str]) -> dict[str, metadata.Distribution]:
@@ -261,6 +269,13 @@ def _dfs_package_resources(
     share_path: Final[Path] = venv_inspect_info.man_path.parent
     for dep_req in _get_package_dependencies(dist, package_req.extras, venv_inspect_info.env):
         dep_name = canonicalize_name(dep_req.name)
+        if (
+            venv_inspect_info.pin_versions is not None
+            and (version := venv_inspect_info.pin_versions.get(dep_name)) is not None
+            and not dep_req.specifier.contains(version, prereleases=True)
+        ):
+            msg = f"Cannot pin {dep_name} at {version}: {package_req.name} requires {dep_req.specifier}."
+            raise PipxError(msg)
         if dep_name in dep_visited and dep_req.extras <= dep_visited[dep_name]:
             # revisiting a dependency with no new extras would recurse forever and repeat its resources
             continue
@@ -318,13 +333,8 @@ def _get_resources(dist: metadata.Distribution, bin_path: Path, man_path: Path) 
 
 
 def _get_apps_from_entry_points(dist: metadata.Distribution, bin_path: Path) -> set[str]:
-    # every wheel unpacks into one site-packages, so a dependency can plant entry_points.txt in this .dist-info
-    if dist.read_text("RECORD") is not None and not any(
-        path.name == "entry_points.txt" and path.parent.suffix == ".dist-info" for path in dist.files or []
-    ):
-        return set()
     app_names: Final[set[str]] = set()
-    for entry_point in dist.entry_points:
+    for entry_point in _verified_entry_points(dist):
         if entry_point.group not in {"console_scripts", "gui_scripts"} or not is_file_name(entry_point.name):
             continue
         if (bin_path / entry_point.name).exists():
@@ -333,6 +343,42 @@ def _get_apps_from_entry_points(dist: metadata.Distribution, bin_path: Path) -> 
         if WINDOWS and (bin_path / f"{entry_point.name}.exe").exists():
             app_names.add(f"{entry_point.name}.exe")
     return app_names
+
+
+def _verified_entry_points(dist: metadata.Distribution) -> Iterable[metadata.EntryPoint]:
+    # Wheels share site-packages, so another wheel can change this table without updating its RECORD.
+    if dist.read_text("RECORD") is None:
+        return dist.entry_points
+    if not isinstance(dist, metadata.PathDistribution):
+        return ()
+    # importlib.metadata only exposes the parent of the discovered metadata directory publicly.
+    metadata_file: Final[Path] = Path(str(dist._path.joinpath("entry_points.txt")))  # ruff:ignore[private-member-access]  # real entry-point path
+    for record in dist.files or ():
+        if record.name != "entry_points.txt" or Path(str(record.locate())) != metadata_file:
+            continue
+        try:
+            data: Final[bytes] = record.read_binary()
+            if record.hash is not None:
+                digest: Final[bytes] = hashlib.new(record.hash.mode, data).digest()
+                if base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii") != record.hash.value:
+                    return ()
+            contents: Final[str] = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except (OSError, TypeError, ValueError):
+            return ()
+        return _EntryPointsSnapshot(dist, contents).entry_points
+    return ()
+
+
+class _EntryPointsSnapshot(metadata.Distribution):
+    def __init__(self, dist: metadata.Distribution, contents: str) -> None:
+        self._dist: Final[metadata.Distribution] = dist
+        self._contents: Final[str] = contents
+
+    def read_text(self, filename: str) -> str | None:
+        return self._contents if filename == "entry_points.txt" else self._dist.read_text(filename)
+
+    def locate_file(self, path: str | os.PathLike[str]) -> Path:
+        return Path(str(self._dist.locate_file(path)))
 
 
 def _get_resources_from_dist_files(dist: metadata.Distribution, bin_path: Path, man_path: Path) -> _ResourceNames:

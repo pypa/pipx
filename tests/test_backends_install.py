@@ -6,8 +6,9 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import run_pipx_cli
+from harness import run_pipx_cli, write_wheel
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,6 +35,25 @@ def test_uv_backend_install_index_url_beats_uv_default_index(
     monkeypatch.setenv("UV_DEFAULT_INDEX", tmp_path.as_uri())
 
     assert run_pipx_cli(["install", "pycowsay", "--backend", "uv", "--index-url", pipx_local_pypiserver]) == 0
+
+
+@_REQUIRES_UV
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_backend_install_reads_config_from_explicit_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory: Final[Path] = tmp_path / "project folder"
+    index: Final[Path] = directory / "simple"
+    wheel: Final[Path] = write_wheel(index / "mytool", "mytool", "1.0")
+    wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    (directory / "uv.toml").write_text(f'[[index]]\nurl = "{index.as_uri()}"\ndefault = true\n', encoding="utf-8")
+    for variable in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    assert not run_pipx_cli(["install", "--backend", "uv", "mytool", f'--pip-args=--directory="{directory}"'])
+
+    assert PipxMetadata(CTX.venvs / "mytool").main_package.package_version == "1.0"
 
 
 @pytest.fixture

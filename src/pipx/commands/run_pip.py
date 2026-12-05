@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 __lazy_modules__ = [
+    "contextlib",
     "packaging.utils",
     "pathlib",
     "pipx.backends",
@@ -12,27 +13,26 @@ __lazy_modules__ = [
     "pipx.venv",
 ]
 
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
 from pipx.backends import PIP
-from pipx.commands.common import package_name_from_spec
+from pipx.commands.common import exposed_app_launchers, package_name_from_spec, remove_dropped_app_launchers
 from pipx.commands.transaction import preserve_venv, runs_from_venv
 from pipx.options import BackendOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
     extract_index_options,
     install_specs,
-    replace_index_options,
-    with_editable_pip_args,
-    without_editable_pip_args,
 )
 from pipx.util import PipxError
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
+    from pipx.commands.common import AppLauncher
     from pipx.constants import ExitCode
     from pipx.pipx_metadata_file import PackageInfo
 
@@ -51,28 +51,39 @@ def run_pip(package: str, venv_dir: Path, pip_args: list[str], *, verbose: bool)
     if not venv.python_path.exists():
         msg = f"pipx has no venv for {package!r}; run 'pipx list' to see the installed packages"
         raise PipxError(msg)
+    installs: Final[bool] = pip_args[:1] == ["install"]
     index_args: Final[list[str]] = (
         absolute_path_pip_args(
             extract_index_options(pip_args[1:], split_short_equals=venv.backend_name != PIP), Path.cwd()
         )
-        if pip_args[:1] == ["install"]
+        if installs
         else []
     )
     venv.verbose = True
+    launchers: dict[Path, AppLauncher] = {}
+    if installs:
+        # Broken resource metadata must not prevent a direct pip invocation.
+        with suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            launchers = exposed_app_launchers(venv)
     # pip may change the pipx running this, which keeps importing its own version from the copy
     with preserve_venv(venv_dir, enabled=runs_from_venv(venv_dir)):
         exit_code: Final[ExitCode] = venv.run_pip_get_exit_code(pip_args)
-    if exit_code == 0:
-        _sync_main_package_metadata_after_runpip_install(venv, pip_args, index_args)
+    if (
+        exit_code == 0
+        and installs
+        and _sync_main_package_metadata_after_runpip_install(venv, pip_args, index_args)
+        and launchers
+    ):
+        remove_dropped_app_launchers(venv, launchers)
     return exit_code
 
 
-def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str], index_args: list[str]) -> None:
+def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[str], index_args: list[str]) -> bool:
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
     if main_package.package is None:
-        return
+        return False
 
-    for package_spec, editable in install_specs(pip_args[1:]) if pip_args[:1] == ["install"] else []:
+    for package_spec, editable in install_specs(pip_args[1:]):
         package_name = package_name_from_spec(
             package_spec,
             str(venv.python_path),
@@ -86,20 +97,13 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
         venv.update_package_metadata(
             package_name=main_package.package,
             package_or_url=package_spec,
-            pip_args=_updated_main_package_pip_args(main_package.pip_args, index_args, editable=editable),
+            pip_args=venv.refresh_runpip_args(main_package.pip_args, index_args, editable=editable),
             exposure=main_package.exposure,
             is_main_package=True,
             pinned=main_package.pinned,
         )
-        return
-
-
-def _updated_main_package_pip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
-    pip_args = without_editable_pip_args(existing_pip_args)
-    # Upgrade and reinstall must use the same indexes as the latest install.
-    if index_args:
-        pip_args = replace_index_options(pip_args, index_args)
-    return with_editable_pip_args(pip_args) if editable else pip_args
+        return True
+    return False
 
 
 __all__ = [
