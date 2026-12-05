@@ -326,8 +326,9 @@ def test_uv_unknown_settings_report_uses_strict_matching(mocker: MockerFixture) 
 )
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_replay_prefers_available_recorded_version(
-    backend: str, recorded: str, spec: str, expected: str, tmp_path: Path
+    backend: str, recorded: str, spec: str, expected: str, tmp_path: Path, *, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("COLUMNS", "50")
     assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "tool", "1"))])
     write_wheel(tmp_path, "plugin", "1")
     write_wheel(tmp_path, "plugin", "2")
@@ -377,6 +378,12 @@ def test_preference_skips_a_wheel_for_another_python(
 @pytest.mark.parametrize(
     "error",
     [
+        pytest.param(
+            "error: No solution found when resolving dependencies\n"
+            "  cause: Because there is no version of plugin==1 and you require plugin==1, we can conclude that "
+            "your requirements are unsatisfiable.\n  hint: Check the configured index.",
+            id="uv-additional-diagnostic",
+        ),
         pytest.param("ERROR: The requested file could not be read", id="io"),
         pytest.param(
             "WARNING: access failed\nERROR: unavailable\nERROR: No matching distribution found for plugin===1",

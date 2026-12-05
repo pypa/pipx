@@ -211,10 +211,12 @@ def _check_resolution(process: CompletedProcess[str], requirement: Requirement) 
                 unavailable = detail.startswith(
                     f"ERROR: Could not find a version that satisfies the requirement {pip_spec} (from versions: "
                 )
-            case ["error: No solution found when resolving dependencies", cause]:
+            case [header, *_] if header.startswith("error:"):
                 uv_spec = f"{name}=={exact.version}"
-                unavailable = cause.strip().startswith(
-                    f"cause: Because there is no version of {uv_spec} and you require {uv_spec},"
+                # uv wraps both lines to the terminal width. Require its entire missing-version diagnostic.
+                unavailable = " ".join(process.stderr.split()) == (
+                    f"error: No solution found when resolving dependencies cause: Because there is no version of "
+                    f"{uv_spec} and you require {uv_spec}, we can conclude that your requirements are unsatisfiable."
                 )
             case [reason]:
                 unavailable = reason.startswith(f"ERROR: Package '{name}' requires a different Python:")
