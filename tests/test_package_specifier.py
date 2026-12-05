@@ -20,6 +20,7 @@ from pipx.package_specifier import (
     fix_package_name,
     get_extras,
     installs_editable,
+    kept_recorded_pip_args,
     package_spec_satisfied,
     parse_specifier_for_install,
     parse_specifier_for_metadata,
@@ -196,6 +197,74 @@ def test_checks_explicit_uv_config_without_discovery(tmp_path: Path) -> None:
 )
 def test_translate_pip_source_options(given: list[str], backend: str, expected: list[str]) -> None:
     assert translate_pip_args(given, backend, "demo") == (expected, [])
+
+
+@pytest.mark.parametrize(
+    ("recorded", "backend", "option"),
+    [
+        pytest.param(["--uploaded-prior-to=P7D"], UV, "--uploaded-prior-to", id="pip"),
+        pytest.param(["--uploaded-prior", "P7D"], UV, "--uploaded-prior-to", id="pip-abbreviation"),
+        pytest.param(["--exclude-newer", "P7D"], PIP, "--exclude-newer", id="uv"),
+        pytest.param(["--exclude-newer-package=demo=P7D"], PIP, "--exclude-newer-package", id="uv-package"),
+    ],
+)
+def test_backend_translation_refuses_recorded_upload_cutoff(recorded: list[str], backend: str, option: str) -> None:
+    with pytest.raises(PipxError) as failure:
+        translate_pip_args(recorded, backend, "demo")
+    assert f"its recorded upload cutoff {option}" in failure.value.raw_message
+
+
+@pytest.mark.parametrize(
+    ("given", "recorded", "from_backend", "to_backend", "expected"),
+    [
+        pytest.param(
+            ["--no-cache"],
+            ["--uploaded-prior-to", "P7D", "--index-url=https://index.example/simple"],
+            PIP,
+            UV,
+            ["--index-url=https://index.example/simple", "--uploaded-prior-to", "P7D"],
+            id="unrelated-option",
+        ),
+        pytest.param(
+            ["--index-url=https://new-index.example/simple"],
+            ["--default-index=https://index.example/simple", "--exclude-newer=P7D"],
+            UV,
+            PIP,
+            ["--exclude-newer=P7D"],
+            id="new-index",
+        ),
+        pytest.param(["--exclude-newer=P2D"], ["--uploaded-prior-to=P7D"], PIP, UV, [], id="explicit-uv-global-cutoff"),
+        pytest.param(
+            ["--uploaded-prior-to=P2D"],
+            ["--exclude-newer=P7D", "--exclude-newer-package=demo=P14D"],
+            UV,
+            PIP,
+            ["--exclude-newer-package=demo=P14D"],
+            id="explicit-pip-cutoff-keeps-scoped-policy",
+        ),
+        pytest.param(
+            ["--exclude-newer-package=demo=P2D"],
+            ["--uploaded-prior-to=P7D"],
+            PIP,
+            UV,
+            ["--uploaded-prior-to=P7D"],
+            id="scoped-cutoff-keeps-global-policy",
+        ),
+        pytest.param(
+            ["--", "--exclude-newer=P2D"],
+            ["--uploaded-prior-to=P7D"],
+            PIP,
+            UV,
+            ["--uploaded-prior-to=P7D"],
+            id="operand-keeps-global-policy",
+        ),
+        pytest.param(["--no-cache-dir"], ["--uploaded-prior-to=P7D"], PIP, PIP, [], id="same-backend"),
+    ],
+)
+def test_keep_recorded_upload_cutoffs_when_switching_backends(
+    given: list[str], recorded: list[str], from_backend: str, to_backend: str, expected: list[str]
+) -> None:
+    assert kept_recorded_pip_args(given, recorded, from_backend, to_backend) == expected
 
 
 @pytest.mark.parametrize(

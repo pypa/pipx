@@ -32,12 +32,14 @@ from harness import (
 from package_info import PKG
 from pipx import shared_libs
 from pipx.backends import uv as uv_backend
+from pipx.commands import common
 from pipx.main import cli
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.shared_libs import DISABLE_SHARED_LIBS_AUTO_UPGRADE, SHARED_LIBS_MAX_AGE_SEC
 from pipx.util import PipxError, get_venv_paths
+from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -728,6 +730,51 @@ def test_upgrade_removes_dropped_app(
         sorted(path.name for path in CTX.bin_dir.iterdir()),
         "empty-project-extra" in capsys.readouterr().out,
     ) == ([app_name("empty-project")], False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_removes_copy_of_dropped_app_alias(two_app_project: Path, mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    assert not run_pipx_cli(["unexpose", "empty-project"])
+    bin_dir, _, _ = get_venv_paths(CTX.venvs / "empty-project")
+    alias: Final[Path] = bin_dir / "empty-project-extra"
+    source: Final[Path] = alias.rename(bin_dir / "extra-launcher")
+    alias.symlink_to(source)
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    assert not run_pipx_cli(["expose", "empty-project"])
+    assert (exposed := CTX.bin_dir / source.name).is_file()
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["upgrade", "empty-project"])
+
+    assert not exposed.exists()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_keeps_deferred_copy_from_new_alias(mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    venv: Final[Venv] = Venv(CTX.venvs / "tool")
+    venv.bin_path.mkdir(parents=True)
+    (source := venv.bin_path / "launcher").write_text("old", encoding="utf-8")
+    (previous := venv.bin_path / "previous-tool").symlink_to(source)
+    common.expose_resources_globally("app", CTX.bin_dir, [previous], force=False)
+    exposed: Final[Path] = CTX.bin_dir / source.name
+    assert exposed.read_text(encoding="utf-8") == "old"
+    (current := venv.bin_path / "new-tool").symlink_to(source)
+    source.write_text("new", encoding="utf-8")
+    old_package: Final[PackageInfo] = venv.pipx_metadata.main_package
+    package: Final[PackageInfo] = replace(
+        old_package, package="tool", resources=replace(old_package.resources, app_paths=[current])
+    )
+    venv.pipx_metadata.main_package = package
+
+    with common.defer_post_install_actions(enabled=True):
+        common.expose_package_resources(package, CTX.bin_dir, CTX.man_dir, force=True)
+        common.remove_stale_venv_resources({exposed}, venv, CTX.bin_dir, CTX.man_dir)
+
+    assert exposed.read_text(encoding="utf-8") == "new"
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

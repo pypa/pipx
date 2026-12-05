@@ -232,6 +232,11 @@ _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
 # --group accepts a group name, optionally preceded by a pyproject.toml path
 _PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group", "--user"}
 _UV_CONFIG_OPTIONS: Final[frozenset[str]] = frozenset({"--config-file", "--directory", "--no-config", "--project"})
+_UPLOAD_CUTOFF_OPTIONS: Final[frozenset[str]] = frozenset({
+    "--uploaded-prior-to",
+    "--exclude-newer",
+    "--exclude-newer-package",
+})
 # value-taking options a recorded snapshot may carry, as their (uv, pip) spellings
 _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
     **dict.fromkeys(("--default-index", "--index-url", "--pypi-url", "-i"), ("--default-index", "--index-url")),
@@ -242,6 +247,7 @@ _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = Mapping
     **{
         option: (option, option)
         for option in (_UV_CONFIG_OPTIONS - {"--no-config"})
+        | _UPLOAD_CUTOFF_OPTIONS
         | {"--keyring-provider", "--index-strategy", "--prerelease"}
     },
 })
@@ -892,7 +898,7 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
     :param backend: the backend that installs the packages.
     :param environment: the name of the environment, for the error message.
     :returns: the translated arguments, and the arguments dropped because the backend has no equivalent.
-    :raises PipxError: when a recorded index option has no equivalent in the backend.
+    :raises PipxError: when a recorded index option or upload cutoff cannot be translated.
     """
     # keeping the recorded index stops a snapshot moved to the other backend from installing from PyPI instead
     to_pip: Final[bool] = backend == PIP
@@ -927,18 +933,12 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
                 translated.extend([flag, value])
             case "--index-strategy" if value == "unsafe-best-match":
                 pass  # pip always picks the best match across its indexes
-            case _ if flag in _UV_CONFIG_OPTIONS or flag in {
+            case _ if flag in _UV_CONFIG_OPTIONS | _UPLOAD_CUTOFF_OPTIONS or flag in {
                 "--allow-insecure-host",
                 "--keyring-provider",
                 "--index-strategy",
             }:
-                displayed: Final[str] = " ".join(filter(None, (flag, redact_url_credentials(value))))
-                msg = (
-                    f"Cannot install {environment} with the {backend} backend: its recorded index option {displayed} "
-                    f"has no {backend} equivalent, and dropping it could install from "
-                    "a different index."
-                )
-                raise PipxError(msg)
+                raise _untranslatable_installer_policy(environment, backend, flag, value)
             case _:
                 dropped.append(argument)
     return translated, dropped
@@ -973,6 +973,18 @@ def _expand_pip_abbreviation(argument: str) -> str:
     if not flag.startswith("--") or (name := _pip_long_option_name(flag)) is None:
         return argument
     return f"{name}{separator}{value}"
+
+
+def _untranslatable_installer_policy(environment: str, backend: str, flag: str, value: str) -> PipxError:
+    policy, limitation = (
+        ("upload cutoff", "cannot be translated safely")
+        if flag in _UPLOAD_CUTOFF_OPTIONS
+        else ("index option", f"has no {backend} equivalent, and dropping it could install from a different index")
+    )
+    displayed: Final[str] = " ".join(filter(None, (flag, redact_url_credentials(value))))
+    return PipxError(
+        f"Cannot install {environment} with the {backend} backend: its recorded {policy} {displayed} {limitation}."
+    )
 
 
 def without_editable_pip_args(pip_args: list[str]) -> list[str]:
@@ -1448,25 +1460,42 @@ def kept_recorded_pip_args(
     :param recorded: the package's recorded pip arguments.
     :param recorded_backend: the backend that recorded the package.
     :param command_backend: the backend that runs this command.
-    :returns: all recorded arguments when the command has none, otherwise index options it did not replace.
+    :returns: recorded arguments the command still needs, including upload cutoffs on a backend change.
     """
     if not pip_args:
         return recorded
+    cutoffs: Final[list[str]] = (
+        _cross_backend_cutoff_args(pip_args, recorded, command_backend) if recorded_backend != command_backend else []
+    )
     # an option that says nothing about the index, such as --no-cache-dir, must not move the package to the default
     # index, where anyone can register its name
     given: Final[set[str]] = {
         _index_option(argument) for argument in _recorded_index_arguments(pip_args, command_backend)
     }
     if given & {"--default-index", "--no-index"}:
-        return []
+        return cutoffs
     if given & {"--config-file", "--no-config"}:
         given.update({"--config-file", "--no-config"})
     # uv refuses an option like --index-strategy given twice, so the command's option replaces the recorded one
-    return _render(
-        argument
-        for argument in _recorded_index_arguments(recorded, recorded_backend)
-        if _index_option(argument) not in given
+    return [
+        *_render(
+            argument
+            for argument in _recorded_index_arguments(recorded, recorded_backend)
+            if _index_option(argument) not in given
+        ),
+        *cutoffs,
+    ]
+
+
+def _cross_backend_cutoff_args(pip_args: list[str], recorded: list[str], command_backend: str) -> list[str]:
+    target_cutoff: Final[str] = "--uploaded-prior-to" if command_backend == PIP else "--exclude-newer"
+    # A global cutoff cannot replace uv's per-package policy.
+    kept: Final[frozenset[str]] = (
+        frozenset({"--exclude-newer-package"})
+        if any(argument.name == target_cutoff and argument.value for argument in _parse_install_args(pip_args)[0])
+        else _UPLOAD_CUTOFF_OPTIONS
     )
+    return _render(argument for argument in _parse_install_args(recorded)[0] if argument.name in kept)
 
 
 def _index_option(argument: _PipArgument) -> str:

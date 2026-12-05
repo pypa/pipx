@@ -906,7 +906,20 @@ def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_
     :param local_man_dir: the directory the man pages are exposed in.
     :returns: the expected resource paths.
     """
-    return _expected_resource_paths(venv.pipx_metadata, venv.package_metadata.values(), local_bin_dir, local_man_dir)
+    if not venv.pipx_metadata.exposure_enabled:
+        return set()
+    packages = venv.package_metadata.values()
+    paths: Final[set[Path]] = _expected_resource_paths(venv.pipx_metadata, packages, local_bin_dir, local_man_dir)
+    for package in packages:
+        for path in package.app_paths_to_expose:
+            if not path.is_symlink():
+                continue
+            with suppress(OSError, RuntimeError, ValueError):
+                destination: Final[Path] = local_bin_dir / add_suffix(path.resolve().name, package.exposure.suffix)
+                copies: Final[bool] = local_bin_dir.is_dir() and not can_symlink(local_bin_dir)
+                if copies or copy_source(destination) == path.parent.resolve() / path.name:
+                    paths.add(destination)
+    return paths
 
 
 def drop_links_taken_over(resource_paths: set[Path], *venv_dirs: Path) -> set[Path]:
