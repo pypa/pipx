@@ -13,6 +13,7 @@ from pipx.emojis import ERROR, SLEEP, STARS
 __lazy_modules__ = [
     "contextlib",
     "functools",
+    "json",
     "packaging.utils",
     "pathlib",
     "pipx.commands.common",
@@ -33,13 +34,14 @@ __lazy_modules__ = [
 ]
 
 import contextlib
+import json
 import logging
 import os
 import stat
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
@@ -49,20 +51,25 @@ from pipx.commands.common import (
     defer_post_install_actions,
     drop_copies_claimed_elsewhere,
     drop_links_taken_over,
+    expose_package_resources,
     expose_shared_resources_in_order,
     force_replaces_only,
     get_venv_package_infos,
     get_venv_resource_paths,
-    give_back_shared_links,
 )
 from pipx.commands.inject import inject_dep
 from pipx.commands.install import install
 from pipx.commands.transaction import (
     REINSTALL_BACKUP_SUFFIX,
+    REINSTALL_RECOVERY_SUFFIX,
     discard_backup,
     import_from_copy,
     is_unfinished,
+    missing_reinstall_venvs,
     move_dir,
+    recover_reinstall,
+    reinstall_metadata,
+    reinstall_publication_path,
     restore_backup,
     runs_from_venv,
 )
@@ -78,21 +85,24 @@ from pipx.options import (
 )
 from pipx.package_specifier import preserve_editable_install, trusted_recorded_preinstall_packages, with_recorded_index
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
+from pipx.pipx_metadata_file import PIPX_INFO_FILENAME
 from pipx.redact import redact_url_credentials
 from pipx.replay_constraints import pinned_constraints, verify_replayed_pins
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import safe_unlink
-from pipx.util import PipxError
+from pipx.util import PipxError, get_venv_paths
 from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
+    from os import stat_result
+
     from filelock import BaseFileLock
 
     from pipx.commands.inject import InjectionData
     from pipx.commands.install import InstallData
     from pipx.options import BackendOptions, ReinstallOptions
     from pipx.pipx_metadata_file import PackageInfo
+    from pipx.result import JsonValue
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -105,10 +115,14 @@ def reinstall_all(venv_container: VenvContainer, options: ReinstallOptions) -> O
     :returns: the result listing the reinstalled environments.
     """
     venv_dirs: Final[list[Path]] = [
-        venv_dir for venv_dir in venv_container.iter_venv_dirs() if venv_dir.name not in options.skip
+        venv_dir
+        for venv_dir in [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
+        if venv_dir.name not in options.skip
     ]
     with expose_shared_resources_in_order(
-        (PipxMetadata(venv_dir) for venv_dir in venv_dirs), options.local_bin_dir, options.local_man_dir
+        (reinstall_metadata(venv_dir) for venv_dir in venv_dirs),
+        options.local_bin_dir,
+        options.local_man_dir,
     ):
         outcomes: Final[list[OperationResult[ReinstallData]]] = fan_out(
             [partial(_reinstall_locked, venv_container, venv_dir, options) for venv_dir in venv_dirs],
@@ -166,6 +180,7 @@ def reinstall(
     :raises PipxError: when the environment is pinned, has no record of the package it was installed from, or has a
         legacy name whose canonical form names another environment.
     """
+    venv_dir = recover_reinstall(venv_dir)
     if not venv_dir.exists():
         return _outcome(
             venv_dir.name,
@@ -259,22 +274,11 @@ def _rebuild_venv(
         )
         raise PipxError(msg)
 
-    package_infos: Final[tuple[PackageInfo, ...] | None] = get_venv_package_infos(venv)
-    old_resource_paths: Final[set[Path]] = get_venv_resource_paths(
-        "app", venv.bin_path, options.local_bin_dir, package_infos
-    ).union(
-        *(
-            get_venv_resource_paths("man", venv.man_path / section, options.local_man_dir / section, package_infos)
-            for section in MAN_SECTIONS
-        ),
-        *(
-            get_venv_resource_paths(
-                "completion", venv.man_path.parent / section, CTX.completion_dir / section, package_infos
-            )
-            for section in COMPLETION_SECTIONS
-        ),
-    )
+    old_resource_paths: Final[set[Path]] = _reinstall_resources(venv, options.local_bin_dir, options.local_man_dir)
     running: Final[bool] = runs_from_venv(venv_dir)
+    old_resources: Final[dict[Path, _ResourceIdentity]] = {
+        path: identity for path in old_resource_paths if (identity := _resource_identity(path)) is not None
+    }
     messages: Final[list[OutputMessage]] = [OutputMessage(text=f"uninstalled {venv.name}! {STARS}")]
 
     # a legacy environment directory can carry a name that is not canonical; the rebuild uses the canonical one
@@ -348,23 +352,16 @@ def _rebuild_venv(
             rebuilt: Final[Venv] = Venv(canonical_venv_dir, verbose=options.verbose)
             if injected_pip_args and (options.pip_args or cooldown is not None):
                 _verify_rebuilt_main_version(rebuilt)
-        messages.extend(deferred_messages or ())
-        new_resource_paths: Final[set[Path]] = _get_expected_reinstall_resource_paths(
-            rebuilt, options.local_bin_dir, options.local_man_dir
-        )
-        _remove_stale_reinstall_resources(
-            drop_links_taken_over(
-                drop_copies_claimed_elsewhere(old_resource_paths - new_resource_paths, venv.bin_path),
-                venv_dir,
-                canonical_venv_dir,
+            _write_reinstall_publication(
+                reinstall_backup_dir, rebuilt, old_resources, options.local_bin_dir, options.local_man_dir
             )
-        )
+        messages.extend(deferred_messages or ())
+        _discard_stale_resources(rebuilt, venv_dir, old_resource_paths, options.local_bin_dir, options.local_man_dir)
     except (Exception, KeyboardInterrupt) as error:
-        if reinstall_backup_dir is None:
+        if reinstall_backup_dir is None or reinstall_publication_path(reinstall_backup_dir).is_file():
             raise
         with uninterrupted():
             restore_backup(reinstall_backup_dir, rebuild_dir, venv_dir)
-        give_back_shared_links(old_resource_paths, venv_dir)
         if isinstance(error, KeyboardInterrupt):
             _LOGGER.error("%s Interrupted; restored %s.", ERROR, venv.name)  # ruff:ignore[error-instead-of-exception]  # interrupts exit without a traceback
         elif isinstance(error, PipxError):
@@ -398,12 +395,56 @@ def _unrecorded_package_spec(venv: Venv) -> str:
     raise PipxError(msg)
 
 
+def _reinstall_resources(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
+    package_infos: Final[tuple[PackageInfo, ...] | None] = get_venv_package_infos(venv)
+    return get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos).union(
+        *(
+            get_venv_resource_paths("man", venv.man_path / section, local_man_dir / section, package_infos)
+            for section in MAN_SECTIONS
+        ),
+        *(
+            get_venv_resource_paths(
+                "completion", venv.man_path.parent / section, CTX.completion_dir / section, package_infos
+            )
+            for section in COMPLETION_SECTIONS
+        ),
+    )
+
+
+def _resource_identity(path: Path) -> _ResourceIdentity | None:
+    try:
+        details: Final[stat_result] = path.lstat()
+    except (OSError, ValueError):
+        return None
+    return _ResourceIdentity(
+        device=details.st_dev,
+        inode=details.st_ino,
+        mode=details.st_mode,
+        size=details.st_size,
+        modified=details.st_mtime_ns,
+        changed=details.st_ctime_ns,
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ResourceIdentity:
+    device: int
+    inode: int
+    mode: int
+    size: int
+    modified: int
+    changed: int
+
+
 def _create_reinstall_backup(venv_dir: Path) -> Path:
     # keep the backup in the trash rather than beside the venv, so it is not enumerated as a broken environment; when
     # venvs is on another filesystem, moving the venv there and back copies it
     CTX.trash.mkdir(parents=True, exist_ok=True)
-    backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{venv_dir.name}-", suffix=REINSTALL_BACKUP_SUFFIX, dir=CTX.trash))
-    backup_dir.rmdir()
+    reserved: Final[Path] = Path(mkdtemp(prefix=f"{venv_dir.name}-", suffix=REINSTALL_BACKUP_SUFFIX, dir=CTX.trash))
+    reserved.rmdir()
+    backup_dir: Final[Path] = reserved.with_name(
+        f"{reserved.name.removesuffix(REINSTALL_BACKUP_SUFFIX)}{REINSTALL_RECOVERY_SUFFIX}"
+    )
     move_dir(venv_dir, backup_dir)
     return backup_dir
 
@@ -482,6 +523,27 @@ def _verify_rebuilt_main_version(venv: Venv) -> None:
         raise PipxError(msg)
 
 
+def _write_reinstall_publication(
+    backup: Path, rebuilt: Venv, resources: dict[Path, _ResourceIdentity], local_bin_dir: Path, local_man_dir: Path
+) -> None:
+    dangling: Final[dict[str, dict[str, int]]] = {
+        str(path): asdict(identity)
+        for path in _get_expected_reinstall_resource_paths(rebuilt, local_bin_dir, local_man_dir) - resources.keys()
+        if path.is_symlink() and not path.exists() and (identity := _resource_identity(path)) is not None
+    }
+    with TemporaryDirectory(dir=backup) as directory:
+        staged: Final[Path] = Path(directory) / "publication.json"
+        staged.write_text(
+            json.dumps({
+                "directories": [str(local_bin_dir), str(local_man_dir), str(CTX.completion_dir)],
+                "resources": {str(path): asdict(identity) for path, identity in resources.items()},
+                "dangling": dangling,
+            }),
+            encoding="utf-8",
+        )
+        staged.replace(reinstall_publication_path(backup))
+
+
 def _get_expected_reinstall_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
     if not venv.pipx_metadata.exposure_enabled:
         return set()
@@ -501,8 +563,16 @@ def _get_expected_reinstall_resource_paths(venv: Venv, local_bin_dir: Path, loca
     return resource_paths
 
 
-def _remove_stale_reinstall_resources(resource_paths: set[Path]) -> None:
-    for path in sorted(resource_paths):
+def _discard_stale_resources(
+    rebuilt: Venv, original: Path, old_resource_paths: set[Path], local_bin_dir: Path, local_man_dir: Path
+) -> None:
+    lost: Final[set[Path]] = old_resource_paths - _get_expected_reinstall_resource_paths(
+        rebuilt, local_bin_dir, local_man_dir
+    )
+    stale: Final[set[Path]] = drop_links_taken_over(
+        drop_copies_claimed_elsewhere(lost, get_venv_paths(original)[0]), original, rebuilt.root
+    )
+    for path in sorted(stale):
         with contextlib.suppress(FileNotFoundError):
             safe_unlink(path)
 
@@ -522,8 +592,78 @@ class ReinstallData(OperationData):
     environments: tuple[_ReinstalledEnvironment, ...]
 
 
+def resume_reinstall_publication(backup: Path, original: Path, rebuilt: Path) -> None:
+    """Finish publishing a rebuilt environment under its lock.
+
+    :param backup: the previous environment and its publication record.
+    :param original: the previous environment's live path.
+    :param rebuilt: the committed environment's live path.
+    :raises PipxError: when the publication cannot be safely resumed.
+    """
+    try:
+        saved: Final[JsonValue] = json.loads(reinstall_publication_path(backup).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        msg = f"Could not read the resource publication record for {rebuilt.name}."
+        raise PipxError(msg) from error
+    venv: Final[Venv] = Venv(rebuilt)
+    if (
+        not isinstance(saved, dict)
+        or not isinstance(resources := saved.get("resources"), dict)
+        or not isinstance(dangling := saved.get("dangling", {}), dict)
+        or not venv.python_path.is_file()
+        or venv.pipx_metadata.main_package.package is None
+    ):
+        msg = f"Could not finish publishing {rebuilt.name}. Its previous environment is backed up at {backup}."
+        raise PipxError(msg)
+    if saved.get("directories") != [str(CTX.bin_dir), str(CTX.man_dir), str(CTX.completion_dir)]:
+        msg = (
+            f"Cannot finish publishing {rebuilt.name} after its exposure directories changed. "
+            "Restore the previous directory settings and retry."
+        )
+        raise PipxError(msg)
+    already_published: Final[set[Path]] = drop_copies_claimed_elsewhere(
+        _reinstall_resources(venv, CTX.bin_dir, CTX.man_dir), venv.bin_path
+    )
+    existing: Final[set[Path]] = _unchanged_resource_paths(resources, already_published)
+    with force_replaces_only(existing, replace_dangling=_unchanged_resource_paths(dangling, set())):
+        if venv.pipx_metadata.exposure_enabled:
+            for package in (venv.pipx_metadata.main_package, *venv.pipx_metadata.injected_packages.values()):
+                expose_package_resources(package, CTX.bin_dir, CTX.man_dir, force=True)
+    _discard_stale_resources(venv, original, existing, CTX.bin_dir, CTX.man_dir)
+
+
+def _unchanged_resource_paths(resources: dict[str, JsonValue], already_published: set[Path]) -> set[Path]:
+    existing: Final[set[Path]] = set()
+    for raw_path, identity in resources.items():
+        if isinstance(identity, dict):
+            path: Final[Path] = Path(raw_path)
+            if _can_resume_resource(path) and (
+                path in already_published
+                or ((current := _resource_identity(path)) is not None and asdict(current) == identity)
+            ):
+                existing.add(path)
+    return existing
+
+
+def _can_resume_resource(path: Path) -> bool:
+    try:
+        directory: Final[Path] = path.parent.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return (
+        path.is_absolute()
+        and ".." not in path.parts
+        and (
+            directory == CTX.bin_dir
+            or directory.is_relative_to(CTX.man_dir)
+            or directory.is_relative_to(CTX.completion_dir)
+        )
+    )
+
+
 __all__ = [
     "ReinstallData",
     "reinstall",
     "reinstall_all",
+    "resume_reinstall_publication",
 ]

@@ -265,10 +265,10 @@ def test_reinstall_all_keeps_shared_man_page_with_its_owner(
 )
 def test_reinstall_all_failed_rebuild_gets_back_shared_man_page(
     shared_man_page_venvs: tuple[Path, Path],
-    fail_owner_rebuild_after_takeover: Callable[[Callable[[], None], BaseException], None],
+    fail_owner_rebuild_after_peer_checks_link: Callable[[Callable[[], None], BaseException], None],
     failure: BaseException,
 ) -> None:
-    fail_owner_rebuild_after_takeover(lambda: None, failure)
+    fail_owner_rebuild_after_peer_checks_link(lambda: None, failure)
 
     with suppress(OSError):
         run_pipx_cli(["reinstall-all"])
@@ -287,40 +287,41 @@ def shared_man_page_venvs(pipx_temp_env: None) -> tuple[Path, Path]:  # ruff:ign
 
 
 @pytest.fixture
-def fail_owner_rebuild_after_takeover(
+def fail_owner_rebuild_after_peer_checks_link(
     shared_man_page_venvs: tuple[Path, Path], mocker: MockerFixture
 ) -> Callable[[Callable[[], None], BaseException], None]:
-    earlier, owner = shared_man_page_venvs
-    man_page: Final[Path] = CTX.man_dir / "man6" / "pycowsay.6"
-    symlink_to = Path.symlink_to
+    _, owner = shared_man_page_venvs
+    from pipx.commands import common  # ruff:ignore[import-outside-top-level]  # patch only the concurrent publication boundary
+
+    reserves_link = common._backup_preserves_link  # ruff:ignore[private-member-access]  # observe publication while the owner is backed up
     check_upgrade_shared_libs = Venv.check_upgrade_shared_libs
 
     def arm(meanwhile: Callable[[], None], failure: BaseException) -> None:
-        taken_over: Final[threading.Event] = threading.Event()
+        peer_checked_link: Final[threading.Event] = threading.Event()
 
-        def link_and_signal(path: Path, target: Path, target_is_directory: bool = False) -> None:
-            symlink_to(path, target, target_is_directory)
-            if path == man_page and Path(target).resolve().is_relative_to(earlier):
-                taken_over.set()
+        def observe_shared_link(venv_dir: Path, target: Path) -> bool:
+            reserved: Final[bool] = reserves_link(venv_dir, target)
+            if venv_dir == owner and reserved:
+                peer_checked_link.set()
+            return reserved
 
-        def fail_once_taken_over(venv: Venv, *, verbose: bool, pip_args: list[str]) -> None:
-            # until the rebuild creates the owner's venv again, its man page dangles and the earlier task takes it
+        def fail_after_peer_checks_link(venv: Venv, *, verbose: bool, pip_args: list[str]) -> None:
             if venv.root.name != owner.name or venv.root.exists():
                 check_upgrade_shared_libs(venv, verbose=verbose, pip_args=pip_args)
                 return
-            assert taken_over.wait(timeout=60)
+            assert peer_checked_link.wait(timeout=60)
             meanwhile()
             raise failure
 
-        mocker.patch.object(Path, "symlink_to", autospec=True, side_effect=link_and_signal)
-        mocker.patch.object(Venv, "check_upgrade_shared_libs", autospec=True, side_effect=fail_once_taken_over)
+        mocker.patch.object(common, "_backup_preserves_link", autospec=True, side_effect=observe_shared_link)
+        mocker.patch.object(Venv, "check_upgrade_shared_libs", autospec=True, side_effect=fail_after_peer_checks_link)
 
     return arm
 
 
 @SKIP_IF_WINDOWS
 def test_reinstall_all_failed_rebuild_keeps_man_page_replaced_elsewhere(
-    fail_owner_rebuild_after_takeover: Callable[[Callable[[], None], BaseException], None], tmp_path: Path
+    fail_owner_rebuild_after_peer_checks_link: Callable[[Callable[[], None], BaseException], None], tmp_path: Path
 ) -> None:
     man_page: Final[Path] = CTX.man_dir / "man6" / "pycowsay.6"
     (elsewhere := tmp_path / "pycowsay.6").touch()
@@ -329,7 +330,7 @@ def test_reinstall_all_failed_rebuild_keeps_man_page_replaced_elsewhere(
         man_page.unlink()
         man_page.symlink_to(elsewhere)
 
-    fail_owner_rebuild_after_takeover(replace_link, PipxError("rebuild failed"))
+    fail_owner_rebuild_after_peer_checks_link(replace_link, PipxError("rebuild failed"))
 
     assert run_pipx_cli(["reinstall-all"])
 

@@ -8,6 +8,7 @@ __lazy_modules__ = [
     "functools",
     "packaging.utils",
     "pathlib",
+    "pipx.commands.transaction",
     "pipx.options",
     "pipx.package_specifier",
     "pipx.util",
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
+from pipx.commands.transaction import find_reinstall_backup
 from pipx.options import OutdatedOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
@@ -167,6 +169,10 @@ def _list_environment_outdated(
     venv_container: VenvContainer, venv_dir: Path, options: OutdatedOptions
 ) -> _EnvironmentOutdated:
     with venv_container.venv_lock(venv_dir):
+        if (pending := find_reinstall_backup(venv_dir)) is not None:
+            name: Final[str] = pending[0].name
+            message: Final[str] = f"Reinstall was interrupted. Run `pipx reinstall {name}` to recover the environment."
+            return _EnvironmentOutdated(failures=(_FailedEnvironment(environment=name, error=message),))
         if not venv_dir.is_dir():
             return _EnvironmentOutdated()
         return _list_venv_outdated(
@@ -183,6 +189,21 @@ class _EnvironmentOutdated:
     packages: tuple[_OutdatedPackage, ...] = ()
     skipped: tuple[_SkippedPackage, ...] = ()
     failures: tuple[_FailedEnvironment, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedEnvironment:
+    environment: str
+    error: str
+    backend_error: bool = False
+
+    def display_message(self) -> str:
+        error = (
+            "\n".join(map(escape_control_chars, self.error.split("\n")))
+            if self.backend_error
+            else escape_control_chars(self.error)
+        )
+        return f"{escape_control_chars(self.environment)}: {error}"
 
 
 def _list_venv_outdated(
@@ -242,21 +263,6 @@ def _list_venv_outdated(
         skipped=tuple(skipped),
         failures=tuple(failures),
     )
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedEnvironment:
-    environment: str
-    error: str
-    backend_error: bool = False
-
-    def display_message(self) -> str:
-        error = (
-            "\n".join(map(escape_control_chars, self.error.split("\n")))
-            if self.backend_error
-            else escape_control_chars(self.error)
-        )
-        return f"{escape_control_chars(self.environment)}: {error}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

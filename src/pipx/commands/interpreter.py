@@ -7,6 +7,7 @@ __lazy_modules__ = [
     "packaging",
     "pipx",
     "pipx.commands.reinstall",
+    "pipx.commands.transaction",
     "pipx.options",
     "pipx.paths",
     "pipx.pipx_metadata_file",
@@ -25,6 +26,7 @@ from packaging import version
 
 from pipx import constants
 from pipx.commands.reinstall import reinstall
+from pipx.commands.transaction import missing_reinstall_venvs, reinstall_metadata
 from pipx.options import ReinstallOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
@@ -49,12 +51,12 @@ def list_interpreters(
     :param venv_container: the container of the environments, to find which ones use each interpreter.
     :returns: the result listing the interpreters and the environments that use them.
     """
-    venvs: Final[list[Venv]] = _venvs_using_standalone_interpreter(venv_container)
+    venvs: Final[list[PipxMetadata]] = _venvs_using_standalone_interpreter(venv_container)
     output: Final[list[str]] = [f"Standalone interpreters are in {CTX.standalone_python_cachedir}"]
     listed: Final[list[_Interpreter]] = []
     for interpreter in _installed_standalone_interpreters():
         output.append(f"Python {interpreter.name}")
-        if used_in := [venv.pipx_metadata for venv in _interpreter_users(interpreter, venvs)]:
+        if used_in := _interpreter_users(interpreter, venvs):
             output.append("    Used in:")
             output.extend(f"     - {p.main_package.package} {p.main_package.package_version}" for p in used_in)
         else:
@@ -73,11 +75,11 @@ def list_interpreters(
     )
 
 
-def _venvs_using_standalone_interpreter(venv_container: VenvContainer) -> list[Venv]:
-    venvs: Final[list[Venv]] = []
-    for venv_dir in venv_container.iter_venv_dirs():
+def _venvs_using_standalone_interpreter(venv_container: VenvContainer) -> list[PipxMetadata]:
+    venvs: Final[list[PipxMetadata]] = []
+    for venv_dir in sorted(set(venv_container.iter_venv_dirs()) | missing_reinstall_venvs()):
         with venv_container.venv_lock(venv_dir):
-            if (venv := Venv(venv_dir)).pipx_metadata.source_interpreter:
+            if (venv := reinstall_metadata(venv_dir)).source_interpreter:
                 venvs.append(venv)
     return venvs
 
@@ -91,12 +93,8 @@ def _installed_standalone_interpreters() -> list[Path]:
     ]
 
 
-def _interpreter_users(interpreter: Path, venvs: list[Venv]) -> list[Venv]:
-    return [
-        venv
-        for venv in venvs
-        if venv.pipx_metadata.source_interpreter and venv.pipx_metadata.source_interpreter.is_relative_to(interpreter)
-    ]
+def _interpreter_users(interpreter: Path, venvs: list[PipxMetadata]) -> list[PipxMetadata]:
+    return [venv for venv in venvs if venv.source_interpreter and venv.source_interpreter.is_relative_to(interpreter)]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -127,7 +125,7 @@ def prune_interpreters(
     :param venv_container: the container of the environments, to find which interpreters are in use.
     :returns: the result listing the removed interpreters.
     """
-    venvs: Final[list[Venv]] = _venvs_using_standalone_interpreter(venv_container)
+    venvs: Final[list[PipxMetadata]] = _venvs_using_standalone_interpreter(venv_container)
     removed: Final[list[str]] = []
     for interpreter in _installed_standalone_interpreters():
         if _interpreter_users(interpreter, venvs):

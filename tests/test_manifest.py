@@ -157,15 +157,26 @@ def test_sync_manifest_selects_dependency_apps(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_sync_manifest_prunes_undeclared_tool(
-    write_manifest: Callable[[str], Path],
-) -> None:
+def test_sync_manifest_prunes_undeclared_tool(write_manifest: Callable[[str], Path]) -> None:
     assert not run_pipx_cli(["install", "black"])
     manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
 
     assert not run_pipx_cli(["manifest", "sync", "--prune", str(manifest)])
 
     assert not (CTX.venvs / "black").exists()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_prunes_undeclared_tool_with_pending_reinstall(write_manifest: Callable[[str], Path]) -> None:
+    assert not run_pipx_cli(["install", "black"])
+    venv_dir: Final[Path] = CTX.venvs / "black"
+    CTX.trash.mkdir(exist_ok=True)
+    backup: Final[Path] = venv_dir.rename(CTX.trash / "black-d9fca04d-pipx-recovery")
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+
+    assert not run_pipx_cli(["manifest", "sync", "--prune", str(manifest)])
+
+    assert (venv_dir.exists(), backup.exists(), (CTX.bin_dir / app_name("black")).exists()) == (False, False, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -259,6 +270,23 @@ def test_sync_manifest_reapplies_lock(
         lock_file.resolve(),
         False,
     )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_uses_recovered_environment_state(
+    write_manifest: Callable[[str], Path], make_pylock: Callable[[str, str], Path]
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    CTX.trash.mkdir(exist_ok=True)
+    backup: Final[Path] = venv_dir.rename(CTX.trash / "pycowsay-d9fca04d-pipx-recovery")
+    lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay>=0", "pycowsay", f'lock = "{lock_file.name}"\n'))
+
+    assert not run_pipx_cli(["manifest", "sync", str(manifest)])
+
+    metadata: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (metadata.lock_file, metadata.package_version, backup.exists()) == (lock_file.resolve(), "0.0.0.2", False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

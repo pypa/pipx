@@ -770,6 +770,16 @@ def test_prune_keeps_used_standalone_interpreter(capsys: pytest.CaptureFixture[s
 
 
 @pytest.mark.usefixtures("pycowsay_on_fetched_python")
+def test_prune_keeps_an_interpreter_needed_by_a_pending_reinstall() -> None:
+    CTX.trash.mkdir(exist_ok=True)
+    (CTX.venvs / "pycowsay").rename(CTX.trash / "pycowsay-d9fca04d-pipx-recovery")
+
+    assert not run_pipx_cli(["interpreter", "prune"])
+
+    assert (CTX.standalone_python_cachedir / _TARGET_PYTHON_VERSION).is_dir()
+
+
+@pytest.mark.usefixtures("pycowsay_on_fetched_python")
 def test_prune_removes_unused_standalone_interpreter(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["uninstall", "pycowsay"])
     capsys.readouterr()

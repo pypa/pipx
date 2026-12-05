@@ -155,6 +155,9 @@ rebuild them one at a time and watch the pip or uv output as it happens.
 Ctrl-C, ``SIGTERM``, ``SIGHUP`` or ``SIGQUIT`` stops the rebuilds in progress and restores each of those environments from
 its backup. Environments that finished rebuilding keep their new build.
 
+After an abrupt stop, run ``pipx reinstall PACKAGE`` or ``pipx reinstall-all`` to recover the backup and finish
+rebuilding. The backup retains the injected packages, their pins and their recorded indexes.
+
 Verify:
 
 .. code-block:: console

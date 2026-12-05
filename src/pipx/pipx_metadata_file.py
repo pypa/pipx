@@ -144,11 +144,14 @@ class PipxMetadata:
         if read:
             self.read()
 
-    def read(self) -> None:
-        """Load the metadata from the file, leaving the current values when the file is missing or unreadable."""
+    def read(self, *, source_dir: Path | None = None) -> None:
+        """Load metadata, leaving the current values if the file cannot be read.
+
+        :param source_dir: where a backup stores the metadata, or None to read the environment's file.
+        """
         with (
             suppress(AttributeError, KeyError, OSError, PipxError, TypeError, ValueError),
-            (self.venv_dir / PIPX_INFO_FILENAME).open("rb") as pipx_metadata_fh,
+            ((source_dir or self.venv_dir) / PIPX_INFO_FILENAME).open("rb") as pipx_metadata_fh,
         ):
             payload: _RawMetadata = json.load(pipx_metadata_fh, object_hook=_json_decoder_object_hook)
             self.from_dict(payload)

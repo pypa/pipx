@@ -44,7 +44,7 @@ from dataclasses import dataclass, fields, replace
 from importlib.machinery import all_suffixes
 from pathlib import Path
 from shutil import which
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 import userpath
@@ -153,9 +153,9 @@ _CPYTHON_EXTENSION_SUFFIX: Final[re.Pattern[str]] = re.compile(
 )
 _SHARED_RESOURCES: Final[ContextVar[frozenset[Path]]] = ContextVar("shared_resources", default=frozenset())
 # shared links a fan-out task took over because they dangled, with the target they had and the one written
-_DANGLING_TAKEN: Final[ContextVar[dict[Path, tuple[Path, Path]]]] = ContextVar("dangling_taken")
 # None is a user's --force, which replaces whatever holds a name
 _REPLACEABLE_RESOURCES: Final[ContextVar[frozenset[Path] | None]] = ContextVar("replaceable_resources", default=None)
+_REPLACEABLE_DANGLING: Final[ContextVar[frozenset[Path] | None]] = ContextVar("replaceable_dangling", default=None)
 _RESOURCE_DIR_SCANS: Final[ContextVar[dict[Path, _ResourceDirScan] | None]] = ContextVar(
     "resource_dir_scans", default=None
 )
@@ -167,17 +167,24 @@ _CAN_SYMLINK_CACHE: Final[dict[Path, bool]] = {}
 
 
 @contextmanager
-def force_replaces_only(resource_paths: Iterable[Path]) -> Generator[None]:
+def force_replaces_only(
+    resource_paths: Iterable[Path], *, replace_dangling: Iterable[Path] | None = None
+) -> Generator[None]:
     """Let the enclosed exposures replace the given resource paths.
 
     :param resource_paths: the paths a rebuild may replace.
+    :param replace_dangling: limit dangling-link replacement to these paths, or ``None`` for normal ownership checks.
     :yields: nothing, while the enclosed block runs.
     """
     # a rebuild forces only to refresh its own exposed files, not to take names install left with their owner
     token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_RESOURCES.set(frozenset(resource_paths))
+    dangling_token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_DANGLING.set(
+        None if replace_dangling is None else frozenset(replace_dangling)
+    )
     try:
         yield
     finally:
+        _REPLACEABLE_DANGLING.reset(dangling_token)
         _REPLACEABLE_RESOURCES.reset(token)
 
 
@@ -221,11 +228,9 @@ def expose_shared_resources_in_order(
     token: Final[Token[frozenset[Path]]] = _SHARED_RESOURCES.set(
         frozenset(path for path, count in counts.items() if count > 1)
     )
-    taken_token: Final[Token[dict[Path, tuple[Path, Path]]]] = _DANGLING_TAKEN.set({})
     try:
         yield
     finally:
-        _DANGLING_TAKEN.reset(taken_token)
         _SHARED_RESOURCES.reset(token)
 
 
@@ -368,34 +373,6 @@ def can_symlink(local_resource_dir: Path) -> bool:
                 _CAN_SYMLINK_CACHE[local_resource_dir] = False
 
     return _CAN_SYMLINK_CACHE[local_resource_dir]
-
-
-def give_back_shared_links(resource_paths: set[Path], venv_dir: Path) -> None:
-    """Give the dangling links of a failed rebuild back to the environment.
-
-    :param resource_paths: the shared paths the rebuild took over.
-    :param venv_dir: the environment that was rebuilt.
-    """
-    # a link dangles while its venv sits in the trash for a rebuild, and an earlier fan-out task exposing the same name
-    # meanwhile takes it; a failed rebuild gives the name back, as a one-at-a-time run would have left it
-    for path in resource_paths & _SHARED_RESOURCES.get():
-        with _in_turn_if_shared(path):
-            if (taken := _DANGLING_TAKEN.get().get(path)) is None:
-                continue
-            dangling, written = taken
-            # a link pointing elsewhere than the takeover left it was replaced since, such as by another run's --force
-            if (
-                path.is_symlink()
-                and path.resolve() == written.resolve()
-                and (restored := (path.parent / dangling).resolve()).is_relative_to(venv_dir.resolve())
-                and restored.exists()
-            ):
-                path.unlink()
-                path.symlink_to(dangling)
-
-
-def _in_turn_if_shared(path: Path) -> AbstractContextManager[None]:
-    return in_turn(lambda: path not in _SHARED_RESOURCES.get())
 
 
 def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver inputs are independent scalars, not a cohesive struct
@@ -734,6 +711,10 @@ def _resource_destination_dir(resource_type: str, local_resource_dir: Path, src:
     return local_resource_dir
 
 
+def _in_turn_if_shared(path: Path) -> AbstractContextManager[None]:
+    return in_turn(lambda: path not in _SHARED_RESOURCES.get())
+
+
 def _symlink_package_resource(
     dest_dir: Path,
     path: Path,
@@ -755,7 +736,7 @@ def _symlink_package_resource(
 
     exists: Final[bool] = symlink_path.exists()
     is_symlink: Final[bool] = symlink_path.is_symlink()
-    if exists or (is_symlink and _links_into_another_venv(symlink_path, path)):
+    if exists or (is_symlink and _keep_dangling_link(symlink_path, path)):
         if exists and symlink_path.samefile(path):
             _LOGGER.info("Same path %s and %s", symlink_path, path)
             return None
@@ -773,8 +754,6 @@ def _symlink_package_resource(
         return symlink_path
     if is_symlink and not exists:
         _LOGGER.info("Removing existing symlink %s because it points to a missing location", symlink_path)
-        if symlink_path in _SHARED_RESOURCES.get():
-            _DANGLING_TAKEN.get()[symlink_path] = (symlink_path.readlink(), path)
         symlink_path.unlink()
 
     existing_executable_on_path: Final[str | None] = which(name_suffixed) if executable else None
@@ -797,6 +776,11 @@ def _force_replaces(path: Path) -> bool:
     return (replaceable := _REPLACEABLE_RESOURCES.get()) is None or path in replaceable
 
 
+def _keep_dangling_link(symlink_path: Path, path: Path) -> bool:
+    replaceable: Final[frozenset[Path] | None] = _REPLACEABLE_DANGLING.get()
+    return (replaceable is not None and symlink_path not in replaceable) or _links_into_another_venv(symlink_path, path)
+
+
 def _links_into_another_venv(symlink_path: Path, path: Path) -> bool:
     with suppress(FileNotFoundError):
         if not WINDOWS and symlink_path.lstat().st_uid != os.geteuid():
@@ -809,12 +793,11 @@ def _links_into_another_venv(symlink_path: Path, path: Path) -> bool:
     except RuntimeError:  # a symlink loop, which Python before 3.13 reports this way
         return False
     venv_dir: Final[Path | None] = next((parent for parent in target.parents if parent.parent == venvs), None)
-    return (
-        venv_dir is not None
-        and venv_dir.is_dir()
-        and not path.resolve().is_relative_to(venv_dir)
-        and _still_exposed_by(venv_dir, target)
-    )
+    if venv_dir is None or path.resolve().is_relative_to(venv_dir):
+        return False
+    if venv_dir.is_dir() and _still_exposed_by(venv_dir, target):
+        return True
+    return _backup_preserves_link(venv_dir, target) or (venv_dir.is_dir() and _still_exposed_by(venv_dir, target))
 
 
 def _still_exposed_by(venv_dir: Path, target: Path) -> bool:
@@ -834,9 +817,20 @@ def _still_exposed_by(venv_dir: Path, target: Path) -> bool:
     )
 
 
+def _backup_preserves_link(venv_dir: Path, target: Path) -> bool:
+    from pipx.commands.transaction import find_reinstall_backup  # ruff:ignore[import-outside-top-level]  # used only for a dangling link
+
+    try:
+        pending: Final[tuple[Path, Path] | None] = find_reinstall_backup(venv_dir)
+    except PipxError:
+        return True
+    return pending is not None and _still_exposed_by(pending[1], target)
+
+
 def _copy_package_resource(src: Path, dest: Path, *, force: bool) -> Path | None:
-    if dest.exists():
-        if filecmp.cmp(dest, src, shallow=False):
+    occupied: Final[bool] = dest.exists() or dest.is_symlink()
+    if occupied:
+        if dest.is_file() and filecmp.cmp(dest, src, shallow=False):
             return None
         if not force or not _force_replaces(dest):
             _LOGGER.warning("%s  File exists at %s and does not match %s. Not modifying.", HAZARD, dest, src)
@@ -847,9 +841,23 @@ def _copy_package_resource(src: Path, dest: Path, *, force: bool) -> Path | None
             _LOGGER.info("Refreshing %s from %s", dest, src)
         else:
             _LOGGER.warning("%s  Overwriting file %s with %s", HAZARD, dest, src)
-        safe_unlink(dest)
     if src.exists():
-        shutil.copy(src, dest)
+        if WINDOWS:
+            # A TemporaryDirectory would give the installed copy an owner-only inherited ACL.
+            with NamedTemporaryFile(dir=dest.parent, prefix=".pipx-expose-", delete=False) as temporary:
+                staged: Final[Path] = Path(temporary.name)
+            try:
+                shutil.copy(src, staged)
+                if occupied:
+                    safe_unlink(dest)
+                staged.replace(dest)
+            finally:
+                safe_unlink(staged)
+        else:
+            with TemporaryDirectory(dir=dest.parent, prefix=".pipx-expose-") as directory:
+                copied: Final[Path] = Path(directory) / dest.name
+                shutil.copy(src, copied)
+                copied.replace(dest)
     return None
 
 
@@ -1734,7 +1742,6 @@ __all__ = [
     "get_venv_package_infos",
     "get_venv_resource_paths",
     "get_venv_summary",
-    "give_back_shared_links",
     "group_app_paths",
     "group_resource_paths",
     "is_venv_resource_path",
