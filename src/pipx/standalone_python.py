@@ -447,7 +447,11 @@ def _extract_member(tar: tarfile.TarFile, member: tarfile.TarInfo, dest: Path) -
         with target.open("wb") as handle:
             if source is not None:
                 shutil.copyfileobj(source, handle)
-        target.chmod(member.mode & 0o777)  # drop setuid, setgid, and sticky bits like the data filter
+        # Match tarfile's data filter on Python versions without it.
+        mode = member.mode & 0o755
+        if not mode & 0o100:
+            mode &= ~0o111
+        target.chmod(mode | 0o600)
 
 
 def _install_atomically(source: Path, install_dir: Path) -> None:

@@ -341,10 +341,17 @@ def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
         raise PipxError(msg) from None
 
     tool: Final[JsonValue] = raw.get("tool")
+    uv: Final[JsonValue] = tool.get("uv") if isinstance(tool, dict) else None
+    indexes: Final[JsonValue] = uv.get("index") if isinstance(uv, dict) else None
+    index_cutoffs: Final[bool] = isinstance(indexes, list) and any(
+        isinstance(index, dict) and ("exclude-newer" in index or bool(index.get("exclude-newer-package")))
+        for index in indexes
+    )
     return ScriptMetadata(
         dependencies=tuple(normalized),
         requires_python=_normalize_requires_python(raw.get("requires-python")),
         has_uv_settings=isinstance(tool, dict) and "uv" in tool,
+        has_uv_cutoff_overrides=index_cutoffs or (isinstance(uv, dict) and bool(uv.get("exclude-newer-package"))),
     )
 
 
@@ -355,11 +362,13 @@ class ScriptMetadata:
     :param dependencies: the requirements the script declares.
     :param requires_python: the Python version the script requires, or None.
     :param has_uv_settings: whether the script declares inline uv settings.
+    :param has_uv_cutoff_overrides: whether uv can apply an inline upload cutoff to a package or index.
     """
 
     dependencies: tuple[str, ...]
     requires_python: str | None
     has_uv_settings: bool = False
+    has_uv_cutoff_overrides: bool = False
 
 
 def _normalize_requires_python(value: JsonValue) -> str | None:

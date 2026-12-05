@@ -1,0 +1,1 @@
+Refuse per-package and per-index uv upload cutoffs in scripts run with a pipx dependency cooldown.

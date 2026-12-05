@@ -43,6 +43,7 @@ from pipx.venv import reset_backend_override_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from types import FrameType
 
     from pytest_mock import MockerFixture
 
@@ -73,12 +74,23 @@ def signal_handlers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         lambda unraisable: None if issubclass(unraisable.exc_type, KeyboardInterrupt) else report(unraisable),
     )
     # an interrupted pipx ignores further signals, so each test starts from Python's default handlers
-    numbers = (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM))
+    numbers = {
+        signal.SIGINT,
+        signal.SIGTERM,
+        getattr(signal, "SIGHUP", signal.SIGTERM),
+        getattr(signal, "SIGQUIT", signal.SIGTERM),
+    }
     previous = {number: signal.getsignal(number) for number in numbers}
     signal.signal(signal.SIGINT, signal.default_int_handler)
+    if hasattr(signal, "SIGQUIT"):
+        signal.signal(signal.SIGQUIT, _unexpected_sigquit)
     yield
     for number, handler in previous.items():
         signal.signal(number, handler)
+
+
+def _unexpected_sigquit(_number: int, _frame: FrameType | None) -> None:
+    pytest.fail("SIGQUIT reached the fallback instead of the pipx signal handler.")
 
 
 @pytest.fixture

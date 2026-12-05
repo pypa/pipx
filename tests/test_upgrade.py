@@ -358,10 +358,20 @@ def test_upgrade_skips_pylock(
 )
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_repairs_locked_venv_with_cooldown(
-    make_pylock: Callable[[str, str], Path], monkeypatch: pytest.MonkeyPatch, command: list[str]
+    make_pylock: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    package_cache_dir: Path,
+    command: list[str],
 ) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
-    assert not run_pipx_cli(["install", "--lock", str(lock_file), "pycowsay"])
+    assert not run_pipx_cli([
+        "install",
+        "--cooldown",
+        "3",
+        f"--pip-args=--no-index --find-links={package_cache_dir}",
+        "pycowsay",
+    ])
+    assert not run_pipx_cli(["install", "--force", "--lock", str(lock_file), "pycowsay"])
     venv_dir: Final[Path] = CTX.venvs / "pycowsay"
     marker: Final[Path] = venv_dir / "pipx_unfinished"
     marker.touch()
@@ -374,13 +384,19 @@ def test_upgrade_repairs_locked_venv_with_cooldown(
         False,
         lock_file.resolve(),
         "0.0.0.2",
-        None,
+        3,
     )
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_all_repairs_then_skips_editable_venv(empty_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert not run_pipx_cli(["install", "--editable", str(empty_project)])
+@pytest.mark.parametrize(
+    "editable",
+    [pytest.param(["--editable"], id="pipx-flag"), pytest.param(["--pip-args=-e"], id="raw-short")],
+)
+def test_upgrade_all_repairs_then_skips_editable_venv(
+    empty_project: Path, capsys: pytest.CaptureFixture[str], editable: list[str]
+) -> None:
+    assert not run_pipx_cli(["install", *editable, str(empty_project)])
     venv_dir: Final[Path] = CTX.venvs / "empty-project"
     marker: Final[Path] = venv_dir / "pipx_unfinished"
     marker.touch()
@@ -749,6 +765,91 @@ def test_upgrade_install_missing_honors_specifier(capsys: pytest.CaptureFixture[
     assert not run_pipx_cli(["upgrade", pkg_spec, "--install"])
 
     assert f"installed package isort {pkg_spec.split('==')[-1]}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "flags", [pytest.param([], id="upgrade"), pytest.param(["--install"], id="upgrade-or-install")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_of_an_installed_package_honors_the_specifier(
+    flags: list[str], tmp_path: Path, package_cache_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_wheel(tmp_path, "upgrade_demo", "1.0")
+    write_wheel(tmp_path, "upgrade_demo", "2.0")
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links='{tmp_path}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", pip_args, "upgrade-demo==1.0"])
+    venv_dir: Final[Path] = CTX.venvs / "upgrade-demo"
+
+    assert not run_pipx_cli(["upgrade", *flags, "upgrade-demo<2"])
+    assert "upgrade-demo is unchanged at version 1.0 (requested <2)" in capsys.readouterr().out
+    assert run_pipx_cli(["upgrade", *flags, "upgrade-demo<1"]) == 1
+
+    recorded: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    assert (recorded.package_version, recorded.package_or_url) == ("1.0", "upgrade-demo")
+    assert not run_pipx_cli(["upgrade", "upgrade-demo"])
+    assert PipxMetadata(venv_dir).main_package.package_version == "2.0"
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
+@pytest.mark.parametrize(
+    "versions",
+    [pytest.param(("2.0", "<2"), id="newer"), pytest.param(("1.0+local", "===1.0"), id="local-build")],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_constrained_upgrade_holds_main_version_for_injected_resolution(
+    backend: str,
+    tmp_path: Path,
+    package_cache_dir: Path,
+    versions: tuple[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    other_version, main_bound = versions
+    write_wheel(tmp_path, "tool", "1.0")
+    write_wheel(tmp_path, "tool", other_version)
+    write_wheel(tmp_path, "plug", "1.0", requires=("tool<2",))
+    write_wheel(tmp_path, "plug", "1.5", requires=("tool<2",))
+    write_wheel(tmp_path, "plug", "2.0", requires=(f"tool=={other_version}",))
+    pip_args: Final[str] = f"--pip-args=--no-index --find-links='{tmp_path}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", "--backend", backend, pip_args, "tool===1.0"])
+    assert not run_pipx_cli(["inject", pip_args, "tool", "plug==1.0"])
+
+    assert not run_pipx_cli(["upgrade", f"tool{main_bound}", "--include-injected"])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    injected: Final[PackageInfo] = metadata.injected_packages["plug"]
+    assert (
+        module_version("tool"),
+        metadata.main_package.package_version,
+        injected.package_version,
+        injected.pip_args,
+    ) == (
+        "1.0",
+        "1.0",
+        "1.5",
+        ["--no-index", f"--find-links={tmp_path}", f"--find-links={package_cache_dir}"],
+    )
+    capsys.readouterr()
+    assert not run_pipx_cli(["upgrade", f"tool{main_bound}", "--include-injected"])
+
+    assert "plug is unchanged at version 1.5" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_version_bound_refuses_to_replace_a_direct_source(
+    empty_project_wheel: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", str(empty_project_wheel)])
+    capsys.readouterr()
+
+    assert run_pipx_cli(["upgrade", "empty-project<2"]) == 1
+
+    assert "installed from a direct source" in " ".join(capsys.readouterr().err.split())
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

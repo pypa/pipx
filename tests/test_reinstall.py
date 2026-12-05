@@ -18,6 +18,7 @@ from harness import (
     PIPX_METADATA_LEGACY_VERSIONS,
     SKIP_IF_WINDOWS,
     app_name,
+    drop_extra_app,
     mock_legacy_venv,
     module_version,
     run_pipx_cli,
@@ -486,6 +487,58 @@ def test_reinstall_removes_stale_apps_after_success(capsys: pytest.CaptureFixtur
     assert (stale_exposed_path.exists(), stale_exposed_path.is_symlink()) == (False, False)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_summary_omits_an_app_the_rebuild_dropped(
+    two_app_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    drop_extra_app(two_app_project)
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["reinstall", "empty-project"])
+
+    listed: Final[set[str]] = {line.strip() for line in capsys.readouterr().out.splitlines()}
+    assert (
+        sorted(path.name for path in CTX.bin_dir.iterdir()),
+        f"- {app_name('empty-project')}" in listed,
+        f"- {app_name('empty-project-extra')}" in listed,
+    ) == ([app_name("empty-project")], True, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_summary_reports_a_colliding_manual_page(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    name: Final[Path] = Path("man6", "pycowsay.6")
+    page: Final[Path] = CTX.man_dir / name
+    contents: Final[bytes] = page.read_bytes()
+    page.unlink()
+    page.write_bytes(contents)
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["reinstall", "pycowsay"])
+
+    listed: Final[set[str]] = {line.strip() for line in capsys.readouterr().out.splitlines()}
+    assert (
+        page.is_symlink(),
+        page.read_bytes(),
+        f"- {name}" in listed,
+        f"- {name} (symlink missing or pointing to unexpected location)" in listed,
+    ) == (False, contents, False, True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_summary_reports_a_missing_manual_directory() -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    name: Final[Path] = Path("man6", "pycowsay.6")
+    (page := CTX.man_dir / name).unlink()
+    page.parent.rmdir()
+
+    summary, _ = common.get_venv_summary(CTX.venvs / "pycowsay", new_install=True)
+
+    assert f"- {name} (symlink missing or pointing to unexpected location)" in summary
+
+
 @pytest.mark.parametrize(
     "spell", [pytest.param(lambda path: path, id="as-given"), pytest.param(lambda path: path.resolve(), id="resolved")]
 )
@@ -641,6 +694,30 @@ def test_reinstall_reports_the_reinjected_package(installed_with_injection: pyte
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
     assert "injected package black into venv pycowsay" in installed_with_injection.readouterr().out
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    "pip_args",
+    [pytest.param("--no-cache-dir", id="option"), pytest.param("--no-cache-dir --", id="trailing-separator")],
+)
+@pytest.mark.parametrize(
+    "specifier", [pytest.param(str, id="path"), pytest.param(lambda project: project.as_uri(), id="file-url")]
+)
+def test_reinstall_preserves_short_editable_option_with_overrides(
+    empty_project: Path, pip_args: str, specifier: Callable[[Path], str]
+) -> None:
+    assert not run_pipx_cli(["install", "--pip-args=-e", specifier(empty_project)])
+    installed = CTX.venvs / "empty-project"
+    (marker := installed / "pipx_unfinished").touch()
+
+    assert not run_pipx_cli(["upgrade-all", f"--pip-args={pip_args}"])
+
+    direct_url: Final[Path] = next(installed.glob("**/empty_project-*.dist-info/direct_url.json"))
+    assert (marker.exists(), json.loads(direct_url.read_text(encoding="utf-8"))["dir_info"]["editable"]) == (
+        False,
+        True,
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
