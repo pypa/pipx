@@ -7,6 +7,7 @@ import traceback
 from email.message import Message
 from http.client import HTTPResponse
 from io import BytesIO
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 from urllib.error import HTTPError, URLError
 from urllib.request import FileHandler, FTPHandler, HTTPHandler, HTTPSHandler, Request
@@ -32,7 +33,6 @@ from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
 
@@ -378,6 +378,20 @@ def test_script_name_from_spec(spec: str, expected_apps: tuple[str, ...], name: 
     assert script_name_from_spec(spec, expected_apps) == name
 
 
+@pytest.mark.parametrize(
+    ("spec", "name"),
+    [
+        pytest.param("https://example.invalid/My_App.py?download=1", "my-app", id="script-url"),
+        pytest.param("app @ https://example.invalid/app.py", None, id="named-https"),
+        pytest.param("app[extra] @ file:///example/app.py", None, id="named-file"),
+    ],
+)
+def test_nonlocal_script_specs_skip_filesystem(spec: str, name: str | None, mocker: MockerFixture) -> None:
+    is_file: Final[MockType] = mocker.patch.object(Path, "is_file", autospec=True, return_value=False)
+
+    assert (script_name_from_spec(spec, ()), is_file.call_count) == (name, 0)
+
+
 @pytest.mark.parametrize("filename", [pytest.param("My_App.py", id="suffix"), pytest.param("My_App", id="no-suffix")])
 @pytest.mark.parametrize(
     "directory",
@@ -385,6 +399,7 @@ def test_script_name_from_spec(spec: str, expected_apps: tuple[str, ...], name: 
         pytest.param("scripts", id="plain"),
         pytest.param("scripts#123", id="hash"),
         pytest.param("Project #123", id="space-and-hash"),
+        pytest.param("scripts@home", id="at-sign"),
     ],
 )
 def test_script_name_from_spec_path(tmp_path: Path, directory: str, filename: str) -> None:

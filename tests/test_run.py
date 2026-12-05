@@ -1085,6 +1085,21 @@ def test_run_with_passes_cache_option_to_uv(tmp_path: Path, flag: str, caplog: p
     ] == [True]
 
 
+@pytest.mark.parametrize("extra", [pytest.param([], id="uv-run"), pytest.param(["--with", "{wheel}"], id="managed")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_run_accepts_no_cache_and_its_pip_alias(tmp_path: Path, extra: list[str]) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "helper", "1.0")
+    output: Final[Path] = tmp_path / "output.txt"
+    (script := tmp_path / "demo.py").write_text(
+        f"# /// script\n# dependencies = []\n# ///\nfrom pathlib import Path\nPath({str(output)!r}).write_text('ran')\n"
+    )
+    flags: Final[list[str]] = [*(arg.format(wheel=wheel) for arg in extra), "--no-cache", "--pip-args=--no-cache-dir"]
+
+    run_pipx_cli_exit(["run", "--backend", "uv", *flags, str(script)], assert_exit=0)
+
+    assert output.read_text() == "ran"
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_run_with_refresh_keeps_the_environment_a_script_is_using(tmp_path: Path, mocker: MockerFixture) -> None:
     wheel: Final[Path] = write_wheel(tmp_path, "helper", "1.0")

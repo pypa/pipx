@@ -12,6 +12,7 @@ __lazy_modules__ = [
     "pipx.requires_python",
     "pipx.subprocess_runner",
     "pipx.util",
+    "tempfile",
     "threading",
     "urllib.parse",
 ]
@@ -23,6 +24,7 @@ import os
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import RLock
 from time import time
 from typing import TYPE_CHECKING, Final
@@ -146,7 +148,7 @@ class _SharedLibs:
             versions: Final[list[Version]] = [
                 Version(dist.version) for dist in distributions(name="pip", path=locations)
             ]
-        except (InvalidVersion, KeyError, OSError, TypeError, UnicodeError):
+        except (InvalidVersion, KeyError, OSError, PipxError, TypeError, UnicodeError):
             return True
         return not versions or min(versions) < Version(_PIP_FLOOR)
 
@@ -180,13 +182,15 @@ class _SharedLibs:
     def is_valid(self) -> bool:
         with self._lock:
             if self._is_valid is None:
-                self._is_valid = (
-                    self.python_path.is_file()
-                    and self._python_supports_pip()
-                    and self._base_interpreter_exists(self.python_path)
-                    and self.pip_path.is_file()
-                    and (self.site_packages[0] / "pip" / "_internal" / "cli" / "main.py").is_file()
-                )
+                self._is_valid = False
+                with suppress(PipxError):  # a failed site-packages lookup requires rebuilding shared pip
+                    self._is_valid = (
+                        self.python_path.is_file()
+                        and self._python_supports_pip()
+                        and self._base_interpreter_exists(self.python_path)
+                        and self.pip_path.is_file()
+                        and (self.site_packages[0] / "pip" / "_internal" / "cli" / "main.py").is_file()
+                    )
             return self._is_valid
 
     def _python_supports_pip(self) -> bool:
@@ -536,12 +540,25 @@ def write_shared_pth(venv_root: Path, purelib: Path) -> None:
 
     :param venv_root: the environment to point at the shared libraries.
     :param purelib: the environment's site-packages directory.
+    :raises PipxError: when site-packages is outside the environment or another account can change it.
     """
+    directory: Final[Path] = purelib.resolve()
+    if (
+        not purelib.is_absolute()
+        or not directory.is_relative_to(venv_root.resolve())
+        or changeable_by_others(directory)
+    ):
+        msg = f"Cannot write the shared pip path in {purelib}."
+        raise PipxError(msg)
     data: Final[bytes] = "".join(f"{path}\n" for path in SHARED_LIBS.site_packages).encode(_pth_encoding(venv_root))
-    pth: Final[Path] = purelib / PIPX_SHARED_PTH
+    pth: Final[Path] = directory / PIPX_SHARED_PTH
     # an older pipx may have written the right paths in an encoding the environment's Python cannot read
-    if not pth.is_file() or pth.read_bytes() != data:
-        pth.write_bytes(data)
+    if not pth.is_symlink() and pth.is_file() and pth.read_bytes() == data:
+        return
+    with TemporaryDirectory(dir=directory) as temporary:
+        staged: Final[Path] = Path(temporary) / PIPX_SHARED_PTH
+        staged.write_bytes(data)
+        staged.replace(pth)
 
 
 def _pth_encoding(venv_root: Path) -> str:

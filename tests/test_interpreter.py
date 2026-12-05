@@ -93,8 +93,7 @@ def test_has_venv_without_venv_module(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("prefix", [pytest.param("", id="version"), pytest.param("python", id="python-and-version")])
-@pytest.mark.usefixtures("py_launcher_on_path")
-def test_windows_python_with_version(mocker: MockerFixture, prefix: str) -> None:
+def test_windows_python_with_version(mocker: MockerFixture, py_launcher_on_path: str, prefix: str) -> None:
     version: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
     launcher: Final[MockType] = mocker.patch.object(
         subprocess, "run", autospec=True, return_value=subprocess.CompletedProcess([], 0, stdout=f"{sys.executable}\n")
@@ -102,13 +101,15 @@ def test_windows_python_with_version(mocker: MockerFixture, prefix: str) -> None
 
     python_path: Final[str] = find_python_interpreter(f"{prefix}{version}", FetchPythonOptions.NEVER)
 
-    assert (python_path, launcher.call_args.args[0][:2]) == (sys.executable, ["py", f"-{version}"])
+    assert (python_path, launcher.call_args.args[0][:2]) == (sys.executable, [py_launcher_on_path, f"-{version}"])
 
 
 @pytest.fixture
-def py_launcher_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
+def py_launcher_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    launcher: Final[str] = str(tmp_path / "py.exe")
     monkeypatch.setattr(pipx.interpreter, "WINDOWS", True)
-    monkeypatch.setattr(pipx.interpreter, "which_on_path", {"py": "py"}.get)
+    monkeypatch.setattr(pipx.interpreter, "which_on_path", {"py": launcher}.get)
+    return launcher
 
 
 @pytest.mark.usefixtures("py_launcher_on_path")
@@ -228,9 +229,9 @@ def test_get_default_python_resolves_path_to_absolute(tmp_path: Path, monkeypatc
     assert Path(pipx.interpreter.get_default_python()).is_absolute()
 
 
-@pytest.mark.usefixtures("uncached_default_python", "py_launcher_on_path")
+@pytest.mark.usefixtures("uncached_default_python")
 def test_windows_default_python_uses_the_launcher_for_a_version(
-    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, py_launcher_on_path: str
 ) -> None:
     monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "3.12")
     run: Final[MockType] = mocker.patch.object(
@@ -239,7 +240,7 @@ def test_windows_default_python_uses_the_launcher_for_a_version(
 
     result: Final[str] = pipx.interpreter.get_default_python()
 
-    assert (result, run.call_args.args[0][:2]) == (sys.executable, ["py", "-3.12"])
+    assert (result, run.call_args.args[0][:2]) == (sys.executable, [py_launcher_on_path, "-3.12"])
 
 
 @pytest.mark.usefixtures("uncached_default_python")
@@ -529,7 +530,7 @@ def unix_py_launcher_on_path(mocker: MockerFixture) -> None:
 @pytest.mark.skipif(WINDOWS, reason="Python Launcher for Unix")
 @pytest.mark.usefixtures("unix_py_launcher_on_path")
 def test_find_python_interpreter_asks_unix_py_launcher_for_minor_version(mocker: MockerFixture) -> None:
-    mocker.patch.object(
+    launcher: Final[MockType] = mocker.patch.object(
         subprocess,
         "run",
         autospec=True,
@@ -537,6 +538,8 @@ def test_find_python_interpreter_asks_unix_py_launcher_for_minor_version(mocker:
     )
 
     assert find_python_interpreter("3.99", FetchPythonOptions.NEVER) == "/opt/python3.99/bin/python3.99"
+    assert launcher.call_args.args[0][1:5] == ["-3.99", "-I", "-S", "-c"]
+    assert launcher.call_args.kwargs["cwd"] == Path(sys.executable).anchor
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@ __lazy_modules__ = [
     "concurrent.futures",
     "fcntl",
     "itertools",
+    "json",
     "pathlib",
     "pipx.fanout",
     "pipx.redact",
@@ -20,6 +21,7 @@ __lazy_modules__ = [
 
 import codecs
 import errno
+import json
 import logging
 import os
 import re
@@ -135,12 +137,13 @@ def get_site_packages(python: Path) -> list[Path]:
 
     :param python: the interpreter.
     :returns: the directories, the pure and the platform ones when they differ.
+    :raises PipxError: when the interpreter cannot identify site-packages inside its environment.
     """
     venv: Final[Path] = python.parent.parent
     # reading the directories a CPython venv creates spares starting its interpreter; any other layout asks sysconfig
     if WINDOWS and not MINGW and (windows_site_packages := venv / "Lib" / "site-packages").is_dir():
         return [windows_site_packages]
-    match list(venv.glob("lib/python3*/site-packages")):
+    match [path for path in venv.glob("lib/python3*/site-packages") if path.is_dir()]:
         case [purelib_dir]:
             lib64_dir: Final[Path] = venv / "lib64" / purelib_dir.parent.name / "site-packages"
             return (
@@ -148,24 +151,19 @@ def get_site_packages(python: Path) -> list[Path]:
                 if lib64_dir.is_dir() and not lib64_dir.samefile(purelib_dir)
                 else [purelib_dir]
             )
-    purelib, _, platlib = (
-        run_subprocess(
-            [
-                python,
-                "-c",
-                "import sysconfig; print(sysconfig.get_path('purelib')); print(sysconfig.get_path('platlib'))",
-            ],
-            capture_stderr=False,
-        )
-        .stdout.strip()
-        .partition("\n")
+    probe: Final[subprocess.CompletedProcess[str]] = run_subprocess(
+        [
+            python,
+            "-I",
+            "-c",
+            "import json, sysconfig; print(json.dumps([sysconfig.get_path(key) for key in ('purelib', 'platlib')]))",
+        ],
+        capture_stderr=False,
     )
-
-    purelib_path: Final[Path] = Path(purelib)
-    # some Linux layouts symlink lib64 to lib, so compare the resolved targets rather than the scheme strings
-    if (platlib_path := Path(platlib)).resolve() == purelib_path.resolve():
-        return [purelib_path]
-    return [purelib_path, platlib_path]
+    if not probe.returncode and (paths := _site_packages_from_probe(venv, probe.stdout)) is not None:
+        return paths
+    msg = f"Could not determine site-packages for {python}."
+    raise PipxError(msg)
 
 
 def run_subprocess(  # ruff:ignore[too-many-arguments]  # thin wrapper over subprocess.run exposing its capture and logging switches
@@ -482,6 +480,20 @@ def _run_captured(
         _without_terminal_escapes(stdout),
         None if hold_stderr else _without_terminal_escapes(stderr),
     )
+
+
+def _site_packages_from_probe(venv: Path, output: str) -> list[Path] | None:
+    with suppress(OSError, RuntimeError, ValueError):  # decoding or resolving malformed paths can fail
+        match json.loads(output):
+            case [str(purelib), str(platlib)] if (purelib_path := Path(purelib)).is_absolute() and (
+                platlib_path := Path(platlib)
+            ).is_absolute():
+                root: Final[Path] = venv.resolve()
+                resolved_purelib, resolved_platlib = purelib_path.resolve(), platlib_path.resolve()
+                if resolved_purelib.parent.is_relative_to(root) and resolved_platlib.parent.is_relative_to(root):
+                    # Some layouts point both scheme names at the same directory through symlinks.
+                    return [purelib_path] if resolved_purelib == resolved_platlib else [purelib_path, platlib_path]
+    return None
 
 
 @contextmanager

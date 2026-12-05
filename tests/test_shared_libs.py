@@ -313,6 +313,18 @@ def test_shared_libs_validity_accepts_complete_layout() -> None:
     assert shared_libs.SHARED_LIBS.is_valid
 
 
+@pytest.mark.usefixtures("shared_pip_layout")
+def test_shared_libs_needs_repair_when_site_packages_cannot_be_found(mocker: MockerFixture) -> None:
+    mocker.patch.object(
+        type(shared_libs.SHARED_LIBS),
+        "site_packages",
+        new_callable=mocker.PropertyMock,
+        side_effect=PipxError("No site-packages"),
+    )
+
+    assert (shared_libs.SHARED_LIBS.is_valid, shared_libs.SHARED_LIBS.needs_upgrade) == (False, True)
+
+
 @pytest.mark.parametrize(
     ("version", "valid"),
     [

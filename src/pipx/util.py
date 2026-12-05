@@ -6,6 +6,7 @@ import locale
 import logging
 import os
 import shutil
+import stat
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from filelock import BaseFileLock
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_OWNER_ONLY_MODE: Final[int] = 0o600
 
 
 class PipxError(Exception):
@@ -147,18 +149,41 @@ def open_owner_only(path: str | os.PathLike[str], flags: int) -> int:
     :returns: the file descriptor.
     """
     # logs record command lines that can carry secrets, and a global store keeps them under a world-readable /opt/pipx
-    return os.open(path, flags, 0o600)
+    return os.open(path, flags, _OWNER_ONLY_MODE)
 
 
 def owner_only_file_lock(path: Path) -> BaseFileLock:
-    """Return a lock created with owner-only permissions on POSIX.
+    """Return a lock with owner-only permissions on POSIX.
 
     :param path: the path of the lock file.
     :returns: the lock, which is not yet held.
     """
     from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
-    return FileLock(path) if WINDOWS else FileLock(path, mode=0o600)
+    if WINDOWS:
+        return FileLock(path)
+    _restrict_existing_lock(path)
+    return FileLock(path, mode=_OWNER_ONLY_MODE)
+
+
+def _restrict_existing_lock(path: Path) -> None:
+    from os import O_NOFOLLOW, O_NONBLOCK, fchmod, fstat, geteuid  # ruff:ignore[import-outside-top-level]  # POSIX only
+
+    try:
+        descriptor: Final[int] = os.open(path, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    except OSError:
+        return  # FileLock handles missing, inaccessible and invalid lock files.
+    try:
+        details: Final[os.stat_result] = fstat(descriptor)
+        if (
+            details.st_uid == geteuid()
+            and details.st_nlink == 1
+            and stat.S_ISREG(details.st_mode)
+            and stat.S_IMODE(details.st_mode) != _OWNER_ONLY_MODE
+        ):
+            fchmod(descriptor, _OWNER_ONLY_MODE)
+    finally:
+        os.close(descriptor)
 
 
 def read_pth_file(path: Path) -> str:

@@ -32,6 +32,13 @@ Scripts can request the versioned result envelope from either command:
     $ pipx inject ipython matplotlib --output json
     $ pipx uninject ipython matplotlib --output json
 
+When forcing an injection from a source URL, use ``name @ URL`` if the environment's recorded index lacks the plugin's
+build dependencies. The installer checks the declared name and uses the index configured for the injection.
+
+.. code-block:: console
+
+    $ pipx inject --force ipython 'ipython-tools @ https://example.org/ipython-tools-1.2.0.tar.gz'
+
 ****************************************
  Add an extra to the environment's app
 ****************************************

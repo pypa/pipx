@@ -23,6 +23,7 @@ from harness import (
     app_name,
     current_log_file,
     drop_extra_app,
+    local_git_spec,
     pipx_subprocess_env,
     run_pipx_cli,
     unwrap_log_text,
@@ -215,20 +216,7 @@ def test_install_package_spec_vcs_url(
     caplog: pytest.LogCaptureFixture,
     empty_project: Path,
 ) -> None:
-    install_packages(capsys, caplog, [_local_git_spec(empty_project)], ["empty-project"])
-
-
-def _local_git_spec(project: Path) -> str:
-    git: Final[str | None] = shutil.which("git")
-    assert git is not None
-    config: Final[list[str]] = ["-c", "user.name=pipx tests", "-c", "user.email=pipx@example.invalid"]
-    for command in (
-        ["init", "--quiet"],
-        ["add", "."],
-        [*config, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test fixture"],
-    ):
-        subprocess.run([git, *command], cwd=project, check=True)
-    return f"git+{project.as_uri()}"
+    install_packages(capsys, caplog, [local_git_spec(empty_project)], ["empty-project"])
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

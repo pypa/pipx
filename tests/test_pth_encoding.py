@@ -8,7 +8,7 @@ import pytest
 
 from pipx.constants import PIPX_SHARED_PTH
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
-from pipx.util import read_pth_file
+from pipx.util import PipxError, read_pth_file
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -77,6 +77,29 @@ def test_write_shared_pth_repairs_a_file_in_the_wrong_encoding(tmp_path: Path, m
     write_shared_pth(tmp_path, tmp_path)
 
     assert pth.read_bytes() == f"{shared}\n".encode("cp1252")
+
+
+def test_write_shared_pth_keeps_previous_contents_when_replacement_fails(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(
+        type(SHARED_LIBS), "site_packages", new_callable=mocker.PropertyMock, return_value=[tmp_path / "current"]
+    )
+    (pth := tmp_path / PIPX_SHARED_PTH).write_bytes(b"previous path\n")
+    mocker.patch("pathlib.Path.replace", autospec=True, side_effect=PermissionError)
+
+    with pytest.raises(PermissionError):
+        write_shared_pth(tmp_path, tmp_path)
+
+    assert (pth.read_bytes(), set(tmp_path.iterdir())) == (b"previous path\n", {pth})
+
+
+def test_write_shared_pth_refuses_a_directory_outside_the_environment(tmp_path: Path) -> None:
+    (env := tmp_path / "env").mkdir()
+    (other := tmp_path / "other").mkdir()
+
+    with pytest.raises(PipxError) as error:
+        write_shared_pth(env, other)
+
+    assert error.value.raw_message == f"Cannot write the shared pip path in {other}."
 
 
 def test_read_pth_file_falls_back_to_the_locale_encoding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

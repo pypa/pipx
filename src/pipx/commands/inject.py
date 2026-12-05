@@ -7,6 +7,7 @@ from pipx.emojis import HAZARD, STARS
 __lazy_modules__ = [
     "functools",
     "itertools",
+    "packaging.requirements",
     "packaging.utils",
     "pathlib",
     "pipx.backends",
@@ -32,9 +33,10 @@ from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from pipx.backends import UV
+from pipx.backends import PIP, UV
 from pipx.backends.registry import assert_not_pip_under_uv
 from pipx.commands.common import (
     get_expected_venv_resource_paths,
@@ -44,7 +46,17 @@ from pipx.commands.common import (
 )
 from pipx.commands.transaction import marked_unfinished, preserve_venv, runs_from_venv
 from pipx.options import ExposureOptions
-from pipx.package_specifier import add_extras, get_extras, source_without_extras, with_recorded_index
+from pipx.package_specifier import (
+    absolute_path_pip_args,
+    absolute_pip_index_paths,
+    add_extras,
+    extract_index_options,
+    get_extras,
+    local_project_name,
+    source_without_extras,
+    valid_pypi_name,
+    with_recorded_index,
+)
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.result import (
@@ -221,16 +233,9 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
         else options.cooldown_days
     )
 
-    # the spec can be anything pip installs, such as a VCS URL or an archive, so only resolving it gives the name
+    probe_pip_args: list[str] | None = None
     if package_name is None:
-        package_name = package_name_from_spec(
-            package_spec,
-            os.fspath(venv.maintenance_python),
-            pip_args=options.pip_args,
-            verbose=options.verbose,
-            backend=replace(options.backend, cli=venv.backend_name),
-            cooldown_days=cooldown_days,
-        )
+        package_name, probe_pip_args = _resolve_injection_source(venv, package_spec, options, cooldown_days)
 
     normalized_name: Final[str] = canonicalize_name(package_name)
     is_main_package: Final[bool] = normalized_name == canonicalize_name(venv.main_package_name)
@@ -277,6 +282,17 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
             emit_output=options.emit_output,
         )
 
+    if is_main_package:
+        options = replace(
+            options,
+            pip_args=(
+                with_recorded_index(
+                    options.pip_args, venv.pipx_metadata.main_package.pip_args, venv.root, venv.backend_name
+                )
+                if probe_pip_args is None
+                else probe_pip_args
+            ),
+        )
     venv.validate_pip_cutoff(options.pip_args, cooldown_days)
     venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
     return _install_into(
@@ -309,6 +325,47 @@ def _open_injection_target(venv_dir: Path, package_spec: str, options: InjectOpt
         )
         raise PipxError(msg)
     return venv
+
+
+def _resolve_injection_source(
+    venv: Venv, package_spec: str, options: InjectOptions, cooldown_days: int | None
+) -> tuple[str, list[str] | None]:
+    if options.force and (declared_name := _direct_reference_name(package_spec)) is not None:
+        return declared_name, None
+    probe_pip_args: Final[list[str] | None] = (
+        _opaque_source_args(venv, options.pip_args)
+        if options.force and not (valid_pypi_name(package_spec) or local_project_name(package_spec))
+        else None
+    )
+    return (
+        package_name_from_spec(
+            package_spec,
+            os.fspath(venv.maintenance_python),
+            pip_args=options.pip_args if probe_pip_args is None else probe_pip_args,
+            verbose=options.verbose,
+            backend=replace(options.backend, cli=venv.backend_name),
+            cooldown_days=cooldown_days,
+        ),
+        probe_pip_args,
+    )
+
+
+def _direct_reference_name(package_spec: str) -> str | None:
+    try:
+        requirement: Final[Requirement] = Requirement(package_spec)
+    except InvalidRequirement:
+        return None
+    return requirement.name if requirement.url else None
+
+
+def _opaque_source_args(venv: Venv, pip_args: list[str]) -> list[str]:
+    # The build that identifies a direct source may turn out to be replacing the main package.
+    backend: Final[str] = venv.backend_name
+    recorded: Final[list[str]] = extract_index_options(venv.pipx_metadata.main_package.pip_args, backend=backend)
+    options: Final[list[str]] = with_recorded_index(
+        absolute_path_pip_args(pip_args, Path.cwd()), recorded, venv.root, backend
+    )
+    return absolute_pip_index_paths(options, venv.root) if backend == PIP else options
 
 
 def _main_spec_with_extras(venv: Venv, package_spec: str) -> str | None:
@@ -347,11 +404,6 @@ def _install_into(
     venv_dir: Final[Path] = venv.root
     is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
     main_package: Final[PackageInfo] = venv.pipx_metadata.main_package
-    pip_args: Final[list[str]] = (
-        with_recorded_index(options.pip_args, main_package.pip_args, venv_dir, venv.backend_name)
-        if is_main_package
-        else options.pip_args
-    )
     exposure: Final[ExposureOptions] = (
         main_package.exposure
         if is_main_package
@@ -390,7 +442,7 @@ def _install_into(
         install = partial(
             venv.install_package,
             package_or_url=package_spec,
-            pip_args=pip_args,
+            pip_args=options.pip_args,
             replay_constraints=replay_constraints,
             install_only_pip_args=reinstall_args,
             exposure=exposure,

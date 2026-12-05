@@ -40,7 +40,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
 from pipx.commands.common import force_replaces_only
-from pipx.commands.expose import expose, unexpose
+from pipx.commands.expose import expose
 from pipx.commands.install import install
 from pipx.commands.transaction import missing_reinstall_venvs, recover_reinstall
 from pipx.commands.uninstall import uninstall
@@ -107,11 +107,9 @@ def sync_manifest(
             if error_message is not None:
                 failures.append(_FailedTool(environment=tool.environment, error=error_message))
                 messages.append(OutputMessage(text=error_message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
-                if state.was_exposed:
-                    expose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
             else:
                 synced.append(tool.environment)
-                # install links the main package alone, while unexpose also dropped the links of injected packages
+                # A previously hidden environment may still have injections to expose.
                 if state.existed and tool.expose:
                     expose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
 
@@ -368,14 +366,13 @@ class _FailedTool:
 def _read_venv_state(venv_dir: Path) -> _VenvState:
     existed: Final[bool] = venv_dir.is_dir()
     recorded: Final[PipxMetadata] = PipxMetadata(venv_dir)
-    return _VenvState(existed=existed, recorded=recorded, was_exposed=existed and recorded.exposure_enabled)
+    return _VenvState(existed=existed, recorded=recorded)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _VenvState:
     existed: bool
     recorded: PipxMetadata
-    was_exposed: bool
 
 
 def _install_tool(
@@ -391,9 +388,7 @@ def _install_tool(
             if tool.lock_file is None
             else []
         )
-        if state.was_exposed:
-            unexpose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
-        # unexpose already removed what the environment held, so nothing else is the rebuild's to replace
+        # Force the package rebuild without claiming resources already present at its destinations.
         with force_replaces_only(()):
             outcome: Final[OperationResult[InstallData]] = install(
                 venv_dir,
@@ -429,11 +424,6 @@ def _install_tool(
             )
     except PipxError as error:
         return str(error)
-    except (Exception, KeyboardInterrupt):
-        # install rolls the environment back on an interrupt or a crash too, to the copy taken after unexpose
-        if state.was_exposed:
-            expose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
-        raise
     # install returns a failed result rather than raising when it does not render, so check both
     return outcome.errors[0].message if outcome.errors else None
 

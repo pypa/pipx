@@ -62,11 +62,12 @@ def _recorded_version(package: PackageInfo) -> tuple[str, Version]:
     return name, version
 
 
-def verify_replayed_pins(venv: Venv, packages: Iterable[PackageInfo]) -> None:
+def verify_replayed_pins(venv: Venv, packages: Iterable[PackageInfo], *, validate_python: bool = False) -> None:
     """Validate the replay and record the packages' final resources before publication.
 
     :param venv: the environment just built.
     :param packages: the package records being replayed.
+    :param validate_python: validate Python requirements after changing interpreters.
     :raises PipxError: when a pin, dependency or expected application is missing or incompatible.
     """
     from pipx.commands.common import validate_expected_apps  # ruff:ignore[import-outside-top-level]  # also imports Venv
@@ -88,7 +89,7 @@ def verify_replayed_pins(venv: Venv, packages: Iterable[PackageInfo]) -> None:
     expected_versions: Final[dict[str, str]] = {name: str(version) for name, version in pins}
     for name, record in installed_records.items():
         if record.package_or_url is not None:
-            venv.update_package_metadata(
+            inspected = venv.update_package_metadata(
                 name,
                 record.package_or_url,
                 record.pip_args,
@@ -96,6 +97,9 @@ def verify_replayed_pins(venv: Venv, packages: Iterable[PackageInfo]) -> None:
                 is_main_package=name == venv.main_package_name,
                 pin_versions=expected_versions,
             )
+            if validate_python and inspected.unsupported_python is not None:
+                msg = f"Cannot restore {name} in {venv.name}: it needs Python {inspected.unsupported_python}."
+                raise PipxError(msg)
             validate_expected_apps(venv, name, record.expected_apps)
 
 

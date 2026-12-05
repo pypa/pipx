@@ -48,12 +48,14 @@ pipx reserves ``pyvenv.cfg``, ``pybuilddir.txt``, ``lib``, and names ending in `
 affected script or entry point in the package. If an earlier version of pipx exposed an affected app in
 ``PIPX_BIN_DIR``, confirm it belongs to that package before removing the existing link or copy.
 
-On Windows, pipx recognizes copied launchers by comparing the interpreter directory in the launcher with the
-environment's path. This comparison works for environments on a network share as well as on a local drive.
+When pipx copies a resource, it records the source and the exposed file's identity. Upgrade, reinstall, and uninstall
+use that record to recognize the copy. If you edit or replace the copy, or it was created by an older pipx release
+without a record, pipx leaves it in place. After confirming which environment owns an older copy, remove the file and run
+``pipx expose ENVIRONMENT`` to publish a new copy.
 
 pipx records what it installed and exposed in a per-venv ``pipx_metadata.json`` file. Later commands (``upgrade``,
 ``reinstall``, ``expose``) read it to reproduce the same state. When an upgrade or reinstall changes the resources a
-package ships, pipx exposes the new ones and deletes the links or copies of the ones the package dropped.
+package ships, pipx exposes the new ones and removes the links and recorded copies the package dropped.
 
 Adding ``--global`` to any command targets a system-wide location shared by all users instead of your home directory;
 the concrete paths and overrides live in :doc:`../how-to/configure-paths`. It is not available on Windows.

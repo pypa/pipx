@@ -62,14 +62,19 @@ from pipx.commands.run_uv import (
     run_via_uv_tool_run,
 )
 from pipx.options import ExposureOptions
-from pipx.package_specifier import absolute_path_pip_args, assert_single_pip_cutoff, resolve_local_path
+from pipx.package_specifier import (
+    absolute_path_pip_args,
+    assert_single_pip_cutoff,
+    resolve_local_path,
+    uses_uv_no_cache,
+)
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
 from pipx.script import ScriptMetadata, download_script, local_script, read_script_file, read_script_metadata
 from pipx.subprocess_runner import exec_app, run_pypackage_bin
 from pipx.trash import rmdir
-from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path, get_venv_paths
+from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path, get_venv_paths, owner_only_file_lock
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
 
@@ -474,8 +479,6 @@ def _write_cache_secret(secret_path: Path) -> bytes:
 def _running_script_venv(
     venv_dir: Path, *, use_cache: bool, refresh: bool, initialize: Callable[[Path], Path] | None = None
 ) -> Generator[Path]:
-    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
     # on Windows exec_app waits for the script, so holding the cache lock across it would block every concurrent run of
     # this script, including one the script starts itself; a lock file of each run's own lets those through while
     # keeping a wipe or an expiry sweep away from an environment a script still runs in
@@ -490,7 +493,9 @@ def _running_script_venv(
             _prepare_venv_cache(venv_dir, use_cache=use_cache, refresh=refresh)
             if initialize is not None:
                 run_venv_dir = initialize(venv_dir)
-            (running := FileLock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))).acquire()
+            (
+                running := owner_only_file_lock(venv_dir.with_name(f".{venv_dir.name}.run-{secrets.token_hex(8)}.lock"))
+            ).acquire()
     if running is None:
         _LOGGER.info("Another run uses the cached venv %s, so this run builds one of its own", venv_dir)
         private_venv_dir: Final[Path] = venv_dir.with_name(f"{venv_dir.name}-{secrets.token_hex(4)}")
@@ -542,11 +547,11 @@ def _remove_expired_venv(venv_dir: Path) -> None:
 
 
 def _in_use(venv_dir: Path) -> bool:
-    from filelock import FileLock, Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     in_use = False
     for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
-        lock = FileLock(lock_file)
+        lock = owner_only_file_lock(lock_file)
         try:
             lock.acquire(timeout=0)
         except Timeout:
@@ -613,7 +618,7 @@ def _run_managed_script(
         install_args = list(pip_args)
         if resolved_backend == UV and options.refresh and "--refresh" not in install_args:
             install_args.append("--refresh")
-        if resolved_backend == UV and not options.use_cache and "--no-cache" not in install_args:
+        if resolved_backend == UV and not options.use_cache and not uses_uv_no_cache(install_args):
             install_args.append("--no-cache")
         try:
             venv.create_venv(options.venv_args, pip_args)
@@ -872,7 +877,7 @@ def _prepare_venv(
         [
             flag
             for flag, enabled in (("--refresh", options.refresh), ("--no-cache", not options.use_cache))
-            if enabled and flag not in pip_args
+            if enabled and (not uses_uv_no_cache(pip_args) if flag == "--no-cache" else flag not in pip_args)
         ]
         if venv.backend_name == UV
         else []
@@ -931,7 +936,7 @@ def _uv_tool_fallback_options(options: RunOptions) -> RunOptions:
         options,
         pip_args=pip_args,
         refresh=options.refresh or "--upgrade" in pip_args,
-        use_cache=options.use_cache and "--no-cache" not in pip_args,
+        use_cache=options.use_cache and not uses_uv_no_cache(pip_args),
     )
 
 

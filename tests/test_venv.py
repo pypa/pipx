@@ -39,6 +39,15 @@ def test_new_environment_lock_has_owner_only_permissions(tmp_path: Path) -> None
         assert stat.S_IMODE(Path(lock.lock_file).stat().st_mode) == 0o600
 
 
+@SKIP_IF_WINDOWS
+def test_existing_environment_lock_is_made_private(tmp_path: Path) -> None:
+    lock_file: Final[Path] = tmp_path / ".demo.lock"
+    lock_file.touch(mode=0o644)
+
+    with VenvContainer(tmp_path).venv_lock(tmp_path / "demo"):
+        assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
+
+
 @pytest.fixture
 def venv_with_site_packages(tmp_path: Path, mocker: MockerFixture) -> _SitePackagesVenv:
     venv: Final[Venv] = Venv(tmp_path / "demo")
@@ -55,18 +64,20 @@ def venv_with_site_packages(tmp_path: Path, mocker: MockerFixture) -> _SitePacka
     platlib_demo.mkdir(parents=True)
     (platlib_demo / "METADATA").write_text("Name: demo2\nVersion: 1.0\n", encoding="utf-8")
 
-    run_subprocess: Final[MockType] = mocker.patch(
-        "pipx.subprocess_runner.run_subprocess",
+    run_probe: Final[MockType] = mocker.patch(
+        "pipx.subprocess_runner._run_captured",
         autospec=True,
-        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout=f"{purelib}\n{platlib}\n", stderr=""),
+        return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=json.dumps([str(purelib), str(platlib)]), stderr=""
+        ),
     )
-    return _SitePackagesVenv(venv, (purelib_demo, platlib_demo), run_subprocess)
+    return _SitePackagesVenv(venv, (purelib_demo, platlib_demo), run_probe)
 
 
 class _SitePackagesVenv(NamedTuple):
     venv: Venv
     site_packages: tuple[Path, Path]
-    run_subprocess: MockType
+    run_probe: MockType
 
 
 def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
@@ -78,7 +89,7 @@ def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
 def test_interpreter_probe_refuses_a_changeable_target(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:
-    venv, _, run_subprocess = venv_with_site_packages
+    venv, _, run_probe = venv_with_site_packages
     (target := tmp_path / "python").touch(mode=0o600)
     target.chmod(0o666)
     venv.python_path.unlink()
@@ -87,7 +98,7 @@ def test_interpreter_probe_refuses_a_changeable_target(
     with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
         Venv(venv.root).has_package("demo")
 
-    run_subprocess.assert_not_called()
+    run_probe.assert_not_called()
 
 
 @SKIP_IF_WINDOWS
@@ -111,7 +122,7 @@ def test_interpreter_probe_checks_macos_group_write(
 ) -> None:
     from grp import struct_group  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
-    venv, _, run_subprocess = venv_with_site_packages
+    venv, _, run_probe = venv_with_site_packages
     directory: Final[Path] = tmp_path / "python-installation"
     directory.mkdir()
     directory.chmod(mode)
@@ -127,14 +138,14 @@ def test_interpreter_probe_checks_macos_group_write(
 
     with expected:
         assert Venv(venv.root).has_package("demo")
-    assert run_subprocess.call_count == probe_count
+    assert run_probe.call_count == probe_count
 
 
 @SKIP_IF_WINDOWS
 def test_interpreter_probe_checks_intermediate_link_locations(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:
-    venv, _, run_subprocess = venv_with_site_packages
+    venv, _, run_probe = venv_with_site_packages
     (target := tmp_path / "python").touch(mode=0o600)
     (directory := tmp_path / "shared").mkdir()
     directory.chmod(0o777)
@@ -145,7 +156,7 @@ def test_interpreter_probe_checks_intermediate_link_locations(
     with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
         Venv(venv.root).has_package("demo")
 
-    run_subprocess.assert_not_called()
+    run_probe.assert_not_called()
 
 
 def test_install_package_ignores_existing_local_source(
@@ -226,10 +237,10 @@ def test_get_venv_paths_returns_tuple(tmp_path: Path) -> None:
 
 
 def test_has_app_caches_site_packages(venv_with_site_packages: _SitePackagesVenv) -> None:
-    venv, (purelib_demo, _), run_subprocess = venv_with_site_packages
+    venv, (purelib_demo, _), run_probe = venv_with_site_packages
     (purelib_demo / "entry_points.txt").write_text("[pipx.run]\ndemo = demo:main\n", encoding="utf-8")
 
-    assert (venv.has_app("demo", "demo"), venv.has_app("demo", "demo"), run_subprocess.call_count) == (True, True, 1)
+    assert (venv.has_app("demo", "demo"), venv.has_app("demo", "demo"), run_probe.call_count) == (True, True, 1)
 
 
 def test_run_app_rejects_python_args_without_entry_point(

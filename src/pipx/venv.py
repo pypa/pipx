@@ -5,6 +5,7 @@ from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "contextlib",
     "dataclasses",
     "packaging.utils",
     "pathlib",
@@ -28,9 +29,10 @@ __lazy_modules__ = [
 import logging
 import stat
 import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator, Iterable, Iterator, Mapping, Sequence
@@ -42,12 +44,13 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
 
     from pipx.backends import Backend, OutdatedPackage
+    from pipx.result import JsonValue
     from pipx.venv_inspect import VenvMetadata
 
 from packaging.utils import InvalidName, canonicalize_name
 from packaging.version import Version
 
-from pipx.backends import PIP
+from pipx.backends import UV
 from pipx.backends.pip import subprocess_post_check_handle_pip_error
 from pipx.backends.registry import (
     assert_not_pip_under_uv,
@@ -99,6 +102,7 @@ from pipx.util import (
 from pipx.wrap import pipx_wrap
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_VCS_PREFIXES: Final[tuple[str, ...]] = ("bzr+", "git+", "hg+", "svn+")
 _BACKEND_METADATA_VERSION: Final[Version] = Version("0.6")
 
 # keyed on the full path so a global and a user venv of one name stay apart; kept for the session because
@@ -713,23 +717,37 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
     @staticmethod
     def _installed_local_source(directory: Path) -> Path | None:
-        import json  # ruff:ignore[import-outside-top-level]  # slows startup
         from urllib.parse import urlsplit  # ruff:ignore[import-outside-top-level]  # slows startup
         from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # slows startup
 
-        try:
-            data = json.loads((directory / "direct_url.json").read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None
-        if not isinstance(data, dict) or not isinstance(url := data.get("url"), str):
+        if (source := Venv._installed_source(directory)) is None:
             return None
         try:
-            parts = urlsplit(url)
+            parts = urlsplit(source.url)
             if parts.scheme == "file" and not parts.query and not parts.fragment:
                 return Path(url2pathname(f"//{parts.netloc}{parts.path}" if parts.netloc else parts.path))
         except (OSError, ValueError):
             return None
         return None
+
+    @staticmethod
+    def _installed_source(directory: Path) -> _InstalledSource | None:
+        import json  # ruff:ignore[import-outside-top-level]  # slows startup
+
+        try:
+            data: Final[JsonValue] = json.loads((directory / "direct_url.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or not isinstance(url := data.get("url"), str):
+            return None
+        vcs_info: Final[JsonValue] = data.get("vcs_info")
+        revision: Final[JsonValue] = vcs_info.get("requested_revision") if isinstance(vcs_info, dict) else None
+        subdirectory: Final[JsonValue] = data.get("subdirectory")
+        return _InstalledSource(
+            url,
+            subdirectory if isinstance(subdirectory, str) else None,
+            revision if isinstance(revision, str) else None,
+        )
 
     @staticmethod
     def _dist_info_name(directory: Path) -> str | None:
@@ -1186,9 +1204,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :returns: the exit code of pip.
         """
         installer: Final[Path] = self._installer_python
-        injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages if cmd[:1] == ["install"] else {}
+        installs: Final[bool] = cmd[:1] == ["install"]
+        packages: Final[dict[str, PackageInfo]] = self.package_metadata if installs else {}
+        indexes, working_dir = self._runpip_index_args(cmd[1:]) if installs else ([], None)
         before: Final[dict[Path, tuple[int, int, int]]] = (
-            self._runpip_distribution_records(injected) if injected else {}
+            self._runpip_distribution_records(packages) if packages else {}
         )
         with self.pipx_metadata.preserved():
             process: Final[CompletedProcess[str]] = self.backend.run_raw_pip(
@@ -1203,9 +1223,15 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             )
         if process.returncode:
             _LOGGER.error("%r failed", " ".join(redact_url_credentials(str(arg)) for arg in process.args))
-        elif injected:
-            self._refresh_runpip_injected_records(cmd[1:], before)
+        elif packages:
+            self._refresh_runpip_records(cmd[1:], packages, before, indexes, working_dir)
         return ExitCode(process.returncode)
+
+    def _runpip_index_args(self, args: list[str]) -> tuple[list[str], Path | None]:
+        from pipx.package_specifier import raw_install_index_args  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
+        indexes, working_dir = raw_install_index_args(args, Path.cwd(), backend=self.backend_name)
+        return indexes, working_dir if self.backend_name == UV else None
 
     def _runpip_distribution_records(self, names: Collection[str]) -> dict[Path, tuple[int, int, int]]:
         normalized: Final[set[str]] = {canonicalize_name(name) for name in names}
@@ -1220,56 +1246,128 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             records[directory] = (status.st_ino, status.st_mtime_ns, status.st_ctime_ns)
         return records
 
-    def _refresh_runpip_injected_records(self, args: list[str], before: dict[Path, tuple[int, int, int]]) -> None:
+    def _refresh_runpip_records(
+        self,
+        args: list[str],
+        packages: dict[str, PackageInfo],
+        before: dict[Path, tuple[int, int, int]],
+        indexes: list[str],
+        working_dir: Path | None,
+    ) -> None:
         from importlib.metadata import PathDistribution  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
         from pipx import package_specifier  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
-        injected: Final[dict[str, PackageInfo]] = self.pipx_metadata.injected_packages
         # Successful commands such as --dry-run may leave the managed environment unchanged.
         changed: Final[dict[str, Path]] = {
             name: directory
-            for directory, status in self._runpip_distribution_records(injected).items()
+            for directory, status in self._runpip_distribution_records(packages).items()
             if before.get(directory) != status and (name := self._distribution_name(directory)) is not None
         }
         if not changed:
             return
-        registered: Final[dict[str, str]] = {canonicalize_name(name): name for name in injected}
-        indexes: Final[list[str]] = absolute_path_pip_args(
-            package_specifier.extract_index_options(args, split_short_equals=self.backend_name != PIP), Path.cwd()
-        )
+        registered: Final[dict[str, str]] = {canonicalize_name(name): name for name in packages}
         updated: Final[dict[str, PackageInfo]] = {}
         for argument, editable in package_specifier.install_specs(args):
-            if (requirement := self._runpip_requirement(argument)) is None:
+            if (
+                requirement := self._runpip_requirement(argument, changed, editable=editable, base=working_dir)
+            ) is None:
                 continue
             name, spec = requirement
             if (directory := changed.get(name)) is None or not (version := PathDistribution(directory).version):
                 continue
             recorded: Final[str] = registered[name]
-            package: Final[PackageInfo] = injected[recorded]
+            package: Final[PackageInfo] = packages[recorded]
+            current_args: Final[list[str]] = self.refresh_runpip_args(package.pip_args, indexes, editable=editable)
+            if recorded == self.main_package_name:
+                self.update_package_metadata(
+                    recorded,
+                    spec,
+                    current_args,
+                    exposure=package.exposure,
+                    is_main_package=True,
+                    expected_apps=package.expected_apps,
+                    lock_file=package.lock_file,
+                )
+                continue
             updated[recorded] = replace(
                 package,
                 package_or_url=spec,
                 package_version=version,
-                pip_args=self.refresh_runpip_args(package.pip_args, indexes, editable=editable),
+                pip_args=current_args,
             )
         if updated:
-            injected.update(updated)
+            self.pipx_metadata.injected_packages.update(updated)
             self.pipx_metadata.write()
 
     @staticmethod
-    def _runpip_requirement(argument: str) -> tuple[str, str] | None:
+    def _runpip_requirement(
+        argument: str, changed: Mapping[str, Path], *, editable: bool, base: Path | None
+    ) -> tuple[str, str] | None:
+        from urllib.parse import urlsplit  # ruff:ignore[import-outside-top-level]  # runpip installs only
+
         from packaging.requirements import InvalidRequirement, Requirement  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
         from pipx.package_specifier import local_project_name  # ruff:ignore[import-outside-top-level]  # runpip installs only
 
         try:
-            spec: Final[str] = parse_specifier_for_metadata(argument)
-            name: Final[str] = local_project_name(spec) or Requirement(spec).name
-        except (OSError, InvalidRequirement, PipxError):
-            # Some raw installer operands have no replayable spelling or statically known name.
+            spec: Final[str] = parse_specifier_for_metadata(argument, base=base)
+            with suppress(InvalidRequirement):
+                return canonicalize_name(local_project_name(spec) or Requirement(spec).name), spec
+            source: Final[str] = source_without_extras(spec)
+        except (OSError, PipxError):
             return None
-        return canonicalize_name(name), spec
+        if editable and (url := urlsplit(source)).scheme.startswith(_VCS_PREFIXES):
+            # Pip records the local checkout for editable VCS installs.
+            egg: Final[str | None] = next(
+                (part.removeprefix("egg=") for part in url.fragment.split("&") if part.startswith("egg=")), None
+            )
+            if egg is not None:
+                with suppress(InvalidName):
+                    name: Final[str] = canonicalize_name(egg, validate=True)
+                    return (name, spec) if name in changed else None
+        matches: Final[list[str]] = [
+            name for name, directory in changed.items() if Venv._runpip_source_matches(source, directory)
+        ]
+        return (matches[0], spec) if len(matches) == 1 else None
+
+    @staticmethod
+    def _runpip_source_matches(source: str, directory: Path) -> bool:
+        from urllib.parse import unquote, urlsplit  # ruff:ignore[import-outside-top-level]  # opaque runpip operands only
+
+        if (local_path := Path(source)).is_absolute():
+            return Venv._installed_local_source(directory) == local_path
+        if (installed := Venv._installed_source(directory)) is None:
+            return False
+        try:
+            given, recorded = urlsplit(source), urlsplit(installed.url)
+        except ValueError:
+            return False
+        # Installers record the VCS transport without the VCS prefix or revision.
+        if given.scheme.startswith(_VCS_PREFIXES):
+            subdirectory: Final[str | None] = next(
+                (
+                    part.removeprefix("subdirectory=")
+                    for part in given.fragment.split("&")
+                    if part.startswith("subdirectory=")
+                ),
+                None,
+            )
+            if subdirectory != installed.subdirectory:
+                return False
+            repository_path, separator, revision = given.path.rpartition("@")
+            if installed.requested_revision is not None and (
+                not separator or unquote(revision) != installed.requested_revision
+            ):
+                return False
+            given = given._replace(
+                scheme=given.scheme.partition("+")[2], path=repository_path if separator else given.path
+            )
+            if given.scheme == "file" and unquote(given.path) == recorded.path:
+                given = given._replace(path=recorded.path)
+        return given._replace(netloc=given.netloc.rsplit("@", 1)[-1], fragment="") == recorded._replace(
+            netloc=recorded.netloc.rsplit("@", 1)[-1], fragment=""
+        )
 
     @staticmethod
     def refresh_runpip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
@@ -1381,6 +1479,12 @@ def _trusted_interpreter_component(status: stat_result, *, parent: bool, admin_g
     if mode & writable and not (parent and mode & stat.S_ISVTX):
         return False
     return stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode)
+
+
+class _InstalledSource(NamedTuple):
+    url: str
+    subdirectory: str | None
+    requested_revision: str | None
 
 
 __all__ = [

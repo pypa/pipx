@@ -231,17 +231,23 @@ _PIP_SOURCE_PATH_OPTIONS: Final[frozenset[str]] = frozenset({
 })
 # --group accepts a group name, optionally preceded by a pyproject.toml path
 _PIP_PATH_OPTIONS: Final[frozenset[str]] = (_PIP_ONE_SHOT_OPTIONS | _PIP_SOURCE_PATH_OPTIONS) - {"--group", "--user"}
+_UV_CONFIG_OPTIONS: Final[frozenset[str]] = frozenset({"--config-file", "--directory", "--no-config", "--project"})
 # value-taking options a recorded snapshot may carry, as their (uv, pip) spellings
 _VALUE_OPTION_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
-    **dict.fromkeys(("--default-index", "--index-url", "-i"), ("--default-index", "--index-url")),
+    **dict.fromkeys(("--default-index", "--index-url", "--pypi-url", "-i"), ("--default-index", "--index-url")),
     **dict.fromkeys(("--index", "--extra-index-url"), ("--index", "--extra-index-url")),
     **dict.fromkeys(("--find-links", "-f"), ("--find-links", "--find-links")),
     **dict.fromkeys(("--constraints", "--constraint", "-c"), ("--constraints", "--constraint")),
     **dict.fromkeys(("--allow-insecure-host", "--trusted-host"), ("--allow-insecure-host", "--trusted-host")),
     **{
-        option: (option, option) for option in ("--directory", "--keyring-provider", "--index-strategy", "--prerelease")
+        option: (option, option)
+        for option in (_UV_CONFIG_OPTIONS - {"--no-config"})
+        | {"--keyring-provider", "--index-strategy", "--prerelease"}
     },
 })
+_NO_CACHE_SPELLINGS: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType(
+    dict.fromkeys(("--no-cache", "--no-cache-dir", "-n"), ("--no-cache", "--no-cache-dir"))
+)
 
 
 def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple[str, list[str]]:
@@ -279,19 +285,20 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
     ]
 
 
-def _parse_specifier(package_spec: str) -> _ParsedPackage:
+def _parse_specifier(package_spec: str, *, base: Path | None = None) -> _ParsedPackage:
     # match pip's PyPI precedence by checking local paths only for names that PyPI rejects
     if (valid_pep508 := _requirement(package_spec)) is not None:
         if not _is_archive_name(valid_pep508.name):
+            valid_pep508.url = _absolute_direct_reference(valid_pep508.url, base)
             return _Pep508(requirement=valid_pep508)
-        if not (package_path := Path(valid_pep508.name).expanduser()).exists():
+        if not (package_path := _specifier_path(valid_pep508.name, base)).exists():
             msg = f"{package_path} does not exist"
             raise PipxError(msg)
         if valid_pep508.specifier or valid_pep508.url or valid_pep508.marker:
             msg = f"Only extras can follow the local archive {package_path}"
             raise PipxError(msg)
         # keep the extras as typed so the bare and ./ spellings store the same spec
-        return _LocalPath(path=f"{package_path.resolve()}{_split_path_extras(package_spec.strip())[1]}")
+        return _LocalPath(path=f"{package_path.resolve()}{_split_path_extras(package_spec.strip(), base=base)[1]}")
 
     try:
         parsed_url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(package_spec)
@@ -303,11 +310,11 @@ def _parse_specifier(package_spec: str) -> _ParsedPackage:
     ):
         return _Url(url=package_spec)
 
-    package_path_str, package_extras_str = _split_path_extras(package_spec)
-    if (package_path := Path(package_path_str).expanduser()).exists():
+    package_path_str, package_extras_str = _split_path_extras(package_spec, base=base)
+    if (package_path := _specifier_path(package_path_str, base)).exists():
         from pipx.script import local_script  # ruff:ignore[import-outside-top-level]  # only local file specs can use a script alias
 
-        if local_script(package_path_str) is not None:
+        if local_script(package_path_str if base is None else str(package_path)) is not None:
             return _LocalPath(path=f"{package_path.absolute()}{package_extras_str}")
         return _LocalPath(path=f"{package_path.resolve()}{package_extras_str}")
 
@@ -345,9 +352,24 @@ def _is_archive_name(name: str) -> bool:
     ))
 
 
-def _split_path_extras(package_spec: str) -> tuple[str, str]:
+def _absolute_direct_reference(source: str | None, base: Path | None) -> str | None:
+    if source is None or base is None:
+        return source
+    path, separator, fragment = source.partition("#")
+    location: Final[Path] = Path(path)
+    if location.is_absolute() or urllib.parse.urlsplit(path).scheme:
+        return source
+    return (base / location).resolve().as_uri() + separator + fragment
+
+
+def _specifier_path(package_spec: str, base: Path | None) -> Path:
+    path: Final[Path] = Path(package_spec).expanduser()
+    return path if base is None else base / path
+
+
+def _split_path_extras(package_spec: str, *, base: Path | None = None) -> tuple[str, str]:
     # a bracket can be part of a directory name, so only a trailing group on a path that does not exist is extras
-    if Path(package_spec).expanduser().exists():
+    if _specifier_path(package_spec, base).exists():
         return package_spec, ""
     if extras_match := _TRAILING_EXTRAS.search(package_spec):
         return extras_match["path"], extras_match["extras"]
@@ -408,18 +430,6 @@ def _is_implicit_editable(argument: _PipArgument) -> bool:
     )
 
 
-def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
-    """Make the local paths in pip arguments absolute, relative to a base directory.
-
-    :param pip_args: the pip arguments.
-    :param base: the directory that relative paths are resolved against.
-    :returns: the pip arguments with absolute paths.
-    :raises PipxError: when a path option has an empty value.
-    """
-    arguments, operands = _parse_install_args(pip_args)
-    return [*_render(_absolute_paths(arguments, base, reject_empty=True)), *operands]
-
-
 def _render(  # simplint: ignore[definition-before-use]  # keep path normalization in place for #2666
     arguments: Iterable[_PipArgument],
 ) -> list[str]:
@@ -427,7 +437,7 @@ def _render(  # simplint: ignore[definition-before-use]  # keep path normalizati
 
 
 def _absolute_paths(  # simplint: ignore[definition-before-use]  # shared index path normalization
-    arguments: list[_PipArgument], base: Path, *, reject_empty: bool
+    arguments: list[_PipArgument], base: Path, *, reject_empty: bool, uv_find_links: bool = False
 ) -> list[_PipArgument]:
     if reject_empty:
         _reject_empty_paths(arguments)
@@ -451,10 +461,17 @@ def _absolute_paths(  # simplint: ignore[definition-before-use]  # shared index 
 
     # Keep an empty recorded value readable without turning it into the environment directory.
     return [
-        replace(argument, value=_absolute_path_value(argument.value, base))
+        replace(
+            argument,
+            value=(
+                _absolute_uv_find_links(argument.value, base)
+                if uv_find_links and argument.name in {"-f", "--find-links"}
+                else _absolute_path_value(argument.value, base)
+            ),
+        )
         if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and argument.value.strip()
         else replace(argument, value=absolute_indexes(argument.name, argument.value))
-        if argument.name in {"--index", "--default-index", "--index-url", "--extra-index-url", "-i"}
+        if argument.name in {"--index", "--default-index", "--index-url", "--pypi-url", "--extra-index-url", "-i"}
         and argument.value is not None
         else argument
         for argument in arguments
@@ -478,6 +495,24 @@ def _absolute_path_value(value: str, base: Path) -> str:
     if value == "-" or scheme:
         return value
     return str((base / Path(value).expanduser()).resolve())
+
+
+def _absolute_uv_find_links(value: str, base: Path) -> str:
+    locations: Final[Iterator[str]] = (_absolute_path_value(item, base) if item else "" for item in value.split(","))
+    # A directory name can introduce a comma even when the original relative path had none.
+    return ",".join(Path(location).as_uri() if "," in location else location for location in locations)
+
+
+def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
+    """Make the local paths in pip arguments absolute, relative to a base directory.
+
+    :param pip_args: the pip arguments.
+    :param base: the directory that relative paths are resolved against.
+    :returns: the pip arguments with absolute paths.
+    :raises PipxError: when a path option has an empty value.
+    """
+    arguments, operands = _parse_install_args(pip_args)
+    return [*_render(_absolute_paths(arguments, base, reject_empty=True)), *operands]
 
 
 def _parse_pip_args(
@@ -621,6 +656,24 @@ def _short_options(argument: str, arguments: Iterator[str], *, split_short_equal
     return [_PipArgument(name=argument)]
 
 
+def uses_uv_no_cache(pip_args: list[str]) -> bool:
+    """Check for the uv no-cache option or a supported alias.
+
+    :param pip_args: the installer arguments.
+    :returns: whether an option disables the uv cache.
+    """
+    return any(
+        argument.name in {"--no-cache", "--no-cache-dir"}
+        or (
+            argument.value is None
+            and argument.name.startswith("-")
+            and not argument.name.startswith("--")
+            and "n" in argument.name[1:]
+        )
+        for argument in takewhile(lambda argument: argument.name != "--", _parse_pip_args(pip_args))
+    )
+
+
 def with_installer_options(pip_args: list[str], options: list[str]) -> list[str]:
     """Add installer options without separating an editable flag from its package operand.
 
@@ -675,6 +728,18 @@ def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
             specs.append((argument.name, False))
     specs.extend((operand, False) for operand in operands[1:])
     return specs
+
+
+def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
+    argument: _PipArgument, options: frozenset[str]
+) -> bool:
+    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
+    return argument.name in options or (
+        argument.value is not None
+        and argument.name.startswith("--")
+        and _long_option_name(argument.name) is None
+        and bool(_prefixed_options(argument.name, options))
+    )
 
 
 def preserve_editable_install(
@@ -836,10 +901,10 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
     arguments: Final[Iterator[str]] = iter(remaining)
     for argument in arguments:
         flag, value = _split_option(argument if to_pip else _expand_pip_abbreviation(argument), arguments)
-        spelling = _VALUE_OPTION_SPELLINGS.get(flag, (flag, flag))
+        spelling = _VALUE_OPTION_SPELLINGS.get(flag, _NO_CACHE_SPELLINGS.get(flag, (flag, flag)))
         match spelling[0]:
-            case "--no-index":
-                translated.append(flag)
+            case "--no-index" | "--require-hashes" | "--no-cache":
+                translated.append(spelling[to_pip])
             case "--pre" | "--prerelease" if flag == "--pre" or value == "allow":
                 translated.extend(["--pre"] if to_pip else ["--prerelease", "allow"])
             case "--prerelease":
@@ -862,10 +927,15 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
                 translated.extend([flag, value])
             case "--index-strategy" if value == "unsafe-best-match":
                 pass  # pip always picks the best match across its indexes
-            case "--allow-insecure-host" | "--directory" | "--keyring-provider" | "--index-strategy":
+            case _ if flag in _UV_CONFIG_OPTIONS or flag in {
+                "--allow-insecure-host",
+                "--keyring-provider",
+                "--index-strategy",
+            }:
+                displayed: Final[str] = " ".join(filter(None, (flag, redact_url_credentials(value))))
                 msg = (
-                    f"Cannot install {environment} with the {backend} backend: its recorded index option {flag} "
-                    f"{redact_url_credentials(value)} has no {backend} equivalent, and dropping it could install from "
+                    f"Cannot install {environment} with the {backend} backend: its recorded index option {displayed} "
+                    f"has no {backend} equivalent, and dropping it could install from "
                     "a different index."
                 )
                 raise PipxError(msg)
@@ -887,46 +957,6 @@ def _split_editable_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
     return remaining, [*dropped, *operands]
 
 
-def without_editable_pip_args(pip_args: list[str]) -> list[str]:
-    """Return the pip arguments without ``--editable`` options and their values.
-
-    :param pip_args: the pip arguments.
-    :returns: the pip arguments without editable options.
-    """
-    arguments, operands = _parse_install_args(pip_args)
-    options: Final[list[str]] = _render(
-        argument for argument in arguments if not _may_name(argument, _PIP_EDITABLE_OPTIONS)
-    )
-    return [*options, *operands]
-
-
-def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
-    argument: _PipArgument, options: frozenset[str]
-) -> bool:
-    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
-    )
-
-
-def with_editable_pip_args(pip_args: list[str]) -> list[str]:
-    """Set the main package's editable flag while retaining recorded operands.
-
-    :param pip_args: the existing options and operands without editable options.
-    :returns: the arguments with a final editable flag for the appended main requirement.
-    """
-    arguments, operands = _parse_install_args(pip_args)
-    # A dash-prefixed operand must remain a path after removing the option separator.
-    return [
-        *_render(arguments),
-        *(cli_operand_path(Path(operand)) if operand.startswith("-") else operand for operand in operands[1:]),
-        "--editable",
-    ]
-
-
 def _split_option(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2668
     argument: str, arguments: Iterator[str]
 ) -> tuple[str, str]:
@@ -945,6 +975,34 @@ def _expand_pip_abbreviation(argument: str) -> str:
     return f"{name}{separator}{value}"
 
 
+def without_editable_pip_args(pip_args: list[str]) -> list[str]:
+    """Return the pip arguments without ``--editable`` options and their values.
+
+    :param pip_args: the pip arguments.
+    :returns: the pip arguments without editable options.
+    """
+    arguments, operands = _parse_install_args(pip_args)
+    options: Final[list[str]] = _render(
+        argument for argument in arguments if not _may_name(argument, _PIP_EDITABLE_OPTIONS)
+    )
+    return [*options, *operands]
+
+
+def with_editable_pip_args(pip_args: list[str]) -> list[str]:
+    """Set the main package's editable flag while retaining recorded operands.
+
+    :param pip_args: the existing options and operands without editable options.
+    :returns: the arguments with a final editable flag for the appended main requirement.
+    """
+    arguments, operands = _parse_install_args(pip_args)
+    # A dash-prefixed operand must remain a path after removing the option separator.
+    return [
+        *_render(arguments),
+        *(cli_operand_path(Path(operand)) if operand.startswith("-") else operand for operand in operands[1:]),
+        "--editable",
+    ]
+
+
 def resolve_local_path(package_spec: str) -> str:
     """Return the local path of a package spec, or the spec itself when it names no local path.
 
@@ -954,13 +1012,14 @@ def resolve_local_path(package_spec: str) -> str:
     return parsed.path if isinstance(parsed := _parse_specifier(package_spec), _LocalPath) else package_spec
 
 
-def parse_specifier_for_metadata(package_spec: str) -> str:
+def parse_specifier_for_metadata(package_spec: str, *, base: Path | None = None) -> str:
     """Return the package spec as it is recorded in the metadata, keeping its version specifiers.
 
     :param package_spec: the spec as the user wrote it, before it is recorded.
+    :param base: the installer's working directory, or None to use the caller's.
     :returns: the recorded form of the spec.
     """
-    return _parsed_package_to_package_or_url(_parse_specifier(package_spec), remove_version_specifiers=False)
+    return _parsed_package_to_package_or_url(_parse_specifier(package_spec, base=base), remove_version_specifiers=False)
 
 
 def parse_specifier_for_upgrade(package_spec: str) -> str:
@@ -1295,18 +1354,23 @@ def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | Non
     :param venv_dir: the directory of the environment.
     :returns: a description of the argument and its location, or None when no argument is changeable.
     """
-    for argument in _parse_install_args(pip_args)[0]:
-        if (location := _changeable_source(argument, venv_dir)) is not None:
+    arguments, _ = _parse_install_args(pip_args)
+    discover_uv_config: Final[bool] = not any(
+        argument.name == "--no-config" or (argument.name == "--config-file" and argument.value)
+        for argument in arguments
+    )
+    for argument in arguments:
+        if (location := _changeable_source(argument, venv_dir, discover_uv_config=discover_uv_config)) is not None:
             recorded: Final[str] = " ".join(map(redact_url_credentials, argument.tokens))
             return f"the recorded {recorded}: another account can change {location}"
     return None
 
 
-def _changeable_source(argument: _PipArgument, base: Path) -> Path | None:
+def _changeable_source(argument: _PipArgument, base: Path, *, discover_uv_config: bool) -> Path | None:
     if argument.value is None:
         return None
-    if argument.name == "--directory":
-        return _changeable_uv_configuration(base / Path(argument.value).expanduser())
+    if argument.name in {"--config-file", "--directory", "--project"}:
+        return _changeable_uv_path(base / Path(argument.value).expanduser(), discover=discover_uv_config)
     if _may_name(argument, _PIP_SOURCE_PATH_OPTIONS):
         # uv splits a --find-links value on commas, pip takes it whole
         values: set[str] = {argument.value, *argument.value.split(",")}
@@ -1325,16 +1389,16 @@ def _changeable_source(argument: _PipArgument, base: Path) -> Path | None:
     return next(filter(None, (_changeable_by_others(value, base) for value in sorted(values))), None)
 
 
-def _changeable_uv_configuration(directory: Path) -> Path | None:
+def _changeable_uv_path(path: Path, *, discover: bool) -> Path | None:
     if sys.platform == "win32":
         return None
-    # A sticky parent can protect the directory while allowing someone else to add configuration above it.
-    if (location := changeable_by_others(directory, allow_sticky_ancestors=False)) is not None:
+    # Discovery can read configuration added alongside a protected directory in a sticky parent.
+    if (location := changeable_by_others(path, allow_sticky_ancestors=not discover)) is not None:
         return location
-    directory = directory.resolve()
-    if (location := changeable_by_others(directory, allow_sticky_ancestors=False)) is not None:
+    path = path.resolve()
+    if (location := changeable_by_others(path, allow_sticky_ancestors=not discover)) is not None or not discover:
         return location
-    for ancestor in (directory, *directory.parents):
+    for ancestor in (path, *path.parents):
         for filename in ("uv.toml", "pyproject.toml"):
             config = ancestor / filename
             if config.is_file() and (location := changeable_by_others(config.resolve())) is not None:
@@ -1395,6 +1459,8 @@ def kept_recorded_pip_args(
     }
     if given & {"--default-index", "--no-index"}:
         return []
+    if given & {"--config-file", "--no-config"}:
+        given.update({"--config-file", "--no-config"})
     # uv refuses an option like --index-strategy given twice, so the command's option replaces the recorded one
     return _render(
         argument
@@ -1404,9 +1470,7 @@ def kept_recorded_pip_args(
 
 
 def _index_option(argument: _PipArgument) -> str:
-    # uv's spelling for both pip's and uv's names of an option; pip also takes --pypi-url for --index-url
-    name: Final[str] = "--index-url" if argument.name == "--pypi-url" else argument.name
-    return _VALUE_OPTION_SPELLINGS.get(name, (name, name))[0]
+    return _VALUE_OPTION_SPELLINGS.get(argument.name, (argument.name, argument.name))[0]
 
 
 def _recorded_index_arguments(pip_args: list[str], backend: str) -> list[_PipArgument]:
@@ -1423,13 +1487,14 @@ def extract_index_options(pip_args: list[str], *, backend: str = PIP, split_shor
     :param split_short_equals: treat the equals sign in ``-f=PATH`` as a separator.
     :returns: the index options.
     """
-    directory_options: Final[frozenset[str]] = frozenset({"--directory"}) if backend == UV else frozenset()
-    return _split_index_options(pip_args, directory_options, split_short_equals=split_short_equals)[0]
+    return _split_index_options(
+        pip_args, _UV_CONFIG_OPTIONS if backend == UV else frozenset(), split_short_equals=split_short_equals
+    )[0]
 
 
 def _split_index_options(
     pip_args: list[str],
-    connection_options: frozenset[str] = frozenset(),
+    connection_options: frozenset[str],
     *,
     split_short_equals: bool = True,
     replacement_index: tuple[str, ...] = (),
@@ -1463,6 +1528,36 @@ def _split_index_options(
     return index_args, [*other_args, *replacement_index, *operands]
 
 
+def raw_install_index_args(pip_args: list[str], base: Path, *, backend: str) -> tuple[list[str], Path]:
+    """Capture the index arguments and working directory of a raw install.
+
+    :param pip_args: the raw installer arguments.
+    :param base: the directory from which the installer is invoked.
+    :param backend: the installer backend.
+    :returns: the index arguments with absolute paths, and the installer's working directory.
+    """
+    selected: Final[list[str]] = extract_index_options(pip_args, backend=backend, split_short_equals=backend != PIP)
+    arguments: list[_PipArgument] = _parse_pip_args(selected)
+    if backend == UV:
+        arguments, base = _raw_uv_paths(arguments, base)
+    return _render(_absolute_paths(arguments, base, reject_empty=True, uv_find_links=backend == UV)), base
+
+
+def _raw_uv_paths(arguments: list[_PipArgument], base: Path) -> tuple[list[_PipArgument], Path]:
+    directory: Final[str | None] = next(
+        (argument.value for argument in arguments if argument.name == "--directory" and argument.value is not None),
+        os.environ.get("UV_WORKING_DIR", os.environ.get("UV_WORKING_DIRECTORY")),
+    )
+    # uv changes directories before reading config, even when --project sets a different discovery root.
+    working_dir: Final[Path] = (base / directory).resolve() if directory else base
+    return [
+        replace(argument, value=str(working_dir))
+        if argument.name == "--directory" and argument.value and argument.value.strip()
+        else argument
+        for argument in arguments
+    ], working_dir
+
+
 def find_links_locations(pip_args: list[str]) -> list[str]:
     """Return the locations supplied by ``--find-links`` before the option terminator.
 
@@ -1487,14 +1582,13 @@ def extract_index_connection_options(pip_args: list[str]) -> list[str]:
         "--cert",
         "--client-cert",
         "--default-timeout",
-        "--directory",
         "--isolated",
         "--no-proxy-env",
         "--proxy",
         "--retries",
         "--timeout",
     })
-    return _split_index_options(pip_args, connection_options)[0]
+    return _split_index_options(pip_args, connection_options | _UV_CONFIG_OPTIONS)[0]
 
 
 def trusted_recorded_preinstall_packages(specs: list[str], venv_dir: Path) -> list[str]:
@@ -1561,7 +1655,7 @@ def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[st
     :param index_args: the index options to use instead.
     :returns: the pip arguments with the new index options.
     """
-    return _split_index_options(pip_args, replacement_index=tuple(index_args))[1]
+    return _split_index_options(pip_args, _UV_CONFIG_OPTIONS, replacement_index=tuple(index_args))[1]
 
 
 def drop_main_editable(pip_args: list[str]) -> list[str]:
@@ -1660,6 +1754,7 @@ __all__ = [
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
     "preserve_editable_install",
+    "raw_install_index_args",
     "recordable_pip_args",
     "reject_empty_path_options",
     "reject_relative_snapshot_config_paths",
@@ -1672,6 +1767,7 @@ __all__ = [
     "translate_pip_args",
     "trusted_recorded_pip_args",
     "trusted_recorded_preinstall_packages",
+    "uses_uv_no_cache",
     "valid_pypi_name",
     "validate_uv_local_source",
     "wheel_project_name",

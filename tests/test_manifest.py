@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 from pathlib import Path
@@ -13,6 +14,7 @@ from pipx.commands import manifest as manifest_module
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
+from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -179,7 +181,7 @@ def test_sync_manifest_prunes_undeclared_tool_with_pending_reinstall(write_manif
     assert (venv_dir.exists(), backup.exists(), (CTX.bin_dir / app_name("black")).exists()) == (False, False, False)
 
 
-@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.usefixtures("pipx_temp_env", "environment_to_hide")
 def test_sync_manifest_hides_resources(
     write_manifest: Callable[[str], Path],
 ) -> None:
@@ -191,6 +193,30 @@ def test_sync_manifest_hides_resources(
         PipxMetadata(CTX.venvs / "pycowsay").exposure_enabled,
         (CTX.bin_dir / app_name("pycowsay")).exists(),
     ) == (False, False)
+
+
+@pytest.fixture(params=[False, True], ids=["new", "previously-exposed"])
+def environment_to_hide(request: pytest.FixtureRequest, pipx_temp_env: None) -> None:
+    del pipx_temp_env
+    if request.param:
+        assert not run_pipx_cli(["install", "pycowsay"])
+
+
+def test_sync_manifest_recovers_interrupted_removal_of_hidden_resources(
+    installed_pycowsay: Path, write_manifest: Callable[[str], Path], mocker: MockerFixture
+) -> None:
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay", "expose = false"))
+    exposed: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    interrupted = mocker.patch(
+        "pipx.commands.common.safe_unlink", autospec=True, side_effect=PipxError("Cannot remove app")
+    )
+
+    assert run_pipx_cli(["manifest", "sync", str(manifest)])
+    assert exposed.is_file()
+    mocker.stop(interrupted)
+    assert not run_pipx_cli(["manifest", "sync", str(manifest)])
+
+    assert (PipxMetadata(installed_pycowsay).exposure_enabled, exposed.exists()) == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -212,19 +238,24 @@ def test_sync_manifest_keeps_injected_apps(write_manifest: Callable[[str], Path]
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_sync_manifest_reexposes_environment_after_interrupt(
-    write_manifest: Callable[[str], Path], mocker: MockerFixture
+@pytest.mark.parametrize("setting", [pytest.param("", id="keep-exposed"), pytest.param("expose = false\n", id="hide")])
+def test_sync_manifest_keeps_exposed_file_when_interrupted(
+    write_manifest: Callable[[str], Path], mocker: MockerFixture, setting: str
 ) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
-    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+    exposed: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    original: Final[os.stat_result] = exposed.lstat()
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay", setting))
     mocker.patch("pipx.venv.Venv.install_package", autospec=True, side_effect=KeyboardInterrupt)
 
     assert run_pipx_cli(["manifest", "sync", str(manifest)])
 
+    current: Final[os.stat_result] = exposed.lstat()
     assert (
         PipxMetadata(CTX.venvs / "pycowsay").exposure_enabled,
-        (CTX.bin_dir / app_name("pycowsay")).is_file(),
-    ) == (True, True)
+        os.path.samestat(original, current),
+        current.st_ctime_ns,
+    ) == (True, True, original.st_ctime_ns)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

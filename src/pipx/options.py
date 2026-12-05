@@ -95,6 +95,7 @@ class ExistingOptions:
     :param force: whether to replace an existing environment.
     :param reinstall: whether the install rebuilds an existing environment.
     :param preserve: whether to keep an existing environment that fails to install.
+    :param replay_injections: whether an interpreter fallback restores the old injections.
     :param upgrade: whether to upgrade the installed package.
     :param upgrade_strategy: the pip upgrade strategy, or None.
     """
@@ -102,6 +103,7 @@ class ExistingOptions:
     force: bool
     reinstall: bool = False
     preserve: bool = False
+    replay_injections: bool = True
     upgrade: bool = False
     upgrade_strategy: str | None = None
 

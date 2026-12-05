@@ -56,7 +56,7 @@ from pipx.commands.common import (
 )
 from pipx.commands.install import install as install_package
 from pipx.commands.outdated import inspect_outdated
-from pipx.commands.reinstall import reinstall
+from pipx.commands.reinstall import RebuildPublication, reinstall
 from pipx.commands.transaction import (
     find_reinstall_backup,
     is_unfinished,
@@ -298,14 +298,31 @@ def _upgrade_venv_packages(
     rollback: Final[bool] = upgrading and (
         runs_from_venv(venv.root) or any(package.expected_apps for package in venv.package_metadata.values())
     )
+    publication: Final[RebuildPublication | None] = (
+        RebuildPublication.capture(venv, CTX.bin_dir, CTX.man_dir)
+        if rollback and venv.pipx_metadata.exposure_enabled
+        else None
+    )
     with (
-        preserve_venv(venv.root, enabled=rollback),
+        preserve_venv(venv.root, enabled=rollback) as backup,
         marked_unfinished(venv.root),
         defer_post_install_actions(enabled=rollback),
     ):
-        return _upgrade_packages(
+        results: Final[tuple[_PackageUpgradeResult, ...]] = _upgrade_packages(
             venv, main_pip_args, options, packages_to_upgrade=packages_to_upgrade, main_specifier=main_specifier
         )
+        if publication is not None:
+            packages: Final[list[str]] = [
+                name
+                for result in results
+                if result.status in {_UpgradeStatus.UPGRADED, _UpgradeStatus.UNCHANGED}
+                and (
+                    (name := result.package.removesuffix(result.suffix)) in (packages_to_upgrade or ())
+                    or packages_to_upgrade is None
+                )
+            ]
+            publication.commit(backup, venv, packages, force_packages=set(packages) if options.force else set())
+        return results
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

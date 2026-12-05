@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import json
 import logging
 import os
 import signal
@@ -594,6 +595,47 @@ def test_get_site_packages_asks_the_interpreter_when_the_layout_is_ambiguous(tmp
     distinct_dirs: Final[set[Path]] = {purelib.resolve(), platlib.resolve()}
 
     assert get_site_packages(interpreter) == [purelib, platlib][: len(distinct_dirs)]
+
+
+def test_get_site_packages_preserves_distinct_paths_from_the_scheme(tmp_path: Path, mocker: MockerFixture) -> None:
+    interpreter: Final[Path] = tmp_path / "bin" / "python"
+    paths: Final[list[Path]] = [tmp_path / "àéîöü" / "purelib", tmp_path / "platlib"]
+    mocker.patch(
+        "pipx.subprocess_runner.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess([], 0, json.dumps(list(map(str, paths))), ""),
+    )
+
+    assert get_site_packages(interpreter) == paths
+
+
+@pytest.mark.parametrize(
+    ("status", "output"),
+    [
+        pytest.param(1, ["{env}/purelib", "{env}/platlib"], id="failed-probe"),
+        pytest.param(0, [], id="no-paths"),
+        pytest.param(0, ["{env}/purelib"], id="missing-platlib"),
+        pytest.param(0, ["purelib", "platlib"], id="relative-paths"),
+        pytest.param(0, ["{env}/purelib", "{other}/platlib"], id="outside-environment"),
+    ],
+)
+def test_get_site_packages_refuses_unusable_probe_results(
+    tmp_path: Path, mocker: MockerFixture, status: int, output: list[str]
+) -> None:
+    env: Final[Path] = tmp_path / "env"
+    interpreter: Final[Path] = env / "bin" / "python"
+    mocker.patch(
+        "pipx.subprocess_runner.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(
+            [], status, json.dumps([path.format(env=env, other=tmp_path) for path in output]), ""
+        ),
+    )
+
+    with pytest.raises(PipxError) as error:
+        get_site_packages(interpreter)
+
+    assert error.value.raw_message == f"Could not determine site-packages for {interpreter}."
 
 
 @pytest.mark.parametrize(

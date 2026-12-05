@@ -127,13 +127,23 @@ def local_script(package_spec: str) -> Path | None:
         return None
     if len(scheme) > 1:
         return None
+    if "@" in package_spec:
+        from packaging.requirements import (  # ruff:ignore[import-outside-top-level]  # parser slows startup
+            InvalidRequirement,
+            Requirement,
+        )
+
+        try:
+            if Requirement(package_spec).url is not None:
+                return None
+        except InvalidRequirement:
+            pass
     path: Final[Path] = Path(package_spec).expanduser()
-    if not path.is_file():
-        return None
-    if path.suffix.lower() == ".py":
-        return path.resolve()
     # a bare name is a package on the index, as pip reads it, so a file in the working directory must not shadow it
-    if not path.suffix and package_spec != path.name and _has_inline_script_metadata(path):
+    if path.is_file() and (
+        path.suffix.lower() == ".py"
+        or (not path.suffix and package_spec != path.name and _has_inline_script_metadata(path))
+    ):
         return path.resolve()
     return None
 
@@ -165,8 +175,8 @@ def read_script_file(path: Path) -> str:
 def _script_app(package_spec: str, expected_apps: tuple[str, ...]) -> str:
     if expected_apps:
         return expected_apps[0]
-    path: Final[Path] = Path(package_spec).expanduser()
-    return path.stem if path.is_file() else Path(urllib.parse.urlsplit(package_spec).path).stem
+    parsed: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(package_spec)
+    return Path(parsed.path).stem if parsed.scheme in {"http", "https"} else Path(package_spec).expanduser().stem
 
 
 def _read_script(package_or_url: str, expected_apps: tuple[str, ...]) -> _Script:

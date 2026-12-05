@@ -37,7 +37,7 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.shared_libs import DISABLE_SHARED_LIBS_AUTO_UPGRADE, SHARED_LIBS_MAX_AGE_SEC
-from pipx.util import get_venv_paths
+from pipx.util import PipxError, get_venv_paths
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -227,10 +227,18 @@ def test_upgrade_keeps_metadata_of_refused_uv_project(recorded_uv_project: Path)
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
-def test_upgrade_replays_recorded_uv_project_owned_by_user(recorded_uv_project: Path) -> None:
+@pytest.mark.parametrize("config_arg", ["--no-config", "--config-file={config}"])
+def test_upgrade_replays_recorded_uv_project_owned_by_user(recorded_uv_project: Path, config_arg: str) -> None:
+    (config := recorded_uv_project.parent / "uv.toml").write_text("offline = false\n", encoding="utf-8")
+    pip_args: Final[list[str]] = ["--project", str(recorded_uv_project), config_arg.format(config=config)]
+    venv: Final[Path] = CTX.venvs / "pycowsay"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv)
+    metadata.main_package = replace(metadata.main_package, pip_args=pip_args)
+    metadata.write()
+
     assert not run_pipx_cli(["upgrade", "pycowsay"])
 
-    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.pip_args == ["--project", str(recorded_uv_project)]
+    assert PipxMetadata(venv).main_package.pip_args == pip_args
 
 
 @SKIP_IF_WINDOWS
@@ -745,6 +753,34 @@ def test_upgrade_rollback_preserves_exposed_resources(tmp_path: Path, package_ca
         new_app.exists(),
         new_app.is_symlink(),
     ) == ("1.0", True, False, False)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_recovers_after_resource_publication_fails(
+    tmp_path: Path, package_cache_dir: Path, mocker: MockerFixture
+) -> None:
+    for wheel in package_cache_dir.glob("pip-*.whl"):
+        shutil.copy(wheel, tmp_path)
+    write_wheel(tmp_path, "oldtool", "1.0")
+    write_wheel(tmp_path, "mytool", "1.0", requires=("oldtool",))
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{tmp_path}"'
+    assert not run_pipx_cli(["install", "--backend", "pip", "--app", "mytool", "--include-deps", "mytool", pip_args])
+    write_wheel(tmp_path, "newtool", "1.0")
+    write_wheel(tmp_path, "mytool", "2.0", requires=("newtool",))
+    remove = mocker.patch("pipx.commands.common.safe_unlink", autospec=True, side_effect=PipxError("Cannot remove app"))
+
+    assert run_pipx_cli(["upgrade", "mytool"])
+    assert (CTX.bin_dir / app_name("newtool")).is_file()
+    mocker.stop(remove)
+
+    assert not run_pipx_cli(["pin", "mytool"])
+
+    assert (
+        PipxMetadata(CTX.venvs / "mytool").main_package.package_version,
+        (CTX.bin_dir / app_name("oldtool")).exists(),
+        (CTX.bin_dir / app_name("newtool")).is_file(),
+        list(CTX.trash.iterdir()),
+    ) == ("2.0", False, True, [])
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

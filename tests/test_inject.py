@@ -499,6 +499,121 @@ def test_inject_local_project_uses_built_name_when_backend_ignores_project_table
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_opaque_plugin_resolves_dependencies_with_command_args(
+    empty_project_wheel: Path, project_ignoring_project_table: Path, tmp_path: Path
+) -> None:
+    backend: Final[Path] = project_ignoring_project_table / "backend.py"
+    backend.write_text(
+        backend.read_text(encoding="utf-8").replace(
+            r"Name: real-pkg\nVersion: 1.0\n", r"Name: real-pkg\nVersion: 1.0\nRequires-Dist: pycowsay==0.0.0.2\n"
+        ),
+        encoding="utf-8",
+    )
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        f'--pip-args=--no-index --find-links="{tmp_path}"',
+        str(empty_project_wheel),
+    ])
+
+    assert not run_pipx_cli([
+        "inject",
+        "--force",
+        "--include-deps",
+        "--pip-args=--no-cache-dir",
+        "empty-project",
+        str(project_ignoring_project_table),
+    ])
+
+    injected = PipxMetadata(CTX.venvs / "empty-project").injected_packages["real-pkg"]
+    assert (injected.pip_args, (CTX.bin_dir / app_name("pycowsay")).exists()) == (["--no-cache-dir"], True)
+
+
+@pytest.mark.parametrize(
+    "source", [pytest.param("{path}", id="unnamed"), pytest.param("real-pkg @ {uri}", id="named-reference")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_opaque_main_package_uses_recorded_index_for_build(
+    project_ignoring_project_table: Path, tmp_path: Path, source: str
+) -> None:
+    wheelhouse: Final[Path] = tmp_path / "wheelhouse"
+    write_wheel(wheelhouse, "probe_build_support", "1.0")
+    pyproject: Final[Path] = project_ignoring_project_table / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("requires = []", 'requires = ["probe-build-support==1.0"]'),
+        encoding="utf-8",
+    )
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        f'--pip-args=--no-index --find-links="{wheelhouse}"',
+        str(write_wheel(wheelhouse, "real_pkg", "0.1")),
+    ])
+
+    assert not run_pipx_cli([
+        "inject",
+        "--force",
+        "real-pkg",
+        source.format(path=project_ignoring_project_table, uri=project_ignoring_project_table.as_uri()),
+    ])
+
+    main = PipxMetadata(CTX.venvs / "real-pkg").main_package
+    assert (main.package_version, main.pip_args) == ("1.0", ["--no-index", f"--find-links={wheelhouse.resolve()}"])
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.parametrize(
+    "marker", [pytest.param("", id="no-marker"), pytest.param(" ; python_version < '0'", id="marker")]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_named_reference_uses_command_index_for_plugin_build(
+    empty_project_wheel: Path, project_ignoring_project_table: Path, tmp_path: Path, backend: str, marker: str
+) -> None:
+    pyproject: Final[Path] = project_ignoring_project_table / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("requires = []", 'requires = ["pycowsay==0.0.0.2"]'),
+        encoding="utf-8",
+    )
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        f'--pip-args=--no-index --find-links="{tmp_path}"',
+        str(empty_project_wheel),
+    ])
+
+    assert not run_pipx_cli([
+        "inject",
+        "--force",
+        "--pip-args=--no-cache-dir",
+        "empty-project",
+        f"real-pkg @ {project_ignoring_project_table.as_uri()}{marker}",
+    ])
+
+    injected = PipxMetadata(CTX.venvs / "empty-project").injected_packages["real-pkg"]
+    assert (injected.package_version, injected.pip_args) == ("1.0", ["--no-cache-dir"])
+
+
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_force_inject_named_reference_checks_declared_distribution(
+    empty_project_wheel: Path, project_ignoring_project_table: Path, backend: str
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, str(empty_project_wheel)])
+
+    assert run_pipx_cli([
+        "inject",
+        "--force",
+        "empty-project",
+        f"declared-name @ {project_ignoring_project_table.as_uri()}",
+    ])
+
+    assert not PipxMetadata(CTX.venvs / "empty-project").injected_packages
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_include_resources_from_dependency(
     local_extras_wheel: Path,
     empty_project_wheel: Path,

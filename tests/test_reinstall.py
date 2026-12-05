@@ -49,6 +49,50 @@ def test_reinstall() -> None:
     assert not run_pipx_cli(["reinstall", "--python", sys.executable, "pycowsay"])
 
 
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    ("source", "target", "command"),
+    [
+        pytest.param(("uv", "--default-index"), ("pip", "--index-url"), ["reinstall", "pycowsay"], id="uv-to-pip"),
+        pytest.param(
+            ("pip", "--progress-bar off --index-url"), ("uv", "--default-index"), ["reinstall-all"], id="pip-to-uv"
+        ),
+    ],
+)
+def test_reinstall_translates_indexes_when_changing_backends(
+    pipx_local_pypiserver: str, *, source: tuple[str, str], target: tuple[str, str], command: list[str]
+) -> None:
+    source_backend, source_option = source
+    pip_args: Final[str] = f"--pip-args={source_option} {pipx_local_pypiserver}"
+    assert not run_pipx_cli(["install", "--backend", source_backend, "pycowsay", pip_args])
+    assert not run_pipx_cli(["inject", "pycowsay", "isort", pip_args])
+
+    target_backend, target_option = target
+    assert not run_pipx_cli([*command, "--backend", target_backend])
+
+    recorded: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    assert (recorded.backend, recorded.main_package.pip_args, recorded.injected_packages["isort"].pip_args) == (
+        target_backend,
+        [target_option, pipx_local_pypiserver],
+        [target_option, pipx_local_pypiserver],
+    )
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_refuses_untranslatable_uv_configuration(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "--backend", "uv", "--pip-args=--no-config", "pycowsay"])
+    metadata: Final[Path] = CTX.venvs / "pycowsay" / PIPX_INFO_FILENAME
+    recorded: Final[bytes] = metadata.read_bytes()
+    capsys.readouterr()
+
+    assert run_pipx_cli(["reinstall", "--backend", "pip", "pycowsay"]) == 1
+
+    assert "recorded index option --no-config has no pip equivalent" in " ".join(capsys.readouterr().err.split())
+    assert metadata.read_bytes() == recorded
+
+
 @pytest.fixture
 def preinstalled_app(
     pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
@@ -534,7 +578,7 @@ def test_reinstall_keeps_a_file_it_did_not_expose(
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_reinstall_refreshes_a_stale_copy_it_exposed(
+def test_reinstall_keeps_an_edited_copy(
     dotted_app_wheel: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, home_depth: int
 ) -> None:
     monkeypatch.setattr(paths, "OVERRIDE_PIPX_HOME", CTX.home.joinpath(*["h" * 200] * home_depth))
@@ -542,12 +586,12 @@ def test_reinstall_refreshes_a_stale_copy_it_exposed(
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     assert not run_pipx_cli(["install", str(dotted_app_wheel)])
     exposed: Final[Path] = CTX.bin_dir / app_name("tool3.12")
-    exposed.write_bytes(exposed.read_bytes() + b"# stale\n")
+    edited: Final[bytes] = exposed.read_bytes() + b"# edited\n"
+    exposed.write_bytes(edited)
 
     assert not run_pipx_cli(["reinstall", "foo-bar-x"])
 
-    # Windows launchers embed their build time, so compare with the launcher this reinstall wrote
-    assert exposed.read_bytes() == (get_venv_paths(CTX.venvs / "foo-bar-x")[0] / exposed.name).read_bytes()
+    assert exposed.read_bytes() == edited
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -557,7 +601,8 @@ def test_reinstall_refreshes_its_own_stale_copy_quietly(
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     assert not run_pipx_cli(["install", str(dotted_app_wheel)])
     exposed: Final[Path] = CTX.bin_dir / app_name("tool3.12")
-    exposed.write_bytes(exposed.read_bytes() + b"# stale\n")
+    source: Final[Path] = get_venv_paths(CTX.venvs / "foo-bar-x")[0] / exposed.name
+    source.write_bytes(source.read_bytes() + b"# stale\n")
     caplog.clear()
 
     assert not run_pipx_cli(["reinstall", "foo-bar-x"])

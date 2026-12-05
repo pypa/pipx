@@ -6,7 +6,15 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, app_name, drop_extra_app, file_or_symlink, run_pipx_cli
+from harness import (
+    SKIP_IF_WINDOWS,
+    app_name,
+    drop_extra_app,
+    file_or_symlink,
+    local_git_spec,
+    run_pipx_cli,
+    write_wheel,
+)
 from pipx.commands import common
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
@@ -212,6 +220,65 @@ def test_runpip_preserves_a_replaced_link_to_another_app_in_the_environment(two_
     assert replacement.readlink() == original
 
 
+@pytest.mark.parametrize(
+    ("editable_args", "fragment", "recorded_args"),
+    [
+        pytest.param((), "", [], id="non-editable"),
+        pytest.param(("-e",), "#egg=Empty_Project", ["--editable"], id="editable-egg"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_records_an_opaque_vcs_source(
+    two_app_project: Path, editable_args: tuple[str, ...], fragment: str, recorded_args: list[str]
+) -> None:
+    project: Final[Path] = two_app_project.rename(two_app_project.with_name("project with space"))
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    drop_extra_app(project)
+    spec: Final[str] = f"{local_git_spec(project)}@pipx-test{fragment}"
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--force-reinstall", *editable_args, spec])
+
+    main_package: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert (
+        main_package.package_or_url,
+        main_package.pip_args,
+        file_or_symlink(CTX.bin_dir / app_name("empty-project-extra")),
+    ) == (
+        spec,
+        recorded_args,
+        False,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_matches_vcs_packages_by_subdirectory(
+    tmp_path: Path, empty_project: Path, empty_project_wheel: Path
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project_wheel)])
+    assert not run_pipx_cli(["inject", "empty-project", str(write_wheel(tmp_path, "plug", "0.1.0"))])
+    repository: Final[Path] = tmp_path / "repo"
+    repository.mkdir()
+    main: Final[Path] = empty_project.rename(repository / "main")
+    plug: Final[Path] = shutil.copytree(main, repository / "plug")
+    (plug / "empty_project").rename(plug / "plug")
+    pyproject: Final[Path] = plug / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("empty-project", "plug").replace("empty_project", "plug"),
+        encoding="utf-8",
+    )
+    source: Final[str] = local_git_spec(repository)
+    main_spec: Final[str] = f"{source}@pipx-test#subdirectory=main"
+    plug_spec: Final[str] = f"{source}@pipx-test#subdirectory=plug"
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--force-reinstall", main_spec, plug_spec])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "empty-project")
+    assert (metadata.main_package.package_or_url, metadata.injected_packages["plug"].package_or_url) == (
+        main_spec,
+        plug_spec,
+    )
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_runpip_removes_a_dropped_static_launcher_copy(two_app_project: Path, mocker: MockerFixture) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
@@ -221,7 +288,7 @@ def test_runpip_removes_a_dropped_static_launcher_copy(two_app_project: Path, mo
     source: Final[Path] = venv.bin_path / name
     destination: Final[Path] = CTX.bin_dir / name
     source.write_bytes(b"example launcher\n")
-    destination.write_bytes(source.read_bytes())
+    assert not common.expose_resources_globally("app", CTX.bin_dir, [source], force=False)
     drop_extra_app(two_app_project)
 
     assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
@@ -235,7 +302,7 @@ _NEW_INDEX: Final[tuple[str, ...]] = ("--no-index", "--find-links", "{new}")
 def test_runpip_rejects_empty_find_links_before_install(
     installed_pycowsay: Path, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    installer = mocker.patch.object(Venv, "run_pip_get_exit_code", autospec=True, return_value=0)
+    installer = mocker.patch("pipx.backends.pip.PipBackend.run_raw_pip", autospec=True)
 
     assert run_pipx_cli(["runpip", installed_pycowsay.name, "install", "--find-links=", "pycowsay"]) == 1
 
@@ -247,14 +314,29 @@ def test_runpip_keeps_pip_short_option_literal_equals(
     installed_pycowsay: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    installer = mocker.patch.object(Venv, "run_pip_get_exit_code", autospec=True, return_value=0)
-    backend_args: Final[list[str]] = ["install", "-qf=", "pycowsay"]
+    installer = mocker.spy(Venv, "run_pip_get_exit_code")
+    backend_args: Final[list[str]] = ["install", "--force-reinstall", "-qf=", "pycowsay"]
 
     assert not run_pipx_cli(["runpip", installed_pycowsay.name, *backend_args])
 
     installer.assert_called_once()
     assert installer.call_args.args[1] == backend_args
     assert PipxMetadata(installed_pycowsay).main_package.pip_args == ["-f", str(tmp_path.resolve() / "=")]
+
+
+def test_runpip_dry_run_preserves_main_package_source(installed_pycowsay: Path, tmp_path: Path) -> None:
+    original: Final[PackageInfo] = PipxMetadata(installed_pycowsay).main_package
+
+    assert not run_pipx_cli([
+        "runpip",
+        installed_pycowsay.name,
+        "install",
+        "--dry-run",
+        f"--find-links={tmp_path}",
+        "pycowsay",
+    ])
+
+    assert PipxMetadata(installed_pycowsay).main_package == original
 
 
 @pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
@@ -348,3 +430,41 @@ def test_runpip_relative_find_links_survive_reinstall(
     monkeypatch.chdir(CTX.home)
 
     assert not run_pipx_cli(["reinstall", "empty-project"])
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    ("operand", "recorded"),
+    [
+        pytest.param("./{filename}", "{absolute}", id="bare"),
+        pytest.param("cwdprobe @ ./{filename}", "cwdprobe @ {uri}", id="named"),
+    ],
+)
+def test_runpip_uv_records_relative_wheel_and_config_under_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str, recorded: str
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "uv", str(write_wheel(tmp_path, "cwdprobe", "1.0"))])
+    work: Final[Path] = tmp_path / "work"
+    wheel: Final[Path] = write_wheel(work, "cwdprobe", "2.0")
+    (work / "uv.toml").write_text("offline = true\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert not run_pipx_cli([
+        "runpip",
+        "cwdprobe",
+        "install",
+        "--force-reinstall",
+        "--directory",
+        "work",
+        "--config-file",
+        "uv.toml",
+        operand.format(filename=wheel.name),
+    ])
+
+    package: Final[PackageInfo] = PipxMetadata(CTX.venvs / "cwdprobe").main_package
+    assert (package.package_version, package.package_or_url, package.pip_args) == (
+        "2.0",
+        recorded.format(absolute=wheel.resolve(), uri=wheel.resolve().as_uri()),
+        ["--directory", str(work.resolve()), "--config-file", str((work / "uv.toml").resolve())],
+    )

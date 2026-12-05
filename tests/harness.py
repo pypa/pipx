@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -243,6 +244,19 @@ def remove_venv_interpreter(venv_name: str) -> None:
 SKIP_IF_WINDOWS: Final[pytest.MarkDecorator] = pytest.mark.skipif(WIN, reason="This behavior is undefined on Windows")
 
 
+def local_git_spec(project: Path) -> str:
+    git: Final[str | None] = shutil.which("git")
+    assert git is not None
+    config: Final[list[str]] = ["-c", "user.name=pipx tests", "-c", "user.email=pipx@example.invalid"]
+    for command in (
+        ["init", "--quiet", "--initial-branch", "pipx-test"],
+        ["add", "."],
+        [*config, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test fixture"],
+    ):
+        subprocess.run([git, *command], cwd=project, check=True)
+    return f"git+{project.as_uri()}"
+
+
 def write_wheel(
     directory: Path,
     name: str,
@@ -357,6 +371,7 @@ __all__ = [
     "drop_extra_app",
     "file_or_symlink",
     "hold_first_venv_until_others_start",
+    "local_git_spec",
     "mock_legacy_venv",
     "module_version",
     "pipx_subprocess_env",

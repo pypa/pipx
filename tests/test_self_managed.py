@@ -151,6 +151,26 @@ def test_self_managed_global_home_keeps_default_paths(
 
 
 @_SKIP_ON_WINDOWS
+def test_self_managed_default_python_uses_backing_interpreter(
+    self_managed_installation: _SelfManagedInstallation,
+    discover: Callable[[Path, str], dict[str, str]],
+    tmp_path: Path,
+) -> None:
+    (alias := tmp_path / "python-alias").symlink_to(self_managed_installation.source_interpreter)
+    (self_managed_installation.venv / PIPX_INFO_FILENAME).write_text(
+        json.dumps({
+            "main_package": {"package": "pipx"},
+            "source_interpreter": {"__type__": "Path", "__Path__": str(alias)},
+        }),
+        encoding="utf-8",
+    )
+
+    assert discover(self_managed_installation.venv, str(self_managed_installation.executable))[
+        "PIPX_DEFAULT_PYTHON"
+    ] == str(self_managed_installation.source_interpreter.resolve())
+
+
+@_SKIP_ON_WINDOWS
 @pytest.mark.parametrize(
     "recorded",
     [

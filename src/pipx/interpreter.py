@@ -154,7 +154,8 @@ def find_py_launcher_python(python_version: str | None = None) -> str | None:
         if not WINDOWS and not _LAUNCHER_VERSION.fullmatch(python_semver):
             return None
         py = subprocess.run(
-            [py, f"-{python_semver}", "-c", "import sys; print(sys.executable)"],
+            [str(Path(py).absolute()), f"-{python_semver}", "-I", "-S", "-c", "import sys; print(sys.executable)"],
+            cwd=Path(sys.executable).anchor,
             capture_output=True,
             text=True,
             check=True,

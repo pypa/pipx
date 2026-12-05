@@ -33,7 +33,7 @@ from packaging.utils import InvalidName, canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from pipx.backends.uv import PIP_TO_UV_INDEX_FLAGS, UvBackend, resolve_uv_binary
-from pipx.package_specifier import validate_uv_local_source
+from pipx.package_specifier import uses_uv_no_cache, validate_uv_local_source
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.subprocess_runner import exec_app
@@ -56,6 +56,8 @@ _UV_FORMAT_CONTROL_FLAG_MAP: Final[MappingProxyType[str, tuple[str, str]]] = Map
 _UV_BOOL_FLAG_MAP: Final[MappingProxyType[str, str]] = MappingProxyType({
     "--pre": "--prerelease=allow",
     "--no-cache-dir": "--no-cache",
+    "--no-cache": "--no-cache",
+    "-n": "--no-cache",
     "--upgrade": "--upgrade",
     "-U": "--upgrade",
 })
@@ -98,7 +100,7 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
     for dependency in dependencies:
         validate_uv_local_source(dependency)
         cmd += ["--with", dependency]
-    if not options.use_cache:
+    if not options.use_cache and not uses_uv_no_cache(options.pip_args):
         cmd.append("--no-cache")
     if options.refresh:
         cmd.append("--refresh")
@@ -287,7 +289,7 @@ def run_script_via_uv_run(
     cmd: list[str] = [str(resolve_uv_binary()), "run", "--active", "--script", "--project", str(CTX.home)]
     if options.interpreter.python:
         cmd += ["--python", options.interpreter.python]
-    if not options.use_cache:
+    if not options.use_cache and not uses_uv_no_cache(options.pip_args):
         cmd.append("--no-cache")
     if options.refresh:
         cmd.append("--refresh")
