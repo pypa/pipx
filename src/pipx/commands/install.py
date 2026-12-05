@@ -18,9 +18,9 @@ __lazy_modules__ = [
     "pipx.paths",
     "pipx.pipx_metadata_file",
     "pipx.redact",
+    "pipx.replay_constraints",
     "pipx.requires_python",
     "pipx.script",
-    "pipx.trash",
     "pipx.util",
     "pipx.venv",
     "pipx.wrap",
@@ -51,7 +51,7 @@ from pipx.commands.common import (
 from pipx.commands.inject import inject
 from pipx.commands.transaction import VenvBackup, marked_unfinished, preserve_venv, recover_reinstall
 from pipx.fanout import fan_out, locked_in_order
-from pipx.interpreter import get_default_python
+from pipx.interpreter import get_default_python, recordable_interpreter
 from pipx.options import (
     BackendOptions,
     CooldownOptions,
@@ -69,10 +69,12 @@ from pipx.package_specifier import (
     translate_pip_args,
     trusted_recorded_pip_args,
     with_recorded_index,
+    would_replace_direct_source,
 )
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata, load_spec_file
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import pinned_constraints, publish_pinned_snapshot, verify_replayed_pins
 from pipx.requires_python import IncompatiblePythonError, interpreter_for
 from pipx.result import (
     OperationData,
@@ -86,8 +88,7 @@ from pipx.result import (
     render_result,
 )
 from pipx.script import script_name_from_spec
-from pipx.trash import rmdir
-from pipx.util import PipxError
+from pipx.util import PipxError, get_venv_paths
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import escape_control_chars, pipx_wrap
 
@@ -98,7 +99,6 @@ if TYPE_CHECKING:
     from filelock import BaseFileLock
     from packaging.specifiers import SpecifierSet
 
-    from pipx.constants import FetchPythonOptions
     from pipx.venv_inspect import VenvMetadata
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
@@ -161,7 +161,7 @@ def _extract_venv_metadata(spec_metadata_file: Path) -> Iterator[PipxMetadata]:
     for package_path_name, entry in venvs_metadata_dict.items():
         venv_metadata = PipxMetadata(CTX.venvs.joinpath(package_path_name), read=False)
         try:
-            venv_metadata.from_dict(entry["metadata"])
+            venv_metadata.from_dict(entry["metadata"], from_snapshot=True)
         except KeyError as exc:
             msg = f"Entry {package_path_name!r} in the spec metadata file {spec_metadata_file} is missing {exc}."
             raise PipxError(msg) from exc
@@ -176,13 +176,8 @@ def _install_spec_venv(
 ) -> tuple[str, bool]:
     main_package: Final[PackageInfo] = venv_metadata.main_package
     venv_dir: Final[Path] = venv_container.get_venv_dir(f"{main_package.package}{main_package.exposure.suffix}")
-    interpreter: Final[str | None] = (
-        options.environment.python
-        if options.environment.python_flag_passed
-        else _get_python_interpreter(venv_metadata.source_interpreter) or options.environment.python
-    )
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
-    try:
+    try:  # ruff:ignore[too-many-statements-in-try-clause]  # report setup and installer failures for this snapshot entry
         package_pip_args: Final[list[list[str]]] = (
             [
                 with_recorded_index(options.pip_args, package.pip_args, venv_dir, venv_metadata.backend)
@@ -191,13 +186,19 @@ def _install_spec_venv(
             if options.backend.cli in {None, venv_metadata.backend}
             else _translate_recorded_pip_args(venv_metadata, packages, options.backend.cli, options.pip_args)
         )
-        with locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock:
+        with (
+            locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock,
+            pinned_constraints((main_package,) if main_package.lock_file is None else ()) as main_constraints,
+            publish_pinned_snapshot(
+                venv_dir,
+                enabled=any(package.pinned for package in packages),
+                replacing=options.existing.force,
+            ) as deferred_messages,
+        ):
             package_cooldown: Final[int | None] = _resolve_cooldown(
-                main_package.lock_file,
-                CooldownOptions(cli_days=options.cooldown.days),
-                main_package.cooldown_days,
-                modifies_existing=False,
+                main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
+            interpreter, python_from_snapshot = _snapshot_interpreter(venv_dir, venv_metadata, options)
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
                 None,
@@ -207,12 +208,14 @@ def _install_spec_venv(
                     local_man_dir=options.local_man_dir,
                     environment=EnvironmentOptions(
                         python=interpreter,
+                        python_from_snapshot=python_from_snapshot,
                         venv_args=options.environment.venv_args or venv_metadata.venv_args,
                         python_flag_passed=options.environment.python_flag_passed,
                         preinstall_packages=[],
                     ),
-                    existing=ExistingOptions(force=options.existing.force),
+                    existing=ExistingOptions(force=options.existing.force, preserve=options.existing.force),
                     pip_args=package_pip_args[0],
+                    replay_constraints=main_constraints,
                     verbose=options.verbose,
                     exposure=ExposureOptions(
                         include_dependencies=main_package.exposure.include_dependencies,
@@ -226,66 +229,45 @@ def _install_spec_venv(
                         replace_lock=True,
                         exposure_enabled=venv_metadata.exposure_enabled,
                         pinned=main_package.pinned,
+                        cooldown_days=package_cooldown,
                     ),
                     backend=replace(options.backend, cli=options.backend.cli or venv_metadata.backend),
-                    cooldown=CooldownOptions(cli_days=package_cooldown),
+                    cooldown=CooldownOptions(cli_days=package_cooldown if main_package.lock_file is None else None),
                 ),
                 venv_lock=venv_lock,
             )
             # install left an existing environment alone, so its injected packages must not change it either
+            replayed: Final[list[PackageInfo]] = [main_package]
             for inject_package, inject_pip_args in (
                 () if installed.data.skipped else zip(packages[1:], package_pip_args[1:], strict=True)
             ):
-                inject(
-                    venv_dir,
-                    [_generate_package_spec(inject_package)],
-                    [],
-                    InjectOptions(
-                        pip_args=inject_pip_args,
-                        verbose=options.verbose,
-                        include_apps=inject_package.exposure.include_apps,
-                        include_dependencies=inject_package.exposure.include_dependencies,
-                        include_resources_from=inject_package.exposure.include_resources_from,
-                        force=options.existing.force,
-                        with_suffix=inject_package.exposure.suffix == main_package.exposure.suffix,
-                        cooldown_days=_first_cooldown(options.cooldown.days, inject_package.cooldown_days),
-                        pinned=inject_package.pinned,
-                    ),
-                )
+                with pinned_constraints((*replayed, inject_package)) as replay_constraints:
+                    inject(
+                        venv_dir,
+                        [_generate_package_spec(inject_package)],
+                        [],
+                        InjectOptions(
+                            pip_args=inject_pip_args,
+                            verbose=options.verbose,
+                            include_apps=inject_package.exposure.include_apps,
+                            include_dependencies=inject_package.exposure.include_dependencies,
+                            include_resources_from=inject_package.exposure.include_resources_from,
+                            force=options.existing.force,
+                            with_suffix=inject_package.exposure.suffix == main_package.exposure.suffix,
+                            cooldown_days=_first_cooldown(options.cooldown.days, inject_package.cooldown_days),
+                            pinned=inject_package.pinned,
+                        ),
+                        replay_constraints=replay_constraints,
+                    )
+                replayed.append(inject_package)
+            if deferred_messages is not None and not installed.data.skipped:
+                verify_replayed_pins(Venv(venv_dir), packages)
     except PipxError as error:
         print(error, file=sys.stderr)  # ruff:ignore[print]  # user-facing CLI output
         return venv_dir.name, False
+    if deferred_messages:
+        render_messages(tuple(deferred_messages), quiet=0)
     return venv_dir.name, True
-
-
-def _get_python_interpreter(source_interpreter: Path | None) -> str | None:
-    if source_interpreter is None:
-        return None
-    if (reason := _distrusted_interpreter(source_interpreter)) is None:
-        return str(source_interpreter)
-
-    print(  # ruff:ignore[print]  # user-facing CLI output
-        pipx_wrap(
-            f"""
-            The exported python interpreter '{source_interpreter}' is ignored
-            as {reason}; using the default python instead.
-            """
-        )
-    )
-
-    return None
-
-
-def _distrusted_interpreter(python: Path) -> str | None:
-    if not python.is_file():
-        return "not found"
-    # the snapshot can outlive the interpreter it names, and whoever creates that path again picks what runs here
-    resolved: Final[Path] = python.resolve()
-    if any((path.parent.parent / "pyvenv.cfg").is_file() for path in {python, resolved}):
-        return "it is inside a virtual environment, which can be removed and created again"
-    if (location := changeable_by_others(python) or changeable_by_others(resolved)) is not None:
-        return f"another account can change {location}"
-    return None
 
 
 def _translate_recorded_pip_args(
@@ -334,9 +316,57 @@ def _resolve_cooldown(
         msg = "--cooldown cannot modify a locked environment"
         raise PipxError(msg)
     if lock_file is not None:
-        return None
+        return stored
     # PIPX_COOLDOWN states a current machine-wide policy, so it outranks the cooldown the venv was last installed with
     return _first_cooldown(requested.cli_days, requested.env_days, stored)
+
+
+def _snapshot_interpreter(venv_dir: Path, metadata: PipxMetadata, options: InstallOptions) -> tuple[str | None, bool]:
+    environment: Final[EnvironmentOptions] = options.environment
+    recorded: Final[str | None] = (
+        None if environment.python_flag_passed else _get_python_interpreter(metadata.source_interpreter)
+    )
+    python = recorded or environment.python
+    python_from_snapshot = recorded is not None
+    if options.existing.force and metadata.main_package.lock_file is None and venv_dir.is_dir():
+        previous: Final[PipxMetadata] = PipxMetadata(venv_dir)
+        _, venv_python, _ = get_venv_paths(venv_dir)
+        if previous.main_package.lock_file is None and venv_python.is_file():
+            # An in-place install keeps the target's interpreter, including the existing Python symlinks.
+            original: Final[Path | None] = recordable_interpreter(venv_python) or previous.source_interpreter
+            python = _get_python_interpreter(original) or environment.python or python
+            python_from_snapshot = False
+    return python, python_from_snapshot
+
+
+def _get_python_interpreter(source_interpreter: Path | None) -> str | None:
+    if source_interpreter is None:
+        return None
+    if (reason := _distrusted_interpreter(source_interpreter)) is None:
+        return str(source_interpreter)
+
+    print(  # ruff:ignore[print]  # user-facing CLI output
+        pipx_wrap(
+            f"""
+            The exported python interpreter '{source_interpreter}' is ignored
+            as {reason}; using the default python instead.
+            """
+        )
+    )
+
+    return None
+
+
+def _distrusted_interpreter(python: Path) -> str | None:
+    if not python.is_file():
+        return "not found"
+    # the snapshot can outlive the interpreter it names, and whoever creates that path again picks what runs here
+    resolved: Final[Path] = python.resolve()
+    if any((path.parent.parent / "pyvenv.cfg").is_file() for path in {python, resolved}):
+        return "it is inside a virtual environment, which can be removed and created again"
+    if (location := changeable_by_others(python) or changeable_by_others(resolved)) is not None:
+        return f"another account can change {location}"
+    return None
 
 
 def install(
@@ -513,8 +543,7 @@ def _resolve_package_names(
                 # reading the name off a local project already runs an install, so the constraint surfaces here first
                 interpreter = _supported_python(
                     error.constraint,
-                    fetch_python=options.environment.fetch_python,
-                    python_flag_passed=options.environment.python_flag_passed,
+                    options.environment,
                     messages=messages,
                 )
                 name = package_name_from_spec(
@@ -542,18 +571,23 @@ class _ResolvedPackageNames(NamedTuple):
 
 def _supported_python(
     constraint: SpecifierSet,
+    environment: EnvironmentOptions,
     *,
-    fetch_python: FetchPythonOptions,
-    python_flag_passed: bool,
     messages: list[OutputMessage],
 ) -> str:
-    if python_flag_passed:
+    if environment.python_flag_passed:
         msg = (
             f"The Python you named does not satisfy {str(constraint)!r}, which this package requires. "
             f"Name one that does, or leave --python out and let pipx choose."
         )
         raise PipxError(msg)
-    interpreter: Final[str] = interpreter_for(constraint, fetch_python)
+    if environment.python_from_snapshot:
+        msg = (
+            f"The snapshot could not be restored with a Python that satisfies {str(constraint)!r}. "
+            "Pass --python with a compatible interpreter to replace the recorded choice."
+        )
+        raise PipxError(msg)
+    interpreter: Final[str] = interpreter_for(constraint, environment.fetch_python)
     messages.append(
         OutputMessage(text=f"This package needs Python {constraint}, so pipx used {interpreter}.", notice=True)
     )
@@ -637,6 +671,7 @@ def _install_into_venv(
                     preinstall_packages=options.environment.preinstall_packages,
                 ),
                 pip_args=options.pip_args,
+                replay_constraints=options.replay_constraints,
                 package_name=package_name,
                 package_spec=package_spec,
                 force_reinstall=options.existing.force and exists,
@@ -652,7 +687,7 @@ def _install_into_venv(
                 cooldown_days=_resolve_cooldown(
                     required_lock,
                     options.cooldown,
-                    venv.pipx_metadata.main_package.cooldown_days,
+                    _first_cooldown(options.record.cooldown_days, venv.pipx_metadata.main_package.cooldown_days),
                     modifies_existing=exists and options.existing.force,
                 ),
                 pinned=(
@@ -691,6 +726,7 @@ def _install_into_venv(
 class _EnvironmentBuild:
     creation: _VenvCreation
     pip_args: list[str]
+    replay_constraints: Path | None
     package_name: str
     package_spec: str
     force_reinstall: bool
@@ -707,11 +743,14 @@ class _EnvironmentBuild:
         # pipx writes the record last; a kill before it must not leave what looks like a pre-0.15 environment
         with marked_unfinished(venv.root):
             for dependency in self.creation.preinstall_packages or []:
-                venv.upgrade_package_no_metadata(dependency, self.pip_args, cooldown_days=self.cooldown_days)
+                venv.upgrade_package_no_metadata(
+                    dependency, self.pip_args, cooldown_days=self.cooldown_days if self.lock_file is None else None
+                )
             return venv.install_package(
                 package_name=self.package_name,
                 package_or_url=self.package_spec,
                 pip_args=self.pip_args,
+                replay_constraints=self.replay_constraints,
                 install_only_pip_args=["--force-reinstall"] if self.force_reinstall else None,
                 exposure=self.exposure,
                 is_main_package=True,
@@ -799,11 +838,14 @@ class _ExistingInstall:
 def _upgrade_existing_venv(
     venv: Venv, build: _EnvironmentBuild, options: InstallOptions
 ) -> tuple[str | None, tuple[OutputMessage, ...]]:
+    from pipx.script import local_script  # ruff:ignore[import-outside-top-level]  # distinguishes local scripts from named upgrades
+
     package_metadata = venv.pipx_metadata.main_package
     installed_version: Final[str] = package_metadata.package_version
+    explicit_script: Final[bool] = local_script(build.package_spec) is not None
     if package_metadata.lock_file is not None:
         skip = ("locked", locked_package_message(venv.name))
-    elif package_spec_satisfied(
+    elif not explicit_script and package_spec_satisfied(
         build.package_spec,
         build.package_name,
         installed_version,
@@ -825,6 +867,10 @@ def _upgrade_existing_venv(
         _record_expected_apps(venv, build.expected_apps)
         reason, message = skip
         return reason, (OutputMessage(text=message),)
+
+    if not explicit_script and would_replace_direct_source(package_metadata.package_or_url, build.package_spec):
+        msg = f"Use `pipx upgrade {venv.name}` to keep its recorded source, or add `--force` to change sources."
+        raise PipxError(msg)
 
     with preserve_venv(venv.root, enabled=bool(build.expected_apps)):
         main_pip_args: Final[list[str]] = with_recorded_index(
@@ -911,6 +957,7 @@ def _build_and_expose(
     )
     preserve_existing_venv: Final[bool] = exists and (
         options.existing.preserve
+        or options.existing.force
         or bool(build.expected_apps or options.exposure.include_resources_from)
         or build.lock_file is not None
     )
@@ -918,7 +965,7 @@ def _build_and_expose(
         with preserve_venv(venv_dir, enabled=exists, copy_upfront=preserve_existing_venv) as venv_backup:
             venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
             if exists and (build.lock_file is not None or (options.record.replace_lock and recorded_lock is not None)):
-                rmdir(venv_dir)
+                venv_backup.remove_venv()
                 venv = Venv(
                     venv_dir,
                     python=venv.python,
@@ -967,8 +1014,7 @@ def _install_on_supported_python(
 
     interpreter: Final[str] = _supported_python(
         constraint,
-        fetch_python=options.environment.fetch_python,
-        python_flag_passed=options.environment.python_flag_passed,
+        options.environment,
         messages=messages,
     )
     venv_backup.remove_venv()

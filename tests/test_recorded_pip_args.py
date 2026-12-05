@@ -2,22 +2,27 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS
+from harness import SKIP_IF_WINDOWS, run_pipx_cli, write_wheel
 from pipx.backends import PIP, UV
 from pipx.package_specifier import (
     absolute_path_pip_args,
+    changeable_by_others,
     extract_index_options,
     kept_recorded_pip_args,
     recordable_pip_args,
     replayable_pip_args,
+    translate_pip_args,
     trusted_recorded_pip_args,
     with_recorded_index,
 )
+from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -97,6 +102,7 @@ def test_recordable_pip_args_drops_trailing_one_shot_option() -> None:
         pytest.param(["--requirem", "/shared/req.txt"], [], id="ambiguous-requirement"),
         pytest.param(["--requiremen=/shared/req.txt"], [], id="ambiguous-requirement-equals"),
         pytest.param(["--ro", "/shared/root"], [], id="ambiguous-root"),
+        pytest.param(["--user"], [], id="user-install"),
     ],
 )
 def test_recordable_pip_args_drops_one_shot_spelling(pip_args: list[str], expected: list[str]) -> None:
@@ -162,6 +168,57 @@ def test_absolute_path_pip_args_resolves_spelling(tmp_path: Path, pip_args: list
 @pytest.mark.parametrize(
     ("pip_args", "expected"),
     [
+        pytest.param(["--index", "./simple"], ["--index", "{uri}/simple"], id="relative-path"),
+        pytest.param(["--index=repo=index/simple"], ["--index=repo={uri}/index/simple"], id="named-path"),
+        pytest.param(["--index=repo=simple"], ["--index=repo={uri}/simple"], id="named-single-component"),
+        pytest.param(
+            ["--index", "repo=./main configured ./extra"],
+            ["--index", "repo={uri}/main configured {uri}/extra"],
+            id="multiple-locations",
+        ),
+        pytest.param(
+            ["--index=repo=https://example.org/simple"], ["--index=repo=https://example.org/simple"], id="url"
+        ),
+        pytest.param(["--default-index", "configured"], ["--default-index", "configured"], id="configured-name"),
+        pytest.param(["--index-url", "./simple"], ["--index-url", "{uri}/simple"], id="pip-default-index"),
+        pytest.param(["--extra-index-url=./extra"], ["--extra-index-url={uri}/extra"], id="pip-extra-index"),
+        pytest.param(
+            ["--default-index=./simple", "--directory", "work"],
+            ["--default-index={uri}/simple", "--directory", "{base}{sep}work"],
+            id="explicit-directory",
+        ),
+    ],
+)
+def test_absolute_path_pip_args_keeps_uv_index_locations(
+    tmp_path: Path, pip_args: list[str], expected: list[str]
+) -> None:
+    base: Final[Path] = tmp_path.resolve() / "project folder"
+
+    assert absolute_path_pip_args(pip_args, base) == [
+        token.format(base=base, sep=os.sep, uri=base.as_uri()) for token in expected
+    ]
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_from_a_relative_uv_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "simple" / "mytool", "mytool", "1.0")
+    wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    assert not run_pipx_cli(["install", "--backend", "uv", "mytool", "--pip-args=--default-index=./simple"])
+
+    metadata = PipxMetadata(CTX.venvs / "mytool").main_package
+    assert (metadata.package_version, metadata.pip_args) == (
+        "1.0",
+        [f"--default-index={wheel.parent.parent.resolve().as_uri()}"],
+    )
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
         pytest.param(["-qf", "/wheels", "--pre"], ["-f", "/wheels"], id="clustered-find-links"),
         pytest.param(["--find-l", "/wheels"], ["--find-links", "/wheels"], id="abbreviated-find-links"),
         pytest.param(["--index-u", "https://i.example"], ["--index-url", "https://i.example"], id="abbreviated-index"),
@@ -180,6 +237,7 @@ def test_extract_index_options_reads_spelling(pip_args: list[str], expected: lis
         pytest.param(["-r", "requirements.txt", "--no-compile"], ["--no-compile"], id="separated"),
         pytest.param(["-qr", "requirements.txt"], ["-q"], id="clustered"),
         pytest.param(["--requirem", "requirements.txt", "--no-compile"], ["--no-compile"], id="ambiguous-prefix"),
+        pytest.param(["--user", "--no-compile"], ["--no-compile"], id="user-install"),
     ],
 )
 def test_replayable_pip_args_drops_one_shot_option(tmp_path: Path, pip_args: list[str], expected: list[str]) -> None:
@@ -213,6 +271,35 @@ def test_trusted_recorded_pip_args_rejects_empty_path(tmp_path: Path) -> None:
 
 def test_absolute_path_pip_args_keeps_group_name(tmp_path: Path) -> None:
     assert absolute_path_pip_args(["--group", "dev"], tmp_path) == ["--group", "dev"]
+
+
+@SKIP_IF_WINDOWS
+def test_recorded_uv_directory_checks_config_ancestors(tmp_path: Path) -> None:
+    (parent := tmp_path / "shared").mkdir()
+    parent.chmod(0o1777)
+    (directory := parent / "project").mkdir(mode=0o700)
+
+    with pytest.raises(PipxError, match=rf"another account can change {re.escape(str(parent))}"):
+        trusted_recorded_pip_args(["--directory", str(directory)], tmp_path)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("config_name", ["uv.toml", "pyproject.toml"])
+def test_recorded_uv_directory_checks_configuration_file(
+    tmp_path: Path, mocker: MockerFixture, config_name: str
+) -> None:
+    (directory := tmp_path / "project").mkdir()
+    config = tmp_path / config_name
+    config.touch()
+    config.chmod(0o660)
+    mocker.patch(
+        "pipx.package_specifier.changeable_by_others",
+        autospec=True,
+        side_effect=lambda path, **kwargs: None if path == directory else changeable_by_others(path, **kwargs),
+    )
+
+    with pytest.raises(PipxError, match=rf"another account can change {re.escape(str(config))}"):
+        trusted_recorded_pip_args(["--directory", str(directory)], tmp_path)
 
 
 @SKIP_IF_WINDOWS
@@ -399,6 +486,8 @@ def test_trusted_recorded_pip_args_keeps_value_without_shared_source(shared_dir:
         pytest.param(["--default-index=https://n.example"], ["--index-url", "https://i.example"], [], id="uv-index"),
         pytest.param(["--pypi-url", "https://n.example"], ["--index-url", "https://i.example"], [], id="pypi-url"),
         pytest.param(["--no-index", "-f", "/wheels"], ["--extra-index-url", "https://e.example"], [], id="no-index"),
+        pytest.param(["--no-cache-dir"], ["--directory", "/project"], ["--directory", "/project"], id="uv-directory"),
+        pytest.param(["--directory=/new"], ["--directory", "/project"], [], id="replace-uv-directory"),
     ],
 )
 def test_kept_recorded_pip_args(pip_args: list[str], recorded: list[str], expected: list[str]) -> None:
@@ -480,3 +569,45 @@ def test_with_recorded_index_accepts_replaced_index_others_can_change(shared_dir
     pip_args: Final[list[str]] = ["--index-url", "https://index.example/simple"]
 
     assert with_recorded_index(pip_args, recorded, shared_dir.parent, UV) == pip_args
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "backend", "expected"),
+    [
+        pytest.param(
+            ["--allow-insecure-host=", "--default-index", "https://i.example"],
+            PIP,
+            ["--index-url", "https://i.example"],
+            id="empty-insecure-host-to-pip",
+        ),
+        pytest.param(
+            ["--allow-insecure-host=", "--no-index", "--find-links", "/wheels"],
+            PIP,
+            ["--no-index", "--find-links", "/wheels"],
+            id="empty-insecure-host-offline-to-pip",
+        ),
+        pytest.param(
+            ["--allow-insecure-host=", "--default-index=/local/path"],
+            PIP,
+            ["--index-url", "/local/path"],
+            id="empty-insecure-host-local-index-to-pip",
+        ),
+        pytest.param(
+            ["--trusted-host=", "--index-url", "https://i.example"],
+            UV,
+            ["--default-index", "https://i.example"],
+            id="empty-trusted-host-to-uv",
+        ),
+        pytest.param(
+            ["--allow-insecure-host", "localhost", "--default-index", "https://i.example"],
+            PIP,
+            ["--trusted-host", "localhost", "--index-url", "https://i.example"],
+            id="separate-value",
+        ),
+        pytest.param(["-i", "https://i.example"], UV, ["--default-index", "https://i.example"], id="short-separate"),
+    ],
+)
+def test_translate_pip_args_keeps_index_after_empty_value(
+    pip_args: list[str], backend: str, expected: list[str]
+) -> None:
+    assert translate_pip_args(pip_args, backend, "tool") == (expected, [])

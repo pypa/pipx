@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
+    "packaging.utils",
     "pathlib",
     "pipx.backends",
     "pipx.package_specifier",
@@ -20,9 +21,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any, Final, Self, TypedDict, cast
 
+from packaging.utils import canonicalize_name
+
 from pipx.backends import KNOWN_BACKENDS
 from pipx.options import ExposureOptions
-from pipx.package_specifier import replayable_pip_args
+from pipx.package_specifier import reject_relative_snapshot_config_paths, replayable_pip_args
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
 from pipx.wrap import pipx_wrap
@@ -152,12 +155,17 @@ class PipxMetadata:
             payload: _RawMetadata = json.load(pipx_metadata_fh, object_hook=_json_decoder_object_hook)
             self.from_dict(payload)
 
-    def from_dict(self, input_dict: _RawMetadata) -> None:
+    def from_dict(self, input_dict: _RawMetadata, *, from_snapshot: bool = False) -> None:
         """Load the metadata from a dictionary, converting the layout of older pipx versions.
 
         :param input_dict: the metadata as read from the file.
+        :param from_snapshot: whether the records target environments that may not exist yet.
+        :raises PipxError: when the metadata cannot be read or a snapshot's explicit config path is relative.
         """
         self._convert_legacy_metadata(input_dict)
+        if from_snapshot:
+            for package in (input_dict["main_package"], *input_dict.get("injected_packages", {}).values()):
+                reject_relative_snapshot_config_paths(package["pip_args"])
         self.environment = input_dict.get("environment")
         self.main_package = self._package_info(input_dict["main_package"])
         self.python_version = input_dict.get("python_version")
@@ -180,6 +188,14 @@ class PipxMetadata:
             data.get("package") or name: self._package_info(data)
             for (name, data) in input_dict.get("injected_packages", {}).items()
         }
+        # Older force injections could record one distribution under two spellings with different pins.
+        pinned_names: Final[set[str]] = {
+            canonicalize_name(name) for name, package in self.injected_packages.items() if package.pinned
+        }
+        if pinned_names:
+            for name, package in self.injected_packages.items():
+                if not package.pinned and canonicalize_name(name) in pinned_names:
+                    self.injected_packages[name] = replace(package, pinned=True)
         # an unknown backend, from an edited file or one a newer pipx wrote, reads as pip so that list and uninstall
         # keep working
         recorded_backend = input_dict.get("backend") or "pip"

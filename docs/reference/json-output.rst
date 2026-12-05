@@ -85,6 +85,9 @@ the snapshot gives ``source_interpreter`` as ``null`` once the recorded interpre
 environment runs on, for example a ``python3`` from a bootstrap environment you removed, so ``install-all`` uses the
 default Python there.
 
+Recorded uv ``--project`` and ``--config-file`` options must use absolute paths. To use a relative path, pass the option
+through ``install-all --pip-args`` so pipx resolves it from the current directory.
+
 .. code-block:: console
 
     $ pipx list --output json > pipx.json

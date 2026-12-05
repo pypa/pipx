@@ -307,16 +307,17 @@ def test_run_with_isolates_cache_by_dependency() -> None:
 
 
 @pytest.fixture
-def script_interpreters(mocker: MockerFixture) -> None:
-    # each searched minor 3.X resolves to /py/3.X, and the default Python reports 3.14.0
+def script_interpreters(mocker: MockerFixture, tmp_path: Path) -> None:
+    # The default Python reports 3.14.0 and searched interpreters are under the test directory.
+    root: Final[Path] = tmp_path / "py"
     mocker.patch(
-        "pipx.requires_python.find_python_interpreter", autospec=True, side_effect=lambda minor, _: f"/py/{minor}"
+        "pipx.requires_python.find_python_interpreter", autospec=True, side_effect=lambda minor, _: str(root / minor)
     )
     mocker.patch(
         "pipx.requires_python.run_subprocess",
         autospec=True,
         side_effect=lambda cmd, **_: subprocess.CompletedProcess(
-            cmd, 0, stdout=f"{cmd[0].removeprefix('/py/')}.0" if cmd[0].startswith("/py/") else "3.14.0"
+            cmd, 0, stdout=f"{Path(cmd[0]).name}.0" if Path(cmd[0]).parent == root else "3.14.0"
         ),
     )
 
@@ -326,7 +327,7 @@ def script_interpreters(mocker: MockerFixture) -> None:
     ("requires_python", "searched"),
     [
         pytest.param(">=3.10", set(), id="default-satisfies"),
-        pytest.param("<3.13", {"/py/3.12"}, id="default-fails"),
+        pytest.param("<3.13", {"3.12"}, id="default-fails"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env", "script_interpreters")
@@ -343,9 +344,9 @@ def test_run_script_searches_python_only_when_default_fails_requires_python(
 
     run_pipx_cli_exit(["run", "--backend", backend, str(script)], assert_exit=0)
 
-    assert {Path(arg) for arg in exec_mock.call_args.args[0]} & {Path("/py/3.12"), Path("/py/3.15")} == {
-        Path(path) for path in searched
-    }
+    assert {
+        path.name for arg in exec_mock.call_args.args[0] if (path := Path(arg)).parent == tmp_path / "py"
+    } == searched
 
 
 @pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
@@ -966,6 +967,35 @@ def test_run_with_refuses_to_discard_script_uv_settings(
 
 
 @pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param('# [tool.uv.exclude-newer-package]\n# example = "2025-01-01"\n', id="package"),
+        pytest.param(
+            '# [[tool.uv.index]]\n# url = "https://example.invalid/simple"\n# exclude-newer = false\n', id="index"
+        ),
+        pytest.param(
+            '# [[tool.uv.index]]\n# url = "https://example.invalid/simple"\n'
+            '# exclude-newer-package = { example = "2025-01-01" }\n',
+            id="index-package",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_script_refuses_scoped_cutoffs_with_cooldown(
+    settings: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (script := tmp_path / "demo.py").write_text(
+        f'# /// script\n# dependencies = []\n{settings}# ///\nprint("ran")\n',
+        encoding="utf-8",
+    )
+
+    assert run_pipx_cli(["run", "--backend", "uv", "--cooldown", "7", str(script)]) == 1
+
+    output = capsys.readouterr()
+    assert ("upload cutoffs conflict with a pipx cooldown" in output.err, output.out) == (True, "")
+
+
+@pytest.mark.parametrize(
     "extra",
     [
         pytest.param("./{wheel}", id="wheel-path"),
@@ -995,7 +1025,7 @@ def test_run_with_relative_wheel_releases_script_cache_lock(
         bin_path: Final[Path] = Path(cmd[0]).parent
         venv_dir: Final[Path] = bin_path.parent
         assert (env["VIRTUAL_ENV"], env["PATH"].split(os.pathsep)[0]) == (str(venv_dir), str(bin_path))
-        with VenvContainer(CTX.venv_cache).venv_lock(venv_dir).acquire(timeout=0):
+        with VenvContainer(CTX.venv_cache).venv_lock(venv_dir.parent).acquire(timeout=0):
             raise SystemExit(0)
 
     mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
@@ -1059,12 +1089,13 @@ def test_run_with_refresh_keeps_the_environment_a_script_is_using(tmp_path: Path
     mocker.patch("pipx.commands.run.exec_app", autospec=True, side_effect=handover)
     run_pipx_cli_exit([*args, str(script)], assert_exit=0)
     used: Final[Path] = environments[0]
-    with FileLock(used.with_name(f".{used.name}.run-test.lock")):
+    cache_dir: Final[Path] = used.parent
+    with FileLock(cache_dir.with_name(f".{cache_dir.name}.run-test.lock")):
         run_pipx_cli_exit([*args, "--refresh", str(script)], assert_exit=0)
 
     assert (
         environments[1] != used,
-        (used / "pipx_expired_venv").is_file(),
+        (cache_dir / "pipx_expired_venv").is_file(),
         environments[1].exists(),
     ) == (True, True, False)
 
@@ -1487,6 +1518,29 @@ def test_run_script_interrupted_venv_creation_expires_cache(
     run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
 
     assert capfd.readouterr().out.splitlines()[-1] == "installed"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_script_rebuilds_incomplete_cached_environment(
+    inline_script: Path, mocker: MockerFixture, capfd: pytest.CaptureFixture[str]
+) -> None:
+    mocker.patch("os.execvpe", autospec=True, side_effect=execvpe_via_subprocess)
+    run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
+    [ready] = list(CTX.venv_cache.glob("*/venv-*.ready"))
+    prior_dir: Final[Path] = ready.with_suffix("")
+
+    run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
+    assert list(ready.parent.glob("venv-*.ready")) == [ready]
+    ready.unlink()
+
+    run_pipx_cli_exit(["run", "--backend", "pip", str(inline_script)], assert_exit=0)
+
+    [replacement] = list(ready.parent.glob("venv-*.ready"))
+    assert (
+        prior_dir.is_dir(),
+        replacement != ready,
+        capfd.readouterr().out.splitlines()[-1],
+    ) == (True, True, "installed")
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1928,6 +1982,54 @@ def test_run_with() -> None:
     run_pipx_cli_exit(["run", "--refresh", "--with", "black", "pycowsay", "--help"])
 
     assert list(CTX.venv_cache.rglob("black-*.dist-info"))
+
+
+@pytest.mark.parametrize(
+    ("requirement", "installed"),
+    [
+        pytest.param("helper @ {wheel}", ["helper-1.0.dist-info"], id="direct-reference"),
+        pytest.param("helper @ {wheel} ; python_version < '3.0'", [], id="direct-reference-with-false-marker"),
+        pytest.param("helper ; sys_platform == 'inactive,disabled'", [], id="comma-in-marker"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_with_uv_keeps_a_comma_in_a_requirement(
+    tmp_path: Path, package_cache_dir: Path, monkeypatch: pytest.MonkeyPatch, requirement: str, installed: list[str]
+) -> None:
+    shutil.copy(next(package_cache_dir.glob("pycowsay-*.whl")), tmp_path)
+    wheel: Final[Path] = write_wheel(tmp_path / "with,comma", "helper", "1.0")
+    write_wheel(tmp_path, "helper", "2.0")
+    monkeypatch.setenv("UV_NO_INDEX", "1")
+    monkeypatch.setenv("UV_FIND_LINKS", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    local_app: Final[Path] = (
+        tmp_path / "__pypackages__" / f"{sys.version_info.major}.{sys.version_info.minor}" / "lib" / "bin" / "pycowsay"
+    )
+    local_app.parent.mkdir(parents=True)
+    local_app.touch()
+
+    run_pipx_cli_exit(
+        [
+            "run",
+            "--backend",
+            "uv",
+            "--pip-args=--pre --only-binary=pycowsay",
+            "--with",
+            requirement.format(wheel=wheel.as_uri().replace("%2C", ",")),
+            "pycowsay",
+            "hello",
+        ],
+        assert_exit=0,
+    )
+
+    assert [path.name for path in CTX.venv_cache.rglob("helper-*.dist-info")] == installed
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_with_uv_rejects_more_than_one_requirement_per_argument(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_pipx_cli(["run", "--backend", "uv", "--with", "helper==1.0,other", "pycowsay"])
+
+    assert "Unable to parse package spec: helper==1.0,other" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from functools import partial
 from itertools import chain
@@ -234,6 +235,53 @@ def test_run_via_uv_tool_run_rejects_venv_args(tool_run: partial[NoReturn], venv
 
 
 @pytest.mark.parametrize(
+    ("package_or_url", "dependencies", "rejected"),
+    [
+        pytest.param("tool@stable", [], "tool@stable", id="package-ref"),
+        pytest.param("tool", ["helper@stable"], "helper@stable", id="with-ref"),
+        pytest.param("tool @ file:tool.whl", [], "tool @ file:tool.whl", id="relative-file-url"),
+        pytest.param("tool", ["helper @ local wheel.whl"], "helper @ local wheel.whl", id="whitespace-in-reference"),
+        pytest.param("tool", ["helper\u2003@stable"], "helper\u2003@stable", id="unicode-whitespace"),
+        pytest.param("tool @ custom://example.org/pkg", [], "tool @ custom://example.org/pkg", id="unknown-scheme"),
+    ],
+)
+@pytest.mark.usefixtures("fake_uv")
+def test_run_via_uv_tool_run_rejects_relative_direct_reference(
+    exec_mock: MockType, package_or_url: str, dependencies: list[str], rejected: str
+) -> None:
+    with pytest.raises(PipxError, match=re.escape(f"Expected an absolute URL in {rejected!r}.")):
+        run_via_uv_tool_run("tool", package_or_url, replace(_RUN_OPTIONS, dependencies=dependencies))
+
+    exec_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        pytest.param("tool@1.0", "tool@1.0", id="version"),
+        pytest.param("python@3.11", "python@3.11", id="interpreter"),
+        pytest.param("tool@latest", "tool@latest", id="latest"),
+        pytest.param("tool @ https://example.org/tool.whl", "tool @ https://example.org/tool.whl", id="named-url"),
+        pytest.param("tool @ HTTPS://example.org/tool.whl", "tool @ https://example.org/tool.whl", id="scheme-case"),
+    ],
+)
+@pytest.mark.usefixtures("fake_uv")
+def test_run_via_uv_tool_run_preserves_explicit_source(exec_mock: MockType, spec: str, expected: str) -> None:
+    with pytest.raises(RuntimeError, match="exec"):
+        run_via_uv_tool_run("tool", spec, _RUN_OPTIONS)
+
+    assert exec_mock.call_args.args[0][3:5] == ["--from", expected]
+
+
+@pytest.mark.usefixtures("fake_uv")
+def test_run_script_via_uv_run_rejects_schemeless_with(exec_mock: MockType, script_run: partial[NoReturn]) -> None:
+    with pytest.raises(PipxError, match=r"Expected an absolute URL"):
+        script_run(replace(_RUN_OPTIONS, dependencies=["helper@stable"]))
+
+    exec_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("pip_args", "expected"),
     [
         pytest.param([], [], id="empty"),
@@ -338,7 +386,7 @@ def test_run_cli_format_control_reset(exec_mock: MockType, tmp_path: Path, route
     script.write_text("# /// script\n# dependencies = []\n# ///\nprint('hi')\n", encoding="utf-8")
     app_args = {
         "script": [str(script)],
-        "tool": ["--spec", "demo @ file:///tmp/demo-1.0.tar.gz", "demo"],
+        "tool": ["--spec", f"demo @ {(tmp_path / 'demo-1.0.tar.gz').as_uri()}", "demo"],
     }[route]
     with pytest.raises(RuntimeError, match="exec"):
         run_pipx_cli([

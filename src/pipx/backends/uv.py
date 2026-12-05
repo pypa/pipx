@@ -11,18 +11,17 @@ __lazy_modules__ = [
     "json",
     "pathlib",
     "pipx.backends.pip",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.subprocess_runner",
     "pipx.trash",
     "pipx.util",
-    "shutil",
     "subprocess",
 ]
 
 import json
 import logging
 import re
-import shutil
 import subprocess
 from contextlib import nullcontext
 from functools import cache
@@ -34,10 +33,13 @@ from packaging.version import InvalidVersion, Version
 
 from pipx.backends import UV, Backend, OutdatedPackage
 from pipx.backends.pip import subprocess_post_check_handle_pip_error
+from pipx.package_specifier import (
+    _parse_pip_args,  # simplint: ignore[private-import-path]  # use the recorded-option parser
+)
 from pipx.paths import CTX
 from pipx.subprocess_runner import run_subprocess, subprocess_post_check
 from pipx.trash import running_launcher_moved_aside
-from pipx.util import PipxError, reject_empty_index
+from pipx.util import PipxError, reject_empty_index, which_on_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -131,17 +133,22 @@ class UvBackend(Backend):
         ]
         with animate("creating virtual environment", do_animation=not verbose):
             process: Final[CompletedProcess[str]] = run_subprocess(
-                cmd, run_dir=str(root), env_overrides=self._env_overrides()
+                cmd, run_dir=str(root), env_overrides=self._env_overrides(venv_args)
             )
         subprocess_post_check(process)
 
     @staticmethod
-    def _env_overrides() -> dict[str, str | None]:
+    def _env_overrides(args: Sequence[str] = ()) -> dict[str, str | None]:
         # Stripping VIRTUAL_ENV stops uv from auto-targeting an active venv when no `--python` flag is passed. pipx
         # shows its own spinner in place of uv's bar, and uv hides the bar under --verbose anyway. UV_PROJECT moves
         # uv's project-config search from its working directory, which can sit in a shared /tmp, to pipx's home; user
-        # and system config still load.
-        return {"VIRTUAL_ENV": None, "UV_NO_PROGRESS": "1", "UV_PROJECT": str(CTX.home)}
+        # and system config still load. An explicit --directory selects where uv starts its search.
+        limit: Final[int] = args.index("--") if "--" in args else len(args)
+        explicit_directory: Final[bool] = any(
+            argument.name == "--directory" and argument.value for argument in _parse_pip_args(list(args[:limit]))
+        )
+        project: Final[str | None] = None if explicit_directory else str(CTX.home)
+        return {"VIRTUAL_ENV": None, "UV_NO_PROGRESS": "1", "UV_PROJECT": project}
 
     def install(  # ruff:ignore[too-many-arguments]  # Backend interface method mapping flags to uv options
         self,
@@ -183,7 +190,7 @@ class UvBackend(Backend):
                 run_dir=str(venv_root),
                 log_stdout=not log_pip_errors,
                 log_stderr=not log_pip_errors,
-                env_overrides=self._env_overrides(),
+                env_overrides=self._env_overrides(pip_args),
                 stream_output=verbose,
             )
         if log_pip_errors:
@@ -299,7 +306,7 @@ class UvBackend(Backend):
             *(f"--exclude={name}" for name in exclude),
         ]
         process: Final[CompletedProcess[str]] = run_subprocess(
-            cmd, run_dir=str(venv_root), env_overrides=self._env_overrides()
+            cmd, run_dir=str(venv_root), env_overrides=self._env_overrides(index_args)
         )
         return outdated_packages_from_process(process)
 
@@ -339,7 +346,7 @@ class UvBackend(Backend):
             run_dir=None if in_working_dir else str(venv_root),
             capture_stdout=capture_stdout,
             capture_stderr=capture_stderr,
-            env_overrides=self._env_overrides(),
+            env_overrides=self._env_overrides(args[1:]),
             # uncaptured, it talks to the user's terminal, as under `pipx runpip`
             interactive=not (capture_stdout or capture_stderr),
         )
@@ -385,7 +392,7 @@ def find_uv_binary() -> tuple[Path | None, str]:
                 return bundled, "bundled"
     # probe the PATH candidate too, so a broken or hanging uv on PATH is skipped here instead of stalling the later
     # version check
-    if (path := shutil.which("uv")) and _binary_runs(candidate := Path(path)):
+    if (path := which_on_path("uv")) and _binary_runs(candidate := Path(path)):
         return candidate, "path"
     return None, "missing"
 

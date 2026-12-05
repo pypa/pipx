@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import importlib
 import signal
+import stat
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -34,6 +35,28 @@ def test_preserve_venv_keeps_the_backup_out_of_the_venv_namespace(venv_dir: Path
         backups: Final[list[Path]] = [path for path in CTX.trash.iterdir() if path.is_dir()]
 
     assert (siblings, len(backups)) == ({"demo"}, 1)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("mode", [pytest.param(0o555, id="read-only"), pytest.param(0o755, id="writable")])
+def test_preserve_venv_copies_the_backup_inside_a_private_directory(
+    venv_dir: Path, mocker: MockerFixture, mode: int
+) -> None:
+    def copy_backup(source: Path, destination: Path, *, symlinks: bool) -> Path:
+        assert (source, stat.S_IMODE(destination.parent.stat().st_mode) & 0o077) == (venv_dir, 0)
+        return copytree(source, destination, symlinks=symlinks)
+
+    CTX.trash.mkdir(parents=True, exist_ok=True)
+    CTX.trash.chmod(0o755)
+    mocker.patch.object(transaction, "copytree", autospec=True, side_effect=copy_backup)
+
+    venv_dir.chmod(mode)
+    try:
+        with preserve_venv(venv_dir, enabled=True):
+            (marker,) = CTX.trash.glob("*/marker")
+            assert (marker.read_text(encoding="utf-8"), stat.S_IMODE(marker.parent.stat().st_mode)) == ("v1", mode)
+    finally:
+        venv_dir.chmod(0o755)
 
 
 @pytest.fixture

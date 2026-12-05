@@ -10,16 +10,19 @@ __lazy_modules__ = [
     "pipx.venv",
     "shutil",
     "tempfile",
+    "uuid",
 ]
 
 import errno
+import stat
 import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from shutil import copytree
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from time import sleep
 from typing import TYPE_CHECKING, Final
+from uuid import uuid4
 
 from pipx.fanout import finished_on_interrupt, uninterrupted
 from pipx.paths import CTX
@@ -87,7 +90,7 @@ class VenvBackup:
         """
         backup_dir: Final[Path] = self._new_backup_dir()
         try:
-            copytree(self._venv_dir, backup_dir, symlinks=True)
+            self._copy_to_backup(backup_dir)
         except OSError as error:
             rmdir(backup_dir)
             msg: Final[str] = f"pipx could not back up environment {self._venv_dir.name}: {error}"
@@ -102,6 +105,28 @@ class VenvBackup:
         backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{self._venv_dir.name}-", suffix=_BACKUP_SUFFIX, dir=CTX.trash))
         backup_dir.rmdir()
         return backup_dir
+
+    def _copy_to_backup(self, backup_dir: Path) -> None:
+        if sys.platform == "win32":
+            # A private staging directory would give the restored tree restrictive inherited ACLs.
+            copytree(self._venv_dir, backup_dir, symlinks=True)
+            return
+        # The containing directory keeps metadata private while copytree preserves the original permissions.
+        with TemporaryDirectory(
+            dir=backup_dir.parent,
+            prefix=f"{self._venv_dir.name}-",
+            suffix=_BACKUP_SUFFIX,
+        ) as stage:
+            copied: Final[Path] = Path(stage) / "venv"
+            copytree(self._venv_dir, copied, symlinks=True)
+            mode: Final[int] = stat.S_IMODE(copied.stat().st_mode)
+            if mode & stat.S_IWUSR:
+                copied.rename(backup_dir)
+            else:
+                # A cross-directory rename may need write access to update the directory's parent entry.
+                copied.chmod(mode | stat.S_IWUSR)
+                copied.rename(backup_dir)
+                backup_dir.chmod(mode)
 
     def remove_venv(self) -> None:
         """Remove the environment, moving it to the backup directory when a restore is possible."""
@@ -221,7 +246,12 @@ def rename_once_released(source: Path, target: Path) -> None:
 
 @contextmanager
 def _staging_directory(parent: Path, *, prefix: str, suffix: str = "") -> Generator[Path]:
-    stage: Final[Path] = Path(mkdtemp(prefix=prefix, suffix=suffix, dir=parent))
+    if sys.platform == "win32":
+        # Files copied for a restore must inherit the enclosing directory's Windows ACL.
+        stage = parent / f"{prefix}{uuid4().hex[:8]}{suffix}"
+        stage.mkdir()
+    else:
+        stage = Path(mkdtemp(prefix=prefix, suffix=suffix, dir=parent))
     try:
         yield stage
     finally:

@@ -26,6 +26,9 @@ extras:
 
 Quote any specifier that contains ``>``, ``<``, or spaces.
 
+When pipx hands a tool to uv, use an absolute URL for a direct reference, such as
+``name @ https://example.org/package.whl``. Use ``name==1.2`` to ask for a release by version.
+
 ***********************
  Add extra dependencies
 ***********************
@@ -88,6 +91,9 @@ and ``pipx install`` therefore refuse an ``http`` or ``https`` script URL with a
 The same check applies to redirect targets. An HTTPS download can redirect only to HTTPS. An HTTP download can
 redirect to HTTP or HTTPS.
 
+The server must send a ``Content-Length`` or use chunked transfer encoding so pipx can verify that the download is
+complete. For a server that sends neither, download and verify the script separately, then run the local file.
+
 .. code-block:: console
 
     $ pipx run https://gist.githubusercontent.com/cs01/fa721a17a326e551ede048c5088f9e0f/raw/6bdfbb6e9c1132b1c38fdd2f195d4a24c540c324/pipx-demo.py
@@ -129,7 +135,8 @@ and installs the listed packages before running:
 pipx caches an environment keyed to the script's dependency list. Changing the dependencies builds a fresh one. Under
 the uv backend, when pipx can hand off to ``uv run --script``, it keys the environment to the script's path and uv
 syncs the dependencies into it on each run. Under both backends a changed ``--python``, ``--pip-args`` or
-``--cooldown`` also builds a fresh one. Use ``--refresh`` to rebuild it.
+``--cooldown`` also builds a fresh one. Use ``--refresh`` to rebuild it. When pipx manages the script environment, it
+reuses the environment only after installation completes. A retry after an interrupted install builds a fresh one.
 
 On Windows under the uv backend, a ``--refresh`` or ``--no-cache`` run of a script that another run is still executing
 leaves that run's environment alone: it builds a throwaway one for itself, and after ``--refresh`` the next run to find

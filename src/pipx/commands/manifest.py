@@ -32,7 +32,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
-from shutil import copy2, which
+from shutil import copy2
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Final, TypeAlias
 
@@ -57,7 +57,7 @@ from pipx.result import (
     OutputMessage,
     OutputStream,
 )
-from pipx.util import PipxError
+from pipx.util import PipxError, which_on_path
 
 if TYPE_CHECKING:
     from typing import TypeIs
@@ -481,7 +481,7 @@ def lock_manifest(manifest_file: Path) -> OperationResult[ManifestData]:
     ):
         msg = f"Manifest lock files must be inside the manifest directory {manifest.path.parent}: {', '.join(outside)}"
         raise PipxError(msg)
-    if not (nab := which("nab")):
+    if not (nab := which_on_path("nab")):
         msg = "The nab command is required. Install it with `pipx install nab`."
         raise PipxError(msg)
     try:

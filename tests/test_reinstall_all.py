@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -22,6 +23,7 @@ from harness import (
     hold_first_venv_until_others_start,
     mock_legacy_venv,
     run_pipx_cli,
+    write_wheel,
 )
 from package_info import PKG
 from pipx import constants, shared_libs
@@ -263,10 +265,10 @@ def test_reinstall_all_keeps_shared_man_page_with_its_owner(
 )
 def test_reinstall_all_failed_rebuild_gets_back_shared_man_page(
     shared_man_page_venvs: tuple[Path, Path],
-    fail_owner_rebuild_after_takeover: Callable[[Callable[[], None], BaseException], None],
+    fail_owner_rebuild_after_peer_checks_link: Callable[[Callable[[], None], BaseException], None],
     failure: BaseException,
 ) -> None:
-    fail_owner_rebuild_after_takeover(lambda: None, failure)
+    fail_owner_rebuild_after_peer_checks_link(lambda: None, failure)
 
     with suppress(OSError):
         run_pipx_cli(["reinstall-all"])
@@ -285,40 +287,41 @@ def shared_man_page_venvs(pipx_temp_env: None) -> tuple[Path, Path]:  # ruff:ign
 
 
 @pytest.fixture
-def fail_owner_rebuild_after_takeover(
+def fail_owner_rebuild_after_peer_checks_link(
     shared_man_page_venvs: tuple[Path, Path], mocker: MockerFixture
 ) -> Callable[[Callable[[], None], BaseException], None]:
-    earlier, owner = shared_man_page_venvs
-    man_page: Final[Path] = CTX.man_dir / "man6" / "pycowsay.6"
-    symlink_to = Path.symlink_to
+    _, owner = shared_man_page_venvs
+    from pipx.commands import common  # ruff:ignore[import-outside-top-level]  # patch only the concurrent publication boundary
+
+    reserves_link = common._backup_preserves_link  # ruff:ignore[private-member-access]  # observe publication while the owner is backed up
     check_upgrade_shared_libs = Venv.check_upgrade_shared_libs
 
     def arm(meanwhile: Callable[[], None], failure: BaseException) -> None:
-        taken_over: Final[threading.Event] = threading.Event()
+        peer_checked_link: Final[threading.Event] = threading.Event()
 
-        def link_and_signal(path: Path, target: Path, target_is_directory: bool = False) -> None:
-            symlink_to(path, target, target_is_directory)
-            if path == man_page and Path(target).resolve().is_relative_to(earlier):
-                taken_over.set()
+        def observe_shared_link(venv_dir: Path, target: Path) -> bool:
+            reserved: Final[bool] = reserves_link(venv_dir, target)
+            if venv_dir == owner and reserved:
+                peer_checked_link.set()
+            return reserved
 
-        def fail_once_taken_over(venv: Venv, *, verbose: bool, pip_args: list[str]) -> None:
-            # until the rebuild creates the owner's venv again, its man page dangles and the earlier task takes it
+        def fail_after_peer_checks_link(venv: Venv, *, verbose: bool, pip_args: list[str]) -> None:
             if venv.root.name != owner.name or venv.root.exists():
                 check_upgrade_shared_libs(venv, verbose=verbose, pip_args=pip_args)
                 return
-            assert taken_over.wait(timeout=60)
+            assert peer_checked_link.wait(timeout=60)
             meanwhile()
             raise failure
 
-        mocker.patch.object(Path, "symlink_to", autospec=True, side_effect=link_and_signal)
-        mocker.patch.object(Venv, "check_upgrade_shared_libs", autospec=True, side_effect=fail_once_taken_over)
+        mocker.patch.object(common, "_backup_preserves_link", autospec=True, side_effect=observe_shared_link)
+        mocker.patch.object(Venv, "check_upgrade_shared_libs", autospec=True, side_effect=fail_after_peer_checks_link)
 
     return arm
 
 
 @SKIP_IF_WINDOWS
 def test_reinstall_all_failed_rebuild_keeps_man_page_replaced_elsewhere(
-    fail_owner_rebuild_after_takeover: Callable[[Callable[[], None], BaseException], None], tmp_path: Path
+    fail_owner_rebuild_after_peer_checks_link: Callable[[Callable[[], None], BaseException], None], tmp_path: Path
 ) -> None:
     man_page: Final[Path] = CTX.man_dir / "man6" / "pycowsay.6"
     (elsewhere := tmp_path / "pycowsay.6").touch()
@@ -327,7 +330,7 @@ def test_reinstall_all_failed_rebuild_keeps_man_page_replaced_elsewhere(
         man_page.unlink()
         man_page.symlink_to(elsewhere)
 
-    fail_owner_rebuild_after_takeover(replace_link, PipxError("rebuild failed"))
+    fail_owner_rebuild_after_peer_checks_link(replace_link, PipxError("rebuild failed"))
 
     assert run_pipx_cli(["reinstall-all"])
 
@@ -376,3 +379,113 @@ def test_reinstall_all_restores_running_venvs_on_sigint_to_pipx_alone(
     exit_code: Final[int] = run_pipx_cli(["reinstall-all"])
 
     assert (exit_code, [(venv_dir / "marker").exists() for venv_dir in venv_dirs]) == (1, [True] * len(venv_dirs))
+
+
+@pytest.fixture
+def canonical_reinstall_environment(
+    tmp_path: Path,
+    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # CLI commands need the temporary environment
+) -> Path:
+    wheel: Final[Path] = write_wheel(tmp_path, "my_tool", "1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(wheel), "--pip-args=--no-cache-dir"])
+    return CTX.venvs / "my-tool"
+
+
+@pytest.fixture
+def legacy_reinstall_environment(canonical_reinstall_environment: Path, pin_canonical: bool) -> Path:
+    canonical_venv_dir: Final[Path] = canonical_reinstall_environment
+    legacy_venv_dir: Final[Path] = canonical_venv_dir.with_name("my_tool")
+    shutil.copytree(canonical_venv_dir, legacy_venv_dir, symlinks=True)
+    legacy: Final[PipxMetadata] = PipxMetadata(legacy_venv_dir)
+    legacy.main_package = replace(legacy.main_package, pip_args=[])
+    legacy.write()
+    if pin_canonical:
+        assert not run_pipx_cli(["pin", canonical_venv_dir.name])
+    return legacy_venv_dir
+
+
+@pytest.mark.parametrize(
+    ("pin_canonical", "skip"),
+    [
+        pytest.param(False, [], id="plain"),
+        pytest.param(True, [], id="pinned"),
+        pytest.param(False, ["--skip", "my-tool"], id="skipped"),
+    ],
+)
+def test_reinstall_all_refuses_legacy_name_of_another_venv(
+    canonical_reinstall_environment: Path,
+    legacy_reinstall_environment: Path,
+    skip: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    legacy_record: Final[Path] = legacy_reinstall_environment / PIPX_INFO_FILENAME
+    original: Final[bytes] = legacy_record.read_bytes()
+
+    assert run_pipx_cli(["reinstall-all", "--python", sys.executable, *skip]) == 1
+
+    assert (
+        legacy_record.read_bytes(),
+        PipxMetadata(canonical_reinstall_environment).main_package.pip_args,
+        "Not reinstalling my_tool: another environment already uses my-tool." in capsys.readouterr().err,
+    ) == (
+        original,
+        ["--no-cache-dir"],
+        True,
+    )
+
+
+@SKIP_IF_WINDOWS
+def test_reinstall_all_refuses_distinct_link_to_canonical_venv(
+    canonical_reinstall_environment: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    canonical: Final[Path] = canonical_reinstall_environment
+    legacy: Final[Path] = canonical.with_name("my_tool")
+    legacy.symlink_to(canonical, target_is_directory=True)
+
+    assert run_pipx_cli(["reinstall-all", "--skip", canonical.name]) == 1
+
+    assert (
+        legacy.readlink(),
+        (canonical / PIPX_INFO_FILENAME).is_file(),
+        "Not reinstalling my_tool: another environment already uses my-tool." in capsys.readouterr().err,
+    ) == (canonical, True, True)
+
+
+@pytest.fixture
+def uppercase_reinstall_environment(canonical_reinstall_environment: Path) -> Path:
+    canonical: Final[Path] = canonical_reinstall_environment
+    uppercase: Final[Path] = canonical.with_name("MY-TOOL")
+    if not uppercase.is_dir():
+        pytest.skip("requires case-insensitive paths")
+    canonical.rename(canonical.with_name("reinstall-test-intermediate")).rename(uppercase)
+    return uppercase
+
+
+def test_reinstall_all_detects_case_variant_of_canonical_name(
+    uppercase_reinstall_environment: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    uppercase: Final[Path] = uppercase_reinstall_environment
+    legacy: Final[Path] = uppercase.with_name("my_tool")
+    shutil.copytree(uppercase, legacy, symlinks=True)
+    metadata: Final[PipxMetadata] = PipxMetadata(uppercase)
+    metadata.main_package = replace(metadata.main_package, pinned=True)
+    metadata.write()
+
+    assert run_pipx_cli(["reinstall-all", "--python", sys.executable]) == 1
+
+    error: Final[str] = capsys.readouterr().err
+    assert (
+        (legacy / PIPX_INFO_FILENAME).is_file(),
+        PipxMetadata(uppercase).main_package.pinned,
+        "Not reinstalling my_tool: another environment already uses my-tool." in error,
+        "Package MY-TOOL is pinned." in error,
+    ) == (True, True, True, True)
+
+
+def test_reinstall_all_migrates_legacy_name_when_destination_is_free(canonical_reinstall_environment: Path) -> None:
+    canonical: Final[Path] = canonical_reinstall_environment
+    legacy: Final[Path] = canonical.rename(canonical.with_name("my_tool"))
+
+    assert not run_pipx_cli(["reinstall-all", "--python", sys.executable])
+
+    assert ((canonical / PIPX_INFO_FILENAME).is_file(), legacy.exists()) == (True, False)

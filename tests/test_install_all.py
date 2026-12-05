@@ -12,16 +12,126 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from packaging.utils import canonicalize_name
 
-from harness import SKIP_IF_WINDOWS, current_log_file, hold_first_venv_until_others_start, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, app_name, current_log_file, hold_first_venv_until_others_start, run_pipx_cli
 from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
+from pipx.util import PipxError
 from pipx.wrap import pipx_wrap
+
+from harness import write_wheel  # isort: skip
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest_mock import MockerFixture, MockType
+
+    from pipx.pipx_metadata_file import PackageInfo
+
+
+def test_install_all_keeps_the_version_of_a_pinned_injection(
+    tmp_path: Path, package_cache_dir: Path, make_snapshot: Callable[[list[list[str]]], Path]
+) -> None:
+    main_index: Final[Path] = tmp_path / "main"
+    plugin_index: Final[Path] = tmp_path / "injections"
+    write_wheel(main_index, "plugin", "2.0")
+    write_wheel(plugin_index, "plugin", "1.0")
+    for wheel in package_cache_dir.glob("pip-*.whl"):
+        shutil.copy(wheel, main_index)
+    app: Final[Path] = write_wheel(main_index, "mytool", "1.0", requires=("plugin>=1",))
+    pip_args: Final[str] = f'--pip-args=--no-index --find-links="{plugin_index}"'
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", str(app), f'--pip-args=--no-index --find-links="{main_index}"'],
+        ["inject", "mytool", "plugin>=1", "--force", pip_args],
+        ["pin", "mytool", "--injected-only"],
+    ])
+    write_wheel(plugin_index, "plugin", "2.0")
+    write_wheel(plugin_index, "plugin", "1.0+local")
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    pinned = PipxMetadata(CTX.venvs / "mytool").injected_packages["plugin"]
+    assert (pinned.pinned, pinned.package_version, pinned.package_or_url, pinned.pip_args) == (
+        True,
+        "1.0",
+        "plugin>=1",
+        ["--no-index", f"--find-links={plugin_index.resolve()}"],
+    )
+
+
+def test_install_all_can_retry_after_a_pinned_injection_fails(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path]
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    app: Final[Path] = write_wheel(tmp_path, "mytool", "1.0")
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", str(app)],
+        ["inject", "mytool", "plugin>=1", f'--pip-args=--no-index --find-links="{tmp_path}"'],
+        ["pin", "mytool", "--injected-only"],
+    ])
+    wheel.unlink()
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+    assert not (CTX.venvs / "mytool").exists()
+
+    write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    assert PipxMetadata(CTX.venvs / "mytool").injected_packages["plugin"].pinned
+
+
+def test_install_all_refuses_a_direct_injection_with_a_different_version(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    app: Final[Path] = write_wheel(tmp_path, "mytool", "1.0")
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", str(app)],
+        ["inject", "mytool", str(plugin)],
+        ["pin", "mytool", "--injected-only"],
+    ])
+    recorded = json.loads(snapshot.read_text(encoding="utf-8"))
+    recorded["venvs"]["mytool"]["metadata"]["injected_packages"]["plugin"]["package_version"] = "2.0"
+    snapshot.write_text(json.dumps(recorded), encoding="utf-8")
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+
+    assert (
+        "requires 2.0" in capsys.readouterr().err,
+        (CTX.venvs / "mytool").exists(),
+    ) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("flag", "recorded_args"),
+    [
+        pytest.param("--project", ["--project", "settings"], id="project-directory"),
+        pytest.param("--config-file", ["--config-file=settings.toml"], id="config-file"),
+    ],
+)
+def test_snapshot_rejects_relative_uv_configuration_of_injected_packages(
+    make_snapshot: Callable[[list[list[str]]], Path],
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    recorded_args: list[str],
+) -> None:
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", "pycowsay"],
+        ["inject", "pycowsay", PKG["black"]["spec"]],
+    ])
+    contents = json.loads(snapshot.read_text(encoding="utf-8"))
+    metadata = contents["venvs"]["pycowsay"]["metadata"]
+    metadata["backend"] = "uv"
+    metadata["injected_packages"]["black"]["pip_args"] = recorded_args
+    snapshot.write_text(json.dumps(contents), encoding="utf-8")
+    capsys.readouterr()
+
+    assert run_pipx_cli(["install-all", str(snapshot)])
+
+    assert (
+        f"Use an absolute path for {flag} in the snapshot" in " ".join(capsys.readouterr().err.split()),
+        (CTX.venvs / "pycowsay").exists(),
+    ) == (True, False)
 
 
 @pytest.mark.parametrize(
@@ -43,7 +153,8 @@ def test_install_all(
     pip_args: Final[str] = f"--pip-args=--no-index --find-links={package_cache_dir}"
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
     spec_file: Final[Path] = make_snapshot([
-        ["install", "--app", "pycowsay", "--lock", str(lock_file), "pycowsay"],
+        ["install", "--cooldown", "7", pip_args, "pycowsay"],
+        ["install", "--force", "--app", "pycowsay", "--lock", str(lock_file), "pycowsay"],
         ["install", "--cooldown", "7", pip_args, PKG["black"]["spec"]],
         ["inject", "black", pip_args, "pycowsay"],
     ])
@@ -60,6 +171,7 @@ def test_install_all(
         sorted(black_metadata.injected_packages),
         pycowsay_metadata.main_package.expected_apps,
         pycowsay_metadata.main_package.lock_file,
+        pycowsay_metadata.main_package.cooldown_days,
         black_metadata.main_package.cooldown_days,
         black_metadata.injected_packages["pycowsay"].cooldown_days,
     ) == (
@@ -67,6 +179,7 @@ def test_install_all(
         ["pycowsay"],
         ["pycowsay"],
         lock_file.resolve(),
+        7,
         expected_cooldown,
         expected_cooldown,
     )
@@ -163,6 +276,91 @@ def test_install_all_reports_missing_recorded_interpreter(
     assert not run_pipx_cli(["install-all", str(spec_file)])
     printed: Final[str] = " ".join(capsys.readouterr().out.split())
     assert ("The exported python interpreter" in printed, "is ignored as not found" in printed) == (True, True)
+
+
+@pytest.fixture(params=[pytest.param(True, id="other-python"), pytest.param(False, id="missing")])
+def recorded_snapshot_for_force(
+    recorded_snapshot: tuple[Path, Path], request: pytest.FixtureRequest
+) -> tuple[Path, Path]:
+    spec_file, recorded = recorded_snapshot
+    if not request.param:
+        recorded.unlink()
+    return spec_file, recorded
+
+
+def test_install_all_force_selects_the_target_interpreter(
+    recorded_snapshot_for_force: tuple[Path, Path], mocker: MockerFixture
+) -> None:
+    spec_file, recorded = recorded_snapshot_for_force
+    assert not run_pipx_cli(["install", "pycowsay"])
+    original: Final[Path | None] = PipxMetadata(CTX.venvs / "pycowsay").source_interpreter
+    assert original is not None
+    assert original != recorded
+    install: Final[MockType] = mocker.patch("pipx.commands.install.install", autospec=True)
+
+    assert not run_pipx_cli(["install-all", "--force", str(spec_file)])
+
+    assert Path(install.call_args.args[3].environment.python).resolve() == original.resolve()
+
+
+def test_install_all_refuses_to_replace_an_incompatible_recorded_interpreter(
+    make_snapshot: Callable[[list[list[str]]], Path],
+    root: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+) -> None:
+    project: Final[Path] = tmp_path / "recorded-project"
+    shutil.copytree(root / "testdata/empty_project", project)
+    spec_file: Final[Path] = make_snapshot([["install", "--backend", "pip", str(project)]])
+    pyproject: Final[Path] = project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace('requires-python = ">=3.10"', 'requires-python = ">=99"'),
+        encoding="utf-8",
+    )
+    # Homebrew's interpreter can sit in a group-writable Cellar on the CI runner.
+    mocker.patch("pipx.commands.install._distrusted_interpreter", autospec=True, return_value=None)
+    fallback: Final[MockType] = mocker.patch("pipx.commands.install.interpreter_for", autospec=True)
+
+    assert run_pipx_cli(["install-all", str(spec_file)]) == 1
+
+    assert "The snapshot could not be restored with a Python that satisfies '>=99'." in " ".join(
+        capsys.readouterr().err.split()
+    )
+    assert (fallback.call_count, (CTX.bin_dir / app_name("empty-project")).exists()) == (0, False)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+def test_install_all_force_keeps_the_existing_environment_when_python_is_incompatible(
+    make_snapshot: Callable[[list[list[str]]], Path],
+    root: Path,
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    project: Final[Path] = tmp_path / "recorded-project"
+    shutil.copytree(root / "testdata/empty_project", project)
+    install: Final[list[str]] = ["install", "--backend", "uv", str(project)]
+    spec_file: Final[Path] = make_snapshot([install])
+    assert not run_pipx_cli(install)
+    venv_dir: Final[Path] = CTX.venvs / "empty-project"
+    original: Final[PackageInfo] = PipxMetadata(venv_dir).main_package
+    pyproject: Final[Path] = project / "pyproject.toml"
+    python_version: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    pyproject.write_text(
+        pyproject
+        .read_text(encoding="utf-8")
+        .replace('version = "0.1.0"', 'version = "0.2.0"')
+        .replace('requires-python = ">=3.10"', f'requires-python = "<{python_version}"'),
+        encoding="utf-8",
+    )
+    fallback: Final[MockType] = mocker.patch(
+        "pipx.commands.install.interpreter_for", autospec=True, side_effect=PipxError("No compatible interpreter")
+    )
+
+    assert run_pipx_cli(["install-all", "--force", str(spec_file)]) == 1
+
+    assert (fallback.call_count, PipxMetadata(venv_dir).main_package) == (1, original)
+    assert (CTX.bin_dir / app_name("empty-project")).is_file()
 
 
 def _inside_venv(tmp_path: Path) -> Path:
@@ -426,6 +624,9 @@ def credentialed_index_url(pipx_temp_env: None) -> str:  # ruff:ignore[unused-fu
             id="pip-resolver-options",
         ),
         pytest.param("uv", "--default-index {url}", "--index-url {url}", id="uv-default-index"),
+        pytest.param(
+            "uv", "--allow-insecure-host= --default-index {url}", "--index-url {url}", id="uv-empty-insecure-host"
+        ),
         pytest.param("uv", "--index=private={url}", "--extra-index-url {url}", id="uv-named-index"),
         pytest.param(
             "uv",
