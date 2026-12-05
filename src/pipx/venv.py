@@ -65,9 +65,12 @@ from pipx.package_specifier import (
     parse_specifier_for_install,
     parse_specifier_for_metadata,
     recordable_pip_args,
+    replace_index_options,
     source_without_extras,
     valid_pypi_name,
+    with_editable_pip_args,
     with_installer_options,
+    without_editable_pip_args,
     without_requirements,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
@@ -609,7 +612,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 venv_root=self.root,
                 venv_python=self._installer_python,
                 lock_file=lock_file,
-                pip_args=[argument for argument in pip_args if argument != "--editable"],
+                pip_args=without_editable_pip_args(pip_args),
                 verbose=self.verbose,
             )
         if process.returncode:
@@ -1200,14 +1203,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 continue
             recorded: Final[str] = registered[name]
             package: Final[PackageInfo] = injected[recorded]
-            pip_args: Final[list[str]] = [arg for arg in package.pip_args if arg not in {"-e", "--editable"}]
-            if editable:
-                pip_args.append("--editable")
             updated[recorded] = replace(
                 package,
                 package_or_url=spec,
                 package_version=version,
-                pip_args=package_specifier.replace_index_options(pip_args, indexes) if indexes else pip_args,
+                pip_args=self.refresh_runpip_args(package.pip_args, indexes, editable=editable),
             )
         if updated:
             injected.update(updated)
@@ -1226,6 +1226,20 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             # Some raw installer operands have no replayable spelling or statically known name.
             return None
         return canonicalize_name(name), spec
+
+    @staticmethod
+    def refresh_runpip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
+        """Record the index and editable mode selected by the latest runpip install.
+
+        :param existing_pip_args: the recorded installer arguments of the package.
+        :param index_args: the index options from the successful install, if supplied.
+        :param editable: whether the latest install was editable.
+        :returns: the updated arguments for reinstall and upgrade.
+        """
+        pip_args = without_editable_pip_args(existing_pip_args)
+        if index_args:
+            pip_args = replace_index_options(pip_args, index_args)
+        return with_editable_pip_args(pip_args) if editable else pip_args
 
 
 class _ChosenBackend:

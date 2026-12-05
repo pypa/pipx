@@ -75,7 +75,8 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         reads them as `pip <https://pip.pypa.io>`_ does and stores each option under its full name, so it stores a
         clustered ``-qf wheels`` as ``-q -f wheels`` and an abbreviated ``--find-l wheels`` as ``--find-links wheels``.
         It stores a relative path given to a pip option, such as ``--cert ca.pem`` or ``--find-links wheels``, as an
-        absolute path, and resolves a relative one already on file against the environment's directory.
+        absolute path, and resolves a relative one already on file against the environment's directory. When a command drops
+        an editable install option, it drops that option's value too.
 
         Options naming a one-shot input or an output location (``-r``/``--requirement``,
         ``--requirements-from-script``, ``--group``, ``--report``, ``--log``, ``--log-file``, ``--local-log``,

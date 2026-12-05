@@ -292,6 +292,19 @@ def test_runpip_install_records_index_options(
     assert PipxMetadata(CTX.venvs / "empty-project").main_package.pip_args == fill(expected)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_install_drops_editable_with_value_from_recorded_pip_args(empty_project_wheel: Path) -> None:
+    assert not run_pipx_cli(["install", str(empty_project_wheel)])
+    metadata_path: Final[Path] = CTX.venvs / "empty-project" / "pipx_metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["main_package"]["pip_args"] = ["--editable", "--pre"]
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--force-reinstall", str(empty_project_wheel)])
+
+    assert PipxMetadata(CTX.venvs / "empty-project").main_package.pip_args == []
+
+
 @pytest.mark.parametrize(
     "backend",
     [

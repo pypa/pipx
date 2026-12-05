@@ -47,6 +47,8 @@ from pipx.requires_python import unsatisfied_by_interpreter
 from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
 from pipx.util import PipxError, get_venv_paths, read_pth_file
 
+from pipx.package_specifier import without_editable_pip_args  # isort: skip
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from contextvars import Token
@@ -311,6 +313,7 @@ class _SharedLibs:
             should_reinstall_pip: Final[bool] = (
                 not shared_libs_auto_upgrade_disabled() if reinstall_pip is None else reinstall_pip
             )
+            pip_args = without_editable_pip_args(pip_args)
             # Reinstall pip so OS-vendor patches cannot enter the shared environment. Importing pip straight from the
             # base interpreter's bundled wheel skips the ensurepip install that the reinstall would replace anyway; it
             # goes through PYTHONPATH and -m because pip on Windows refuses to replace itself when started by path.
@@ -338,6 +341,7 @@ class _SharedLibs:
             self._remove_setuptools()
 
     def _install_pip(self, *, pip_args: list[str], verbose: bool, raises: bool, pythonpath: str | None = None) -> None:
+        pip_args = without_editable_pip_args(pip_args)
         cooldown_days: Final[int | None] = _COOLDOWN_DAYS.get()
         # pip before 26.1 rejects --uploaded-prior-to, and a reinstall under a cooldown fails when no release is old
         # enough, so first lay down the oldest pip pipx accepts; the cooldown upgrade then keeps it as a candidate
@@ -363,9 +367,7 @@ class _SharedLibs:
         _LOGGER.info("Upgrading shared libraries in %s", self.root)
 
         # pip runs inside the shared venv, so relative path values such as --cert must not follow that directory
-        filtered_pip_args: Final[list[str]] = [
-            arg for arg in absolute_path_pip_args(pip_args, Path.cwd()) if arg != "--editable"
-        ]
+        filtered_pip_args: Final[list[str]] = absolute_path_pip_args(pip_args, Path.cwd())
         if not verbose:
             filtered_pip_args.append("-q")
 

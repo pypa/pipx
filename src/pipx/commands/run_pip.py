@@ -23,7 +23,11 @@ from pipx.backends import PIP
 from pipx.commands.common import exposed_app_launchers, package_name_from_spec, remove_dropped_app_launchers
 from pipx.commands.transaction import preserve_venv, runs_from_venv
 from pipx.options import BackendOptions
-from pipx.package_specifier import absolute_path_pip_args, extract_index_options, install_specs, replace_index_options
+from pipx.package_specifier import (
+    absolute_path_pip_args,
+    extract_index_options,
+    install_specs,
+)
 from pipx.util import PipxError
 from pipx.venv import Venv
 
@@ -93,23 +97,13 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
         venv.update_package_metadata(
             package_name=main_package.package,
             package_or_url=package_spec,
-            pip_args=_updated_main_package_pip_args(main_package.pip_args, index_args, editable=editable),
+            pip_args=venv.refresh_runpip_args(main_package.pip_args, index_args, editable=editable),
             exposure=main_package.exposure,
             is_main_package=True,
             pinned=main_package.pinned,
         )
         return True
     return False
-
-
-def _updated_main_package_pip_args(existing_pip_args: list[str], index_args: list[str], *, editable: bool) -> list[str]:
-    pip_args = [arg for arg in existing_pip_args if arg not in {"-e", "--editable"}]
-    # Upgrade and reinstall must use the same indexes as the latest install.
-    if index_args:
-        pip_args = replace_index_options(pip_args, index_args)
-    if editable:
-        pip_args.append("--editable")
-    return pip_args
 
 
 __all__ = [

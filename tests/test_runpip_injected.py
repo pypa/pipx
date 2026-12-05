@@ -64,3 +64,29 @@ def test_runpip_records_an_injected_package_installed_in_the_venv(
         expected_source,
         ["--no-index", "--find-links", str(expected_index)],
     )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_keeps_injected_editable_mode_when_the_index_changes(
+    tmp_path: Path, empty_project: Path, empty_project_wheel: Path, package_cache_dir: Path
+) -> None:
+    tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(tool)])
+    assert not run_pipx_cli(["inject", "tool", str(empty_project_wheel)])
+
+    assert not run_pipx_cli([
+        "runpip",
+        "tool",
+        "install",
+        "--no-index",
+        "--find-links",
+        str(package_cache_dir),
+        "-e",
+        str(empty_project),
+    ])
+
+    record = PipxMetadata(CTX.venvs / "tool").injected_packages["empty-project"]
+    assert (record.package_or_url, record.pip_args) == (
+        str(empty_project.resolve()),
+        ["--no-index", "--find-links", str(package_cache_dir.resolve()), "--editable"],
+    )
