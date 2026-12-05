@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import TYPE_CHECKING, Final, TypeAlias
@@ -12,7 +14,7 @@ import pytest
 from flit_core.wheel import make_wheel_in
 from packaging.specifiers import SpecifierSet
 
-from harness import run_pipx_cli, write_wheel
+from harness import app_name, run_pipx_cli, write_wheel
 from pipx import standalone_python
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
@@ -456,3 +458,275 @@ def test_interpreter_upgrade_keeps_the_standalone_python_the_package_rules_out(
         1,
         standalone,
     )
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=_REQUIRES_UV),
+    ],
+)
+@pytest.mark.parametrize(
+    ("initial_args", "rebuild_args"),
+    [
+        pytest.param(
+            lambda backend, manifest: ["manifest", "sync", "--backend", backend, str(manifest)],
+            lambda backend, manifest: ["manifest", "sync", "--backend", backend, str(manifest)],
+            id="manifest-sync",
+        ),
+        pytest.param(
+            lambda backend, _: ["install", "--backend", backend, "tool"],
+            lambda backend, _: ["install", "--force", "--backend", backend, "tool"],
+            id="install-force",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("older_python", "capsys")
+def test_requires_python_rebuild_keeps_injected_packages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    initial_args: Callable[[str, Path], list[str]],
+    rebuild_args: Callable[[str, Path], list[str]],
+) -> None:
+    this_python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    default_index: Final[Path] = tmp_path / "default-index"
+    private_index: Final[Path] = tmp_path / "private-index"
+    _publish_simple_wheel(default_index, "tool", "1.0", message="tool 1.0")
+    _publish_simple_wheel(private_index, "plugin", "1.0", message="private plugin 1.0", scripts=("plugin", "shared"))
+    _publish_simple_wheel(default_index, "other", "1.0", message="other shared", scripts=("shared",))
+    base_index: Final[str] = os.environ["PIP_INDEX_URL"]
+    monkeypatch.setenv("PIP_INDEX_URL", default_index.as_uri())
+    monkeypatch.setenv("PIP_EXTRA_INDEX_URL", base_index)
+    monkeypatch.setenv("UV_INDEX_URL", default_index.as_uri())
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_NO_INDEX", "0")
+
+    assert not run_pipx_cli(["install", "--backend", backend, "other"])
+    manifest: Final[Path] = _tool_manifest(tmp_path)
+    assert not run_pipx_cli(initial_args(backend, manifest))
+    assert not run_pipx_cli([
+        "inject",
+        "--include-apps",
+        "--index-url",
+        private_index.as_uri(),
+        "tool",
+        "plugin",
+    ])
+    assert not run_pipx_cli(["pin", "tool", "--injected-only"])
+
+    _publish_simple_wheel(
+        default_index, "tool", "2.0", message="tool 2.0", requires_python=f"<{this_python}", replace_existing=True
+    )
+    _publish_simple_wheel(default_index, "plugin", "1.0", message="default plugin 1.0")
+    _publish_simple_wheel(private_index, "plugin", "2.0", message="private plugin 2.0")
+
+    assert not run_pipx_cli(rebuild_args(backend, manifest))
+
+    venv_dir: Final[Path] = CTX.venvs / "tool"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    plugin_info = metadata.injected_packages.get("plugin")
+    assert plugin_info is not None
+    assert (
+        metadata.main_package.package_version,
+        (metadata.python_version or "").startswith(f"Python {this_python}."),
+        plugin_info.package_version,
+        plugin_info.pinned,
+        plugin_info.exposure.include_apps,
+        plugin_info.pip_args,
+        (CTX.bin_dir / app_name("plugin")).is_file(),
+    ) == ("2.0", False, "1.0", True, True, ["--index-url", private_index.as_uri()], True)
+    assert subprocess.check_output([CTX.bin_dir / app_name("plugin")], text=True).strip() == "private plugin 1.0"
+    assert subprocess.check_output([CTX.bin_dir / app_name("shared")], text=True).strip() == "other shared"
+
+    _publish_simple_wheel(
+        default_index,
+        "tool",
+        "2.1",
+        message="tool 2.1",
+        requires_python=f"<{this_python}",
+        requires=("plugin",),
+        replace_existing=True,
+    )
+    assert not run_pipx_cli(["upgrade", "tool"])
+    assert subprocess.check_output([CTX.bin_dir / app_name("plugin")], text=True).strip() == "private plugin 1.0"
+
+
+def _publish_simple_wheel(
+    index: Path,
+    name: str,
+    version: str,
+    *,
+    message: str,
+    requires_python: str = "",
+    requires: tuple[str, ...] = (),
+    scripts: tuple[str, ...] = (),
+    replace_existing: bool = False,
+) -> Path:
+    dist_info: Final[str] = f"{name}-{version}.dist-info"
+    script_names: Final[tuple[str, ...]] = scripts or (name,)
+    members: Final[dict[str, str]] = {
+        f"{name}.py": f"def main() -> None:\n    print({message!r})\n",
+        f"{dist_info}/METADATA": "".join([
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            f"Requires-Python: {requires_python}\n" if requires_python else "",
+            *(f"Requires-Dist: {requirement}\n" for requirement in requires),
+        ]),
+        f"{dist_info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{dist_info}/entry_points.txt": "[console_scripts]\n"
+        + "".join(f"{script} = {name}:main\n" for script in script_names),
+    }
+    project: Final[Path] = index / name
+    project.mkdir(parents=True, exist_ok=True)
+    if replace_existing:
+        for existing_wheel in project.glob("*.whl"):
+            existing_wheel.unlink()
+    wheel_path: Final[Path] = project / f"{name}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel_path, "w") as archive:
+        for member, content in members.items():
+            archive.writestr(member, content)
+        archive.writestr(
+            f"{dist_info}/RECORD", "".join(f"{member},,\n" for member in [*members, f"{dist_info}/RECORD"])
+        )
+    links: Final[str] = "".join(f'<a href="{wheel.name}">{wheel.name}</a>\n' for wheel in sorted(project.glob("*.whl")))
+    (project / "index.html").write_text(links, encoding="utf-8")
+    return wheel_path
+
+
+def _tool_manifest(tmp_path: Path, *, expose: bool = True) -> Path:
+    manifest: Final[Path] = tmp_path / "pipx.toml"
+    manifest.write_text(
+        "[project]\n"
+        'name = "tools"\n'
+        'version = "1"\n'
+        "dependencies = []\n"
+        'requires-python = ">=3.10"\n\n'
+        "[dependency-groups]\n"
+        'tool = ["tool"]\n\n'
+        "[tool.pipx]\n"
+        'version = "1.0"\n\n'
+        "[tool.pipx.tools.tool]\n"
+        f"expose = {'true' if expose else 'false'}\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+@pytest.mark.parametrize(
+    ("initial_args", "rebuild_args"),
+    [
+        pytest.param(
+            lambda manifest: ["manifest", "sync", "--backend", "pip", str(manifest)],
+            lambda manifest: ["manifest", "sync", "--backend", "pip", str(manifest)],
+            id="manifest-sync",
+        ),
+        pytest.param(
+            lambda _: ["install", "--backend", "pip", "tool"],
+            lambda _: ["install", "--force", "--backend", "pip", "tool"],
+            id="install-force",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("older_python", "capsys")
+def test_requires_python_rebuild_restores_environment_when_reinjection_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initial_args: Callable[[Path], list[str]],
+    rebuild_args: Callable[[Path], list[str]],
+) -> None:
+    this_python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    default_index: Final[Path] = tmp_path / "default-index"
+    _publish_simple_wheel(default_index, "tool", "1.0", message="tool 1.0")
+    plugin_wheel: Final[Path] = _publish_simple_wheel(tmp_path / "local", "plugin", "1.0", message="plugin 1.0")
+    base_index: Final[str] = os.environ["PIP_INDEX_URL"]
+    monkeypatch.setenv("PIP_INDEX_URL", default_index.as_uri())
+    monkeypatch.setenv("PIP_EXTRA_INDEX_URL", base_index)
+
+    manifest: Final[Path] = _tool_manifest(tmp_path)
+    assert not run_pipx_cli(initial_args(manifest))
+    assert not run_pipx_cli(["inject", "--include-apps", "tool", str(plugin_wheel)])
+    plugin_wheel.unlink()
+
+    _publish_simple_wheel(
+        default_index, "tool", "2.0", message="tool 2.0", requires_python=f"<{this_python}", replace_existing=True
+    )
+
+    assert run_pipx_cli(rebuild_args(manifest)) == 1
+
+    venv_dir: Final[Path] = CTX.venvs / "tool"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    assert (
+        metadata.main_package.package_version,
+        (metadata.python_version or "").startswith(f"Python {this_python}."),
+        "plugin" in metadata.injected_packages,
+        (CTX.bin_dir / app_name("tool")).is_file(),
+        (CTX.bin_dir / app_name("plugin")).is_file(),
+    ) == ("1.0", True, True, True, True)
+
+
+@pytest.mark.usefixtures("older_python")
+def test_requires_python_rebuild_rolls_back_when_reinjection_changes_main(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    this_python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    default_index: Final[Path] = tmp_path / "default-index"
+    private_index: Final[Path] = tmp_path / "private-index"
+    _publish_simple_wheel(default_index, "tool", "1.0", message="tool 1.0")
+    _publish_simple_wheel(private_index, "tool", "1.0", message="tool 1.0")
+    _publish_simple_wheel(private_index, "plugin", "1.0", message="plugin 1.0", requires=("tool==1.0",))
+    base_index: Final[str] = os.environ["PIP_INDEX_URL"]
+    monkeypatch.setenv("PIP_INDEX_URL", default_index.as_uri())
+    monkeypatch.setenv("PIP_EXTRA_INDEX_URL", base_index)
+
+    assert not run_pipx_cli(["install", "--backend", "pip", "tool"])
+    assert not run_pipx_cli(["inject", "--include-apps", "--index-url", private_index.as_uri(), "tool", "plugin"])
+
+    _publish_simple_wheel(
+        default_index, "tool", "2.0", message="tool 2.0", requires_python=f"<{this_python}", replace_existing=True
+    )
+    capsys.readouterr()
+
+    assert run_pipx_cli(["install", "--force", "--backend", "pip", "tool"]) == 1
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (
+        "Reinjecting packages changed tool from 2.0 to 1.0." in " ".join(capsys.readouterr().err.split()),
+        metadata.main_package.package_version,
+        (metadata.python_version or "").startswith(f"Python {this_python}."),
+        "plugin" in metadata.injected_packages,
+    ) == (True, "1.0", True, True)
+
+
+@pytest.mark.usefixtures("older_python", "capsys")
+def test_manifest_sync_requires_python_rebuild_respects_expose_false(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    this_python: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    default_index: Final[Path] = tmp_path / "default-index"
+    _publish_simple_wheel(default_index, "tool", "1.0", message="tool 1.0")
+    _publish_simple_wheel(default_index, "plugin", "1.0", message="plugin 1.0")
+    base_index: Final[str] = os.environ["PIP_INDEX_URL"]
+    monkeypatch.setenv("PIP_INDEX_URL", default_index.as_uri())
+    monkeypatch.setenv("PIP_EXTRA_INDEX_URL", base_index)
+
+    assert not run_pipx_cli(["manifest", "sync", "--backend", "pip", str(_tool_manifest(tmp_path))])
+    assert not run_pipx_cli(["inject", "--include-apps", "tool", "plugin"])
+
+    _publish_simple_wheel(
+        default_index, "tool", "2.0", message="tool 2.0", requires_python=f"<{this_python}", replace_existing=True
+    )
+
+    assert not run_pipx_cli(["manifest", "sync", "--backend", "pip", str(_tool_manifest(tmp_path, expose=False))])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (
+        metadata.main_package.package_version,
+        metadata.exposure_enabled,
+        metadata.injected_packages["plugin"].exposure.include_apps,
+        (CTX.bin_dir / app_name("tool")).exists(),
+        (CTX.bin_dir / app_name("plugin")).exists(),
+    ) == ("2.0", False, True, False, False)

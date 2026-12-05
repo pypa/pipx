@@ -38,9 +38,12 @@ from packaging.utils import canonicalize_name
 
 from pipx.backends import PIP
 from pipx.commands.common import (
+    defer_post_install_actions,
     expose_package_resources,
     expose_shared_resources_in_order,
+    force_replaces_only,
     get_expected_venv_resource_paths,
+    get_exposed_venv_resource_paths,
     locked_package_message,
     package_name_from_spec,
     remove_stale_venv_resources,
@@ -48,7 +51,13 @@ from pipx.commands.common import (
     validate_expected_apps,
     validate_suffix,
 )
-from pipx.commands.inject import inject
+from pipx.commands.inject import (
+    ReinjectOptions,
+    inject,
+    reinject_packages,
+    repair_recorded_pip_args,
+    verify_rebuilt_main_version,
+)
 from pipx.commands.transaction import VenvBackup, marked_unfinished, preserve_venv, recover_reinstall
 from pipx.fanout import fan_out, locked_in_order
 from pipx.interpreter import get_default_python, recordable_interpreter
@@ -1018,19 +1027,46 @@ def _build_and_expose(
                     verbose=options.verbose,
                     backend=BackendOptions(cli=venv.backend_name),
                 )
-            venv = _install_on_supported_python(venv, build, options, venv_backup=venv_backup, messages=run.messages)
-            validate_expected_apps(venv, build.package_name, build.expected_apps)
-            run.messages.extend(
-                run_post_install_actions(
-                    venv,
-                    build.package_name,
-                    options.local_bin_dir,
-                    options.local_man_dir,
-                    venv_dir,
-                    force=options.existing.force,
-                    previous_resource_paths=previous_resource_paths,
-                )
+            old_exposed_resources: Final[set[Path]] = (
+                get_exposed_venv_resource_paths(venv, options.local_bin_dir, options.local_man_dir)
+                if venv.pipx_metadata.injected_packages
+                else set()
             )
+            venv, injections = _install_on_supported_python(
+                venv, build, options, venv_backup=venv_backup, messages=run.messages
+            )
+            with defer_post_install_actions(enabled=injections is not None) as deferred_messages:
+                validate_expected_apps(venv, build.package_name, build.expected_apps)
+                run.messages.extend(
+                    run_post_install_actions(
+                        venv,
+                        build.package_name,
+                        options.local_bin_dir,
+                        options.local_man_dir,
+                        venv_dir,
+                        force=options.existing.force,
+                        previous_resource_paths=previous_resource_paths,
+                    )
+                )
+                if injections is not None:
+                    with force_replaces_only(old_exposed_resources):
+                        run.messages.extend(
+                            reinject_packages(
+                                venv_dir,
+                                injections.packages,
+                                injections.pip_args,
+                                ReinjectOptions(
+                                    main_suffix=injections.main_suffix,
+                                    backend=injections.backend,
+                                    verbose=options.verbose,
+                                    venv_name=venv.name,
+                                ),
+                            )
+                        )
+                    venv = Venv(venv_dir, verbose=options.verbose, backend=injections.backend)
+                    verify_rebuilt_main_version(venv)
+            if deferred_messages:
+                run.messages.extend(deferred_messages)
     except (Exception, KeyboardInterrupt) as error:
         # any failure, an interrupt included, rolls back a new environment; pipx reports only a PipxError
         if not exists:
@@ -1049,21 +1085,25 @@ def _install_on_supported_python(
     *,
     venv_backup: VenvBackup,
     messages: list[OutputMessage],
-) -> Venv:
+) -> tuple[Venv, _RecordedInjections | None]:
     recorded: Final[PackageInfo] = venv.pipx_metadata.main_package
+    recorded_injected: Final[dict[str, PackageInfo]] = dict(venv.pipx_metadata.injected_packages)
     try:
         # uv installs onto an interpreter above the package's upper bound, so ask the metadata as well
         constraint = build.run(venv).unsupported_python
     except IncompatiblePythonError as error:
         constraint = error.constraint
     if constraint is None:
-        return venv
+        return venv, None
 
     interpreter: Final[str] = _supported_python(
         constraint,
         options.environment,
         messages=messages,
     )
+    injected_pip_args: Final[dict[str, list[str]]] = {
+        name: repair_recorded_pip_args(venv, package, []) for name, package in recorded_injected.items()
+    }
     if build.creation.preinstall_packages is None and recorded.preinstall_packages:
         build = replace(
             build,
@@ -1077,11 +1117,28 @@ def _install_on_supported_python(
         )
     venv_backup.remove_venv()
     # the rebuild deletes the recorded backend; resolving it again could switch installer and index
-    rebuilt: Final[Venv] = Venv(
-        venv.root, python=interpreter, verbose=options.verbose, backend=BackendOptions(cli=venv.backend_name)
-    )
+    backend: Final[BackendOptions] = BackendOptions(cli=venv.backend_name)
+    rebuilt: Final[Venv] = Venv(venv.root, python=interpreter, verbose=options.verbose, backend=backend)
     replace(build, force_reinstall=False).run(rebuilt)
-    return rebuilt
+    injections: Final[_RecordedInjections | None] = (
+        _RecordedInjections(
+            packages=recorded_injected,
+            pip_args=injected_pip_args,
+            main_suffix=recorded.exposure.suffix,
+            backend=backend,
+        )
+        if recorded_injected
+        else None
+    )
+    return rebuilt, injections
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _RecordedInjections:
+    packages: dict[str, PackageInfo]
+    pip_args: dict[str, list[str]]
+    main_suffix: str
+    backend: BackendOptions
 
 
 def _installed_package(venv: Venv, package_name: str) -> _InstalledPackage:

@@ -17,6 +17,7 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
+    "pipx.replay_constraints",
     "pipx.util",
     "pipx.venv",
     "pipx.wrap",
@@ -43,10 +44,17 @@ from pipx.commands.common import (
     run_post_install_actions,
 )
 from pipx.commands.transaction import marked_unfinished, preserve_venv, runs_from_venv
-from pipx.options import ExposureOptions
-from pipx.package_specifier import add_extras, get_extras, source_without_extras, with_recorded_index
+from pipx.options import ExposureOptions, InjectOptions
+from pipx.package_specifier import (
+    add_extras,
+    get_extras,
+    preserve_editable_install,
+    source_without_extras,
+    with_recorded_index,
+)
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
+from pipx.replay_constraints import pinned_constraints, verify_replayed_pins
 from pipx.result import (
     OperationData,
     OperationError,
@@ -63,9 +71,9 @@ from pipx.venv import Venv
 from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Mapping
 
-    from pipx.options import InjectOptions
+    from pipx.options import BackendOptions
     from pipx.pipx_metadata_file import PackageInfo
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
@@ -480,10 +488,124 @@ class InjectionStatus(StrEnum):
 _REQUIREMENT_COMMENT: Final[re.Pattern[str]] = re.compile(r"(^|\s+)#.*$")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReinjectOptions:
+    """Options for replaying recorded injected packages into a rebuilt environment.
+
+    :param main_suffix: the suffix recorded on the main package before the rebuild.
+    :param backend: the backend used to install the injected packages.
+    :param verbose: whether to print verbose output.
+    :param venv_name: the display name of the environment for error reporting, or None to use the directory name.
+    :param requested_cooldown: the cooldown requested by the current command for unpinned packages, or None.
+    """
+
+    main_suffix: str
+    backend: BackendOptions
+    verbose: bool
+    venv_name: str | None = None
+    requested_cooldown: int | None = None
+
+
+def repair_recorded_pip_args(venv: Venv, package: PackageInfo, given: list[str]) -> list[str]:
+    """Combine command pip arguments with a recorded package's trusted index and editable flags.
+
+    :param venv: the environment that recorded the package.
+    :param package: the recorded package metadata.
+    :param given: pip arguments passed to the current command.
+    :returns: the pip arguments to replay for the package.
+    """
+    pip_args: Final[list[str]] = with_recorded_index(given, package.pip_args, venv.root, venv.backend_name)
+    return preserve_editable_install(pip_args, package.pip_args, package.package, package_spec=package.package_or_url)
+
+
+def reinject_packages(
+    venv_dir: Path,
+    injected_packages: Mapping[str, PackageInfo],
+    injected_pip_args: Mapping[str, list[str]],
+    options: ReinjectOptions,
+) -> list[OutputMessage]:
+    """Replay recorded injected packages into a rebuilt environment.
+
+    :param venv_dir: the directory of the rebuilt environment.
+    :param injected_packages: the injected package records captured before the rebuild.
+    :param injected_pip_args: the validated pip arguments for each injected package.
+    :param options: options controlling how the injected packages are replayed.
+    :returns: output messages from the replayed injections.
+    :raises PipxError: when a recorded package spec is missing or a replayed pin or main version changes.
+    """
+    messages: Final[list[OutputMessage]] = []
+    replayed: Final[list[PackageInfo]] = []
+    display_name: Final[str] = options.venv_name or venv_dir.name
+    for injected_name, injected_package in injected_packages.items():
+        cooldown: Final[int | None] = (
+            options.requested_cooldown
+            if options.requested_cooldown is not None and not injected_package.pinned
+            else injected_package.cooldown_days
+        )
+        with pinned_constraints((*replayed, injected_package)) as replay_constraints:
+            injected: Final[OperationResult[InjectionData]] = inject_dep(
+                venv_dir,
+                injected_name,
+                _require_injected_url(injected_package, display_name),
+                InjectOptions(
+                    pip_args=injected_pip_args[injected_name],
+                    verbose=options.verbose,
+                    include_apps=injected_package.exposure.include_apps,
+                    include_dependencies=injected_package.exposure.include_dependencies,
+                    include_resources_from=injected_package.exposure.include_resources_from,
+                    force=True,
+                    # the venv was just rebuilt, and --force-reinstall would also refetch the main package by name
+                    # from the injected package's index when the injected package depends on it
+                    force_reinstall=False,
+                    with_suffix=injected_package.exposure.suffix == options.main_suffix,
+                    backend=options.backend,
+                    cooldown_days=cooldown,
+                    pinned=injected_package.pinned,
+                    emit_output=False,
+                ),
+                inherit_cooldown=False,
+                replay_constraints=replay_constraints,
+            )
+        messages.extend(injected.messages)
+        replayed.append(injected_package)
+    if any(package.pinned for package in injected_packages.values()):
+        rebuilt: Final[Venv] = Venv(venv_dir, verbose=options.verbose, backend=options.backend)
+        verify_rebuilt_main_version(rebuilt)
+        verify_replayed_pins(rebuilt, injected_packages.values())
+    return messages
+
+
+def _require_injected_url(injected_package: PackageInfo, venv_name: str) -> str:
+    # the record types package_or_url as optional, though rebuild metadata always carries it
+    if injected_package.package_or_url is None:
+        msg: Final[str] = (
+            f"Internal Error injecting package {redact_url_credentials(str(injected_package))} into {venv_name}"
+        )
+        raise PipxError(msg)
+    return injected_package.package_or_url
+
+
+def verify_rebuilt_main_version(venv: Venv) -> None:
+    """Ensure replaying injected packages did not alter the main package's installed version.
+
+    :param venv: the rebuilt environment to inspect.
+    :raises PipxError: when the installed version of the main package no longer matches its recorded version.
+    """
+    expected: Final[str | None] = venv.pipx_metadata.main_package.package_version
+    actual: Final[str | None] = venv.get_venv_metadata_for_package(venv.main_package_name, set()).package_version
+    if actual != expected:
+        msg = f"Reinjecting packages changed {venv.main_package_name} from {expected} to {actual}."
+        raise PipxError(msg)
+
+
 __all__ = [
     "InjectionData",
     "InjectionPackage",
     "InjectionStatus",
+    "ReinjectOptions",
     "inject",
     "inject_dep",
+    "reinject_packages",
+    "repair_recorded_pip_args",
+    "verify_rebuilt_main_version",
 ]
