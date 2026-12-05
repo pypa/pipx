@@ -196,6 +196,11 @@ virtual environment, or, on Unix, can be changed by another account through the 
 ``--python`` to pick one yourself.
 Group write permissions count here, as they do for :doc:`recorded installer options <metadata>`.
 
+When restoring a new environment with a recorded interpreter, an incompatible ``Requires-Python`` constraint makes
+the restore fail. Pass ``--python`` with a compatible interpreter to override the snapshot for a new environment.
+When you pass ``--force``, pipx keeps the existing environment's interpreter. To switch it first, use
+``pipx reinstall PACKAGE --python INTERPRETER``.
+
 Up to eight environments install at once, with their output printed in snapshot order:
 
 .. code-block:: console

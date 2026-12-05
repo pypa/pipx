@@ -138,7 +138,7 @@ def test_upgrade_all_updates_current_cooldowns(
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_all_does_not_add_cooldown_to_current_package_with_upload_cutoff(
-    empty_project_wheel: Path, mocker: MockerFixture
+    package_cache_dir: Path, mocker: MockerFixture
 ) -> None:
     assert not run_pipx_cli([
         "install",
@@ -146,8 +146,8 @@ def test_upgrade_all_does_not_add_cooldown_to_current_package_with_upload_cutoff
         "pip",
         "--cooldown",
         "0",
-        "--pip-args=--uploaded-prior-to=P30D",
-        str(empty_project_wheel),
+        f'--pip-args=--no-index --find-links="{package_cache_dir}" --uploaded-prior-to=P30D',
+        "pycowsay",
     ])
     mocker.patch(
         "pipx.backends.pip.run_subprocess",
@@ -157,8 +157,8 @@ def test_upgrade_all_does_not_add_cooldown_to_current_package_with_upload_cutoff
 
     assert run_pipx_cli(["upgrade-all", "--cooldown", "7"])
 
-    package = PipxMetadata(CTX.venvs / "empty-project").main_package
-    assert (package.cooldown_days, package.pip_args) == (0, ["--uploaded-prior-to=P30D"])
+    package = PipxMetadata(CTX.venvs / "pycowsay").main_package
+    assert (package.cooldown_days, "--uploaded-prior-to=P30D" in package.pip_args) == (0, True)
 
 
 @pytest.mark.parametrize(
@@ -365,8 +365,14 @@ def test_upgrade_all_json_requested_skip(capsys: pytest.CaptureFixture[str]) -> 
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_all_json_editable_skip(capsys: pytest.CaptureFixture[str], empty_project: Path) -> None:
-    assert not run_pipx_cli(["install", "--editable", str(empty_project), "--force"])
+@pytest.mark.parametrize(
+    "editable",
+    [pytest.param(["--editable"], id="pipx-flag"), pytest.param(["--pip-args=-e"], id="raw-short")],
+)
+def test_upgrade_all_json_editable_skip(
+    capsys: pytest.CaptureFixture[str], empty_project: Path, editable: list[str]
+) -> None:
+    assert not run_pipx_cli(["install", *editable, str(empty_project), "--force"])
     capsys.readouterr()
 
     assert not run_pipx_cli(["upgrade-all", "--output", "json"])

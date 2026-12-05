@@ -82,9 +82,13 @@ def test_create_venv_keeps_requirements_out_of_shared_libs(
         autospec=True,
         return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
     )
+    mocker.patch(
+        "pipx.backends.pip.get_site_packages", autospec=True, return_value=[tmp_path / "venv" / "site-packages"]
+    )
+    mocker.patch("pipx.backends.pip.write_shared_pth", autospec=True)
 
     PipBackend().create_venv(
-        tmp_path / "venv", python=sys.executable, venv_args=[], pip_args=pip_args, include_pip=True, verbose=False
+        tmp_path / "venv", python=sys.executable, venv_args=[], pip_args=pip_args, include_pip=False, verbose=False
     )
 
     assert create.call_args.kwargs["pip_args"] == shared_pip_args
@@ -472,6 +476,72 @@ def test_shared_libs_upgrade_enforces_pip_floor(upgrade_subprocess: MockType) ->
     )
 
 
+@pytest.mark.parametrize("action", [pytest.param("create", id="reuse"), pytest.param("upgrade", id="upgrade")])
+def test_shared_libs_will_not_use_an_outdated_pip_to_repair_itself(action: str, upgrade_subprocess: MockType) -> None:
+    (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-24.0.dist-info").mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n", encoding="utf-8")
+
+    with pytest.raises(PipxError) as error:
+        getattr(shared_libs.SHARED_LIBS, action)(pip_args=[], verbose=False)
+
+    assert "must be at least version 26.2.2." in error.value.raw_message
+    assert [call.args[0][1:] for call in upgrade_subprocess.call_args_list] == [
+        ["-c", "from pip._internal.cli.main import main"],
+        ["-I", "-m", "ensurepip", "--version"],
+    ]
+
+
+@pytest.fixture
+def app_with_outdated_shared_pip(
+    pipx_ultra_temp_env: None,  # ruff:ignore[unused-function-argument]  # install in a fresh shared environment
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
+    (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-24.0.dist-info").mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n", encoding="utf-8")
+
+
+@pytest.fixture(params=[pytest.param(False, id="missing-launcher"), pytest.param(True, id="new-root")])
+def unavailable_shared_pip(
+    request: pytest.FixtureRequest,
+    app_with_outdated_shared_pip: None,  # ruff:ignore[unused-function-argument]  # initialize the app first
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if request.param:
+        monkeypatch.setattr(paths, "OVERRIDE_PIPX_SHARED_LIBS", shared_libs.SHARED_LIBS.root.with_name("new-shared"))
+    else:
+        shared_libs.SHARED_LIBS.pip_path.unlink()
+        mocker.patch.object(
+            type(shared_libs.SHARED_LIBS), "is_valid", new_callable=mocker.PropertyMock, return_value=False
+        )
+
+
+@pytest.mark.usefixtures("unavailable_shared_pip")
+def test_runpip_checks_the_recorded_shared_pip_if_the_configured_one_is_unavailable(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    installer: Final[MockType] = mocker.patch.object(PipBackend, "run_raw_pip", autospec=True)
+    capsys.readouterr()
+
+    assert run_pipx_cli(["runpip", "pycowsay", "list"]) == 1
+
+    assert "must be at least version 26.2.2." in " ".join(capsys.readouterr().err.split())
+    installer.assert_not_called()
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("app_with_outdated_shared_pip")
+def test_reinstall_can_switch_to_uv_with_outdated_shared_pip(mocker: MockerFixture) -> None:
+    upgrade: Final[MockType] = mocker.patch.object(
+        type(shared_libs.SHARED_LIBS), "upgrade", autospec=True, side_effect=PipxError("cannot repair shared pip")
+    )
+
+    assert not run_pipx_cli(["reinstall", "--backend", "uv", "pycowsay"])
+
+    assert Venv(paths.CTX.venvs / "pycowsay").backend_name == "uv"
+    upgrade.assert_not_called()
+
+
 @pytest.fixture
 # The dependency creates a fresh shared-library environment first.
 def upgrade_subprocess(pipx_ultra_temp_env: None, mocker: MockerFixture) -> MockType:  # ruff:ignore[unused-function-argument]
@@ -502,6 +572,8 @@ def test_shared_libs_upgrade_resolves_relative_cert_against_cwd(
 
 @pytest.mark.usefixtures("shared_pip_layout")
 def test_shared_libs_upgrade_serializes_concurrent_calls(mocker: MockerFixture) -> None:
+    (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-26.2.2.dist-info").mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 26.2.2\n", encoding="utf-8")
     first_started: Final[Event] = Event()
     release_first: Final[Event] = Event()
     second_started: Final[Event] = Event()
@@ -637,6 +709,20 @@ def test_shared_libs_upgrade_under_cooldown_filters_by_upload_time(
     assert [call.args[0][5:] for call in upgrade_subprocess.call_args_list] == [
         ["install", "--upgrade", *expected_args, "pip >= 26.2.2"]
     ]
+
+
+def test_shared_bootstrap_with_capable_bundled_pip_keeps_the_explicit_cutoff(mocker: MockerFixture) -> None:
+    installer: Final[MockType] = mocker.patch.object(type(shared_libs.SHARED_LIBS), "_run_pip_install", autospec=True)
+    args: Final[list[str]] = ["--force-reinstall", "--uploaded-prior-to=P30D"]
+    bundled: Final[str] = "pip-26.1-py3-none-any.whl"
+
+    shared_libs.SHARED_LIBS._install_pip(  # ruff:ignore[private-member-access]  # pass a specific bundled wheel
+        pip_args=args, verbose=True, raises=True, pythonpath=bundled
+    )
+
+    installer.assert_called_once_with(
+        shared_libs.SHARED_LIBS, args, "pip >= 26.2.2", verbose=True, raises=True, pythonpath=bundled
+    )
 
 
 def test_parallel_outdated_checks_keep_shared_pip_cooldown(

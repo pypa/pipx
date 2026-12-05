@@ -19,6 +19,9 @@ afford to lag the newest version.
 pipx translates one policy for both backends: `pip <https://pip.pypa.io/>`__ receives ``--uploaded-prior-to P7D`` and
 `uv <https://github.com/astral-sh/uv>`__ receives ``--exclude-newer P7D``.
 
+When uv runs a local script, pipx requires the script's inline settings to leave package and index upload cutoffs
+unset. Remove those cutoffs to use a positive pipx cooldown.
+
 Under the pip backend the cooldown also covers the shared pip that pipx installs or refreshes during the command. A new
 shared environment starts from the oldest pip pipx supports, then upgrades only to a release older than the cooldown;
 when none is, or the index publishes no upload times, pipx keeps that oldest pip. The metadata value in the table below
@@ -61,8 +64,9 @@ Put the export in your shell profile to make it stick across sessions. pipx has 
       - ``cooldown_days`` in the environment's metadata
       - The value the environment's last install recorded. See :doc:`Metadata <../reference/metadata>`.
 
-A locked install ignores all three: ``pylock.toml`` already pins every version. Passing ``--cooldown`` together with
-``--lock`` errors, while ``PIPX_COOLDOWN`` yields and the install proceeds.
+While ``pylock.toml`` pins every version, the installer skips the cooldown. Passing ``--cooldown`` together with
+``--lock`` is an error. Locking an existing environment keeps its recorded cooldown so that it applies again if the
+lock is removed.
 
 **********
  Verify it

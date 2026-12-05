@@ -39,6 +39,7 @@ from pipx.backends.registry import assert_not_pip_under_uv
 from pipx.commands.common import (
     get_expected_venv_resource_paths,
     package_name_from_spec,
+    remove_stale_venv_resources,
     run_post_install_actions,
 )
 from pipx.commands.transaction import marked_unfinished, preserve_venv, runs_from_venv
@@ -75,6 +76,8 @@ def inject(
     package_specs: Iterable[str],
     requirement_files: Iterable[str],
     options: InjectOptions,
+    *,
+    replay_constraints: Path | None = None,
 ) -> OperationResult[InjectionData]:
     """Inject packages into an environment.
 
@@ -82,6 +85,7 @@ def inject(
     :param package_specs: the package specs to inject.
     :param requirement_files: the requirement files whose packages are injected too.
     :param options: the options of the injection.
+    :param replay_constraints: temporary version constraints for a pinned replay.
     :returns: the result of the injection.
     :raises PipxError: when a requirements file cannot be opened or decoded.
     """
@@ -115,7 +119,9 @@ def inject(
     skipped: Final[list[_InjectionSkip]] = []
     for dependency in packages:
         try:
-            result: OperationResult[InjectionData] = inject_dep(venv_dir, None, dependency, dependency_options)
+            result: OperationResult[InjectionData] = inject_dep(
+                venv_dir, None, dependency, dependency_options, replay_constraints=replay_constraints
+            )
         except PipxError as error:
             errors.append(
                 OperationError(
@@ -186,13 +192,14 @@ class InjectionData(OperationData):
     skipped: tuple[_InjectionSkip, ...]
 
 
-def inject_dep(
+def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown inheritance and transient constraints
     venv_dir: Path,
     package_name: str | None,
     package_spec: str,
     options: InjectOptions,
     *,
     inherit_cooldown: bool = True,
+    replay_constraints: Path | None = None,
 ) -> OperationResult[InjectionData]:
     """Inject one package into an environment.
 
@@ -201,6 +208,7 @@ def inject_dep(
     :param package_spec: the package spec to inject.
     :param options: the options of the injection.
     :param inherit_cooldown: whether to use the installed package's policy when no cooldown is supplied.
+    :param replay_constraints: temporary version constraints for a pinned replay.
     :returns: the result of the injection.
     :raises PipxError: when the environment does not exist, has no pipx metadata or is locked.
     """
@@ -212,7 +220,6 @@ def inject_dep(
         if inherit_cooldown and options.cooldown_days is None
         else options.cooldown_days
     )
-    venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
 
     # the spec can be anything pip installs, such as a VCS URL or an archive, so only resolving it gives the name
     if package_name is None:
@@ -225,6 +232,13 @@ def inject_dep(
             cooldown_days=cooldown_days,
         )
 
+    normalized_name: Final[str] = canonicalize_name(package_name)
+    is_main_package: Final[bool] = normalized_name == canonicalize_name(venv.main_package_name)
+    injections: Final[dict[str, PackageInfo]] = venv.pipx_metadata.injected_packages
+    if not is_main_package and options.pinned is None and package_name not in injections:
+        # A wheel can use its declared name where a requirement uses the normalized name.
+        package_name = next((name for name in injections if canonicalize_name(name) == normalized_name), package_name)
+
     if (
         inherit_cooldown
         and options.cooldown_days is None
@@ -233,14 +247,13 @@ def inject_dep(
         cooldown_days = recorded_package.cooldown_days
 
     # as at install: pip in a uv venv works for `pipx run` but breaks anyone reaching for the venv's missing pip
-    assert_not_pip_under_uv(canonicalize_name(package_name), venv.backend_name)
+    assert_not_pip_under_uv(normalized_name, venv.backend_name)
 
-    is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
     already_installed: Final[bool] = not options.force and venv.has_package(package_name)
     main_spec: Final[str | None] = (
         _main_spec_with_extras(venv, package_spec) if already_installed and is_main_package else None
     )
-    if already_installed and main_spec is None:
+    if already_installed and main_spec is None and options.pinned is not True:
         _LOGGER.info("Package %s is already installed", package_name)
         return _finish_inject(
             OperationResult(
@@ -264,7 +277,11 @@ def inject_dep(
             emit_output=options.emit_output,
         )
 
-    return _install_into(venv, package_name, main_spec or package_spec, cooldown_days, options)
+    venv.validate_pip_cutoff(options.pip_args, cooldown_days)
+    venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
+    return _install_into(
+        venv, package_name, main_spec or package_spec, replace(options, cooldown_days=cooldown_days), replay_constraints
+    )
 
 
 def _open_injection_target(venv_dir: Path, package_spec: str, options: InjectOptions) -> Venv:
@@ -324,8 +341,8 @@ def _install_into(
     venv: Venv,
     package_name: str,
     package_spec: str,
-    cooldown_days: int | None,
     options: InjectOptions,
+    replay_constraints: Path | None,
 ) -> OperationResult[InjectionData]:
     venv_dir: Final[Path] = venv.root
     is_main_package: Final[bool] = canonicalize_name(package_name) == canonicalize_name(venv.main_package_name)
@@ -353,12 +370,20 @@ def _install_into(
         else None
     )
     previous_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, CTX.bin_dir, CTX.man_dir)
+    was_exposed: Final[bool] = (
+        venv.pipx_metadata.exposure_enabled
+        and (recorded := venv.package_metadata.get(package_name)) is not None
+        and recorded.exposure.include_apps
+    )
     messages: Final[list[OutputMessage]] = []
     # like install, a package without the apps --include-apps asked for leaves the venv as it was
     with (
         preserve_venv(
             venv_dir,
-            enabled=exposure.include_apps or bool(exposure.include_resources_from) or runs_from_venv(venv_dir),
+            enabled=was_exposed
+            or exposure.include_apps
+            or bool(exposure.include_resources_from)
+            or runs_from_venv(venv_dir),
         ),
         marked_unfinished(venv_dir),
     ):
@@ -366,11 +391,12 @@ def _install_into(
             venv.install_package,
             package_or_url=package_spec,
             pip_args=pip_args,
+            replay_constraints=replay_constraints,
             install_only_pip_args=reinstall_args,
             exposure=exposure,
             is_main_package=is_main_package,
             pinned=main_package.pinned if is_main_package else options.pinned,
-            cooldown_days=cooldown_days,
+            cooldown_days=options.cooldown_days,
         )
         try:
             install(package_name)
@@ -390,6 +416,8 @@ def _install_into(
                     previous_resource_paths=previous_resource_paths,
                 ),
             )
+        elif was_exposed:
+            remove_stale_venv_resources(previous_resource_paths, venv, CTX.bin_dir, CTX.man_dir)
 
     if is_main_package:
         messages.append(OutputMessage(text=f"  updated package {BOLD(package_name)} in venv {BOLD(venv.name)}"))

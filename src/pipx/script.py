@@ -199,8 +199,7 @@ def download_script(url: str) -> str:
     try:
         _reject_http_credentials(url)
         with _urlopen(url, timeout=30) as response:
-            data: Final[bytes] = response.read(_MAX_SCRIPT_BYTES + 1)
-            _reject_incomplete_script(url, response, data)
+            data: Final[bytes] = _read_script_response(url, response)
             # Python reads a byte order mark at the start of a source file as an encoding marker; the script's text
             # must not carry it, as ``python -c`` rejects it as a character
             return data.decode(response.headers.get_content_charset() or "utf-8").removeprefix("\ufeff")
@@ -224,7 +223,9 @@ def _reject_http_credentials(url: str) -> None:
         raise PipxError(msg)
 
 
-def _urlopen(url: str, *, timeout: float) -> HTTPResponse | addinfourl:
+def _urlopen(  # simplint: ignore[single-caller-helper]  # tests replace this transport to exercise download behavior
+    url: str, *, timeout: float
+) -> HTTPResponse | addinfourl:
     from urllib.request import build_opener  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
 
     return build_opener(_redirect_handler()).open(url, timeout=timeout)
@@ -282,15 +283,24 @@ def _reject_redirect(source_url: str, target_url: str) -> None:
         raise PipxError(msg)
 
 
-def _reject_incomplete_script(url: str, response: HTTPResponse | addinfourl, data: bytes) -> None:
-    if len(data) > _MAX_SCRIPT_BYTES:
-        msg = f"Script {redact_url_credentials(url)} is larger than {_MAX_SCRIPT_BYTES} bytes; refusing to download it."
+def _read_script_response(url: str, response: HTTPResponse | addinfourl) -> bytes:
+    from http.client import HTTPResponse  # ruff:ignore[import-outside-top-level]  # slows startup
+
+    # A closed connection cannot distinguish a complete script from an interrupted download.
+    if isinstance(response, HTTPResponse) and response.length is None and not response.chunked:
+        msg = f"Script {redact_url_credentials(url)} must be served with a Content-Length or chunked transfer encoding."
+        raise PipxError(msg)
+    max_script_bytes: Final[int] = 10 * 1024 * 1024
+    data: Final[bytes] = response.read(max_script_bytes + 1)
+    if len(data) > max_script_bytes:
+        msg = f"Script {redact_url_credentials(url)} is larger than {max_script_bytes} bytes; refusing to download it."
         raise PipxError(msg)
     # read(amt) returns a body cut short of its Content-Length without raising (python/cpython#115997) and leaves the
     # missing byte count in length, which file:// responses lack; a script missing its tail can still run halfway
     if missing := getattr(response, "length", None):
         msg = f"Script {redact_url_credentials(url)} ended {missing} bytes short of its Content-Length."
         raise PipxError(msg)
+    return data
 
 
 def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
@@ -341,10 +351,17 @@ def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
         raise PipxError(msg) from None
 
     tool: Final[JsonValue] = raw.get("tool")
+    uv: Final[JsonValue] = tool.get("uv") if isinstance(tool, dict) else None
+    indexes: Final[JsonValue] = uv.get("index") if isinstance(uv, dict) else None
+    index_cutoffs: Final[bool] = isinstance(indexes, list) and any(
+        isinstance(index, dict) and ("exclude-newer" in index or bool(index.get("exclude-newer-package")))
+        for index in indexes
+    )
     return ScriptMetadata(
         dependencies=tuple(normalized),
         requires_python=_normalize_requires_python(raw.get("requires-python")),
         has_uv_settings=isinstance(tool, dict) and "uv" in tool,
+        has_uv_cutoff_overrides=index_cutoffs or (isinstance(uv, dict) and bool(uv.get("exclude-newer-package"))),
     )
 
 
@@ -355,11 +372,13 @@ class ScriptMetadata:
     :param dependencies: the requirements the script declares.
     :param requires_python: the Python version the script requires, or None.
     :param has_uv_settings: whether the script declares inline uv settings.
+    :param has_uv_cutoff_overrides: whether uv can apply an inline upload cutoff to a package or index.
     """
 
     dependencies: tuple[str, ...]
     requires_python: str | None
     has_uv_settings: bool = False
+    has_uv_cutoff_overrides: bool = False
 
 
 def _normalize_requires_python(value: JsonValue) -> str | None:
@@ -447,11 +466,6 @@ def _digest(data: bytes) -> str:
     import hashlib  # ruff:ignore[import-outside-top-level]  # loads OpenSSL, slows startup
 
     return base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-
-
-# a PEP 723 script larger than this is almost certainly the wrong URL; bound the read so a stalled or huge response
-# cannot hang pipx or exhaust memory
-_MAX_SCRIPT_BYTES: Final[int] = 10 * 1024 * 1024
 
 
 __all__ = [

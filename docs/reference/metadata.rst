@@ -78,7 +78,7 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
 
         Options naming a one-shot input or an output location (``-r``/``--requirement``,
         ``--requirements-from-script``, ``--group``, ``--report``, ``--log``, ``--log-file``, ``--local-log``,
-        ``--cache-dir``, ``-t``/``--target``, ``--prefix``, ``--root`` and ``--src``) apply only to the command they
+        ``--cache-dir``, ``-t``/``--target``, ``--prefix``, ``--root``, ``--user`` and ``--src``) apply only to the command they
         were given on, so pipx neither stores nor replays them. An abbreviation the current pip finds ambiguous but an
         older pip reads as one of these, such as ``--requirem`` before pip added ``--requirements-from-script``, counts
         as that option, and one that could name a source option goes through the replay check below. An abbreviation

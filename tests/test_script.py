@@ -17,6 +17,7 @@ import pytest
 
 from harness import SKIP_IF_WINDOWS, run_pipx_cli
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.script import (
     ScriptMetadata,
@@ -470,6 +471,8 @@ def urlopen(mocker: MockerFixture) -> MockType:
     response: Final[MockType] = mocker.create_autospec(HTTPResponse, instance=True)
     response.__enter__.return_value = response
     response.headers = mocker.create_autospec(Message, instance=True)
+    response.chunked = False
+    response.length = 0
     return mocker.patch("pipx.script._urlopen", return_value=response, autospec=True)
 
 
@@ -510,12 +513,24 @@ def test_download_script_bounds_the_response_size(urlopen: MockType) -> None:
 
 def test_download_script_bounds_the_wait(urlopen: MockType) -> None:
     urlopen.return_value.configure_mock(
-        length=None, **{"read.return_value": b"print('hi')\n", "headers.get_content_charset.return_value": "utf-8"}
+        length=None,
+        chunked=True,
+        **{"read.return_value": b"print('hi')\n", "headers.get_content_charset.return_value": "utf-8"},
     )
 
     download_script("https://example.invalid/app.py")
 
     assert urlopen.call_args.kwargs["timeout"] == 30
+
+
+def test_download_script_requires_http_body_framing(urlopen: MockType) -> None:
+    urlopen.return_value.length = None
+
+    with pytest.raises(PipxError) as error:
+        download_script("https://example.invalid/app.py")
+
+    assert "must be served with a Content-Length or chunked transfer encoding" in error.value.raw_message
+    urlopen.return_value.read.assert_not_called()
 
 
 def test_read_script_metadata_invalid_requirement_hides_url_credentials() -> None:
@@ -541,9 +556,10 @@ def test_read_script_metadata_invalid_requirement_hides_url_credentials() -> Non
 def test_download_script_reports_decode_failure(
     urlopen: MockType, body: bytes, charset: str, cause: type[Exception]
 ) -> None:
-    urlopen.return_value.configure_mock(
-        length=None, **{"read.return_value": body, "headers.get_content_charset.return_value": charset}
-    )
+    urlopen.return_value.configure_mock(**{
+        "read.return_value": body,
+        "headers.get_content_charset.return_value": charset,
+    })
 
     with pytest.raises(PipxError, match=r"^Unable to read script https://example\.invalid/app\.py: ") as error:
         download_script("https://example.invalid/app.py")
@@ -639,6 +655,32 @@ def test_installable_script_reports_unreadable_local_script(tmp_path: Path) -> N
     finally:
         script.chmod(0o600)
     assert isinstance(error.value.__cause__, PermissionError)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_local_script_records_its_resolved_path(inline_script: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(inline_script.parent)
+    assert not run_pipx_cli(["install", inline_script.name])
+
+    assert not run_pipx_cli(["install", "--upgrade", inline_script.name])
+
+    assert PipxMetadata(CTX.venvs / "hello").main_package.package_or_url == str(inline_script.resolve())
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_local_script_preserves_a_symlink_app_name(
+    inline_script: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(inline_script.parent)
+    assert not run_pipx_cli(["install", inline_script.name])
+    inline_script.symlink_to(inline_script.rename(inline_script.with_name("implementation.py")))
+
+    assert not run_pipx_cli(["install", "--upgrade", inline_script.name])
+    monkeypatch.chdir(inline_script.parent.parent)
+
+    assert not run_pipx_cli(["upgrade", "hello"])
+    assert PipxMetadata(CTX.venvs / "hello").main_package.package_or_url == str(inline_script.absolute())
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
