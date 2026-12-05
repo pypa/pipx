@@ -571,7 +571,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param cooldown_days: the requested cooldown.
         :raises PipxError: when pip would combine two cutoffs.
         """
-        if self.backend_name == "pip":
+        if self._backend.name == "pip":
             assert_single_pip_cutoff(pip_args, cooldown_days)
 
     def _local_source_records(self) -> dict[Path, tuple[int, int, int, int]]:
@@ -837,7 +837,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         :param cooldown_days: the requested cooldown or None to preserve each package's setting.
         :raises PipxError: when a pip upgrade would combine both cutoff settings.
         """
-        if self.backend_name != "pip":
+        if self._backend.name != "pip":
             return
         for name, pip_args in pip_args_by_package.items():
             package: Final[PackageInfo] = self.package_metadata[name]
