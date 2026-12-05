@@ -1071,6 +1071,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             else package_spec
         )
         with animate(f"upgrading {package_descr}", do_animation=self.do_animation), self.pipx_metadata.preserved():
+            pip_args = absolute_path_pip_args(pip_args, Path.cwd())
             process: Final[CompletedProcess[str]] = self.backend.install(
                 venv_root=self.root,
                 venv_python=self._installer_python,
