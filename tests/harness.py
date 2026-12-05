@@ -265,12 +265,14 @@ def write_wheel(
     *,
     module_code: str = "",
     provides_extra: tuple[str, ...] = (),
+    requires_python: str = "",
 ) -> Path:
     dist_info: Final[str] = f"{name}-{version}.dist-info"
     members: Final[dict[str, str]] = {
         f"{name}.py": f"{module_code}VERSION = {version!r}\n",
         f"{dist_info}/METADATA": "".join([
             f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            f"Requires-Python: {requires_python}\n" if requires_python else "",
             *(f"Requires-Dist: {requirement}\n" for requirement in requires),
             *(f"Provides-Extra: {extra}\n" for extra in provides_extra),
         ]),

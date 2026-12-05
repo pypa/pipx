@@ -550,6 +550,32 @@ def test_python_fallback_restores_environment_after_missing_injection(
     assert all((CTX.bin_dir / app_name(name)).is_file() for name in ("needs-older", "plugin"))
 
 
+def test_python_fallback_rolls_back_an_incompatible_pinned_injection(
+    make_needs_project: Callable[[str], Path],
+    older_python: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    current: Final[str] = f"{sys.version_info.major}.{sys.version_info.minor}"
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires_python=f">={current}")
+    assert not run_pipx_cli(["inject", "needs-older", str(plugin), "--pip-args=--ignore-requires-python"])
+    assert not run_pipx_cli(["pin", "needs-older", "--injected-only"])
+    venv: Final[Path] = CTX.venvs / "needs-older"
+    metadata: Final[Path] = venv / "pipx_metadata.json"
+    original: Final[bytes] = metadata.read_bytes()
+    make_needs_project(f"<{current}")
+
+    assert run_pipx_cli(["install", "--force", str(project)])
+
+    assert f"Cannot restore plugin in needs-older: it needs Python >={current}." in capsys.readouterr().err
+    installed = Venv(venv).get_venv_metadata_for_package("plugin", set())
+    assert (metadata.read_bytes(), installed.package_version, installed.unsupported_python) == (original, "1.0", None)
+
+
 def test_forced_python_fallback_keeps_another_environments_launcher(
     make_needs_project: Callable[[str], Path], older_python: str, mocker: MockerFixture, tmp_path: Path
 ) -> None:
