@@ -501,6 +501,27 @@ def test_add_extras_local_path(tmp_path: Path) -> None:
     ("pip_args", "index_args", "expected"),
     [
         pytest.param(
+            ["--project", "/workspace", "--allow-insecure-host=old", "--keyring-provider=disabled", "--", "operand"],
+            ["--trusted-host", "new", "--trusted-host=another"],
+            [
+                "--project",
+                "/workspace",
+                "--keyring-provider=disabled",
+                "--trusted-host",
+                "new",
+                "--trusted-host=another",
+                "--",
+                "operand",
+            ],
+            id="replace-connection-option-by-alias",
+        ),
+        pytest.param(
+            ["--index-url=old", "--keyring-provider", "disabled"],
+            ["--project=/workspace", "--keyring-provider=subprocess"],
+            ["--project=/workspace", "--keyring-provider=subprocess"],
+            id="project-selects-sources",
+        ),
+        pytest.param(
             ["--no-cache-dir", "--index-url", "https://old.example/simple", "--pre"],
             ["--find-links", "/wheels"],
             ["--no-cache-dir", "--pre", "--find-links", "/wheels"],
@@ -521,6 +542,11 @@ def test_add_extras_local_path(tmp_path: Path) -> None:
 )
 def test_replace_index_options(pip_args: list[str], index_args: list[str], expected: list[str]) -> None:
     assert replace_index_options(pip_args, index_args) == expected
+
+
+def test_connection_option_rejects_an_incomplete_recorded_source() -> None:
+    with pytest.raises(PipxError, match="Missing value for '--find-links' in --pip-args"):
+        replace_index_options(["--index-url=old", "--find-links"], ["--keyring-provider=disabled"])
 
 
 def test_replacing_recorded_index_keeps_a_delimiter_value_and_positional_tail() -> None:

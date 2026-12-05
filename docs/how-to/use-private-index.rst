@@ -27,13 +27,16 @@ later ``pipx upgrade``, ``pipx upgrade-all``, ``pipx install --upgrade`` or ``pi
 recorded arguments, but move the package to another index only when they select a new default index (such as
 ``--index-url`` or uv's ``--default-index``) or pass ``--no-index``. Otherwise pipx keeps the recorded index options
 ahead of the new arguments, except any option the command gives again. For example,
-``pipx upgrade --pip-args=--no-cache-dir my-package`` still asks your index. A ``pipx runpip <venv> install`` that
-reinstalls the main package with index options (``--index-url``,
-``--extra-index-url``, ``--find-links``, ``--trusted-host``, ``--no-index``, or uv's ``--default-index``, ``--index``,
-``--index-strategy``, ``--allow-insecure-host``, ``--keyring-provider``) replaces the recorded ones with them; without
-index options the record stays. pipx resolves a relative ``--find-links`` (``-f``) path against the directory you ran
-``runpip`` from and records the absolute path, so after ``pipx runpip my-package install --no-index -f ./wheels
-my-package`` a later upgrade or reinstall reads the same ``wheels`` directory from wherever you start it.
+``pipx upgrade --pip-args=--no-cache-dir my-package`` still asks your index.
+
+When ``pipx runpip <venv> install`` replaces a managed package, selecting a source replaces the entire set of recorded
+index options with those from this command. This includes index URLs, ``--find-links``, ``--no-index``, and uv's
+``--project``, ``--directory``, ``--config-file``, and ``--no-config``. Passing only a trusted host, keyring provider, or
+uv index strategy updates those settings and keeps the recorded sources.
+
+pipx resolves a relative ``--find-links`` (``-f``) path against the directory you ran ``runpip`` from and records the
+absolute path. After ``pipx runpip my-package install --no-index -f ./wheels my-package``, a later upgrade or reinstall
+reads the same ``wheels`` directory from wherever you start it.
 
 With pip, ``pipx list --outdated`` and the update check in ``pipx upgrade-all`` use the same proxy, certificate,
 timeout, and retry options as the upgrade. If you pass a relative certificate path to ``upgrade-all``, pipx resolves

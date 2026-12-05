@@ -374,6 +374,48 @@ def test_runpip_install_records_index_options(
     assert PipxMetadata(CTX.venvs / "empty-project").main_package.pip_args == fill(expected)
 
 
+@pytest.mark.parametrize(
+    ("backend", "connection"),
+    [
+        pytest.param("pip", ("--trusted-host", "index.example"), id="trusted-host"),
+        pytest.param("pip", ("--keyring-provider", "disabled"), id="keyring"),
+        pytest.param("uv", ("--index-strategy", "first-index"), id="strategy"),
+        pytest.param("uv", ("--allow-insecure-host", "index.example"), id="allow-host"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_connection_options_keep_wheelhouse_for_reinstall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, connection: tuple[str, str]
+) -> None:
+    wheelhouse: Final[Path] = tmp_path / "wheelhouse"
+    write_wheel(wheelhouse, "recordedsource", "1.0")
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        f"--pip-args=--find-links {wheelhouse.as_uri()}",
+        "recordedsource",
+    ])
+    with monkeypatch.context() as env:
+        env.setenv("PIP_FIND_LINKS", wheelhouse.as_uri())
+        env.setenv("UV_FIND_LINKS", wheelhouse.as_uri())
+        assert not run_pipx_cli([
+            "runpip",
+            "recordedsource",
+            "install",
+            "--force-reinstall",
+            *connection,
+            "recordedsource",
+        ])
+
+    assert PipxMetadata(CTX.venvs / "recordedsource").main_package.pip_args == [
+        "--find-links",
+        wheelhouse.as_uri(),
+        *connection,
+    ]
+    assert not run_pipx_cli(["reinstall", "recordedsource"])
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_runpip_install_drops_editable_with_value_from_recorded_pip_args(empty_project_wheel: Path) -> None:
     assert not run_pipx_cli(["install", str(empty_project_wheel)])

@@ -1527,6 +1527,7 @@ def _split_index_options(
     *,
     split_short_equals: bool = True,
     replacement_index: tuple[str, ...] = (),
+    replace_only: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     # pip's and uv's spellings, since a uv environment records options as uv pip install accepts them
     options: Final[frozenset[str]] = frozenset({
@@ -1553,7 +1554,8 @@ def _split_index_options(
         if is_index and argument.value is None and argument.name not in _LONG_FLAGS:
             msg = f"Missing value for {argument.name!r} in --pip-args."
             raise PipxError(msg)
-        (index_args if is_index else other_args).extend(argument.tokens)
+        selected: Final[bool] = is_index and (replace_only is None or _index_option(argument) in replace_only)
+        (index_args if selected else other_args).extend(argument.tokens)
     return index_args, [*other_args, *replacement_index, *operands]
 
 
@@ -1678,13 +1680,21 @@ def _preinstall_local_source(spec: str) -> Path | None:
 
 
 def replace_index_options(pip_args: list[str], index_args: list[str]) -> list[str]:
-    """Replace the index options of pip arguments with other ones.
+    """Record a new index selection or update connection options for the recorded indexes.
 
     :param pip_args: the pip arguments.
     :param index_args: the index options to use instead.
     :returns: the pip arguments with the new index options.
     """
-    return _split_index_options(pip_args, _UV_CONFIG_OPTIONS, replacement_index=tuple(index_args))[1]
+    given: Final[set[str]] = {_index_option(argument) for argument in _parse_pip_args(index_args)}
+    return _split_index_options(
+        pip_args,
+        _UV_CONFIG_OPTIONS,
+        replacement_index=tuple(index_args),
+        replace_only=given
+        if given and given <= {"--allow-insecure-host", "--index-strategy", "--keyring-provider"}
+        else None,
+    )[1]
 
 
 def drop_main_editable(pip_args: list[str]) -> list[str]:
