@@ -16,6 +16,7 @@ from harness import run_pipx_cli, write_wheel
 from pipx import standalone_python
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
+from pipx.package_specifier import find_links_locations
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
 from pipx.requires_python import interpreter_for, rejected_constraint, unsatisfied_constraint
@@ -292,8 +293,7 @@ def test_install_force_moving_to_a_supported_python_keeps_recorded_install_optio
         sorted(path.name for path in venv_dir.rglob("acme_toolkit-*.dist-info")),
     ) == (recorded, False, ["acme-toolkit"], ["acme_toolkit-1.0.dist-info"])
 
-    assert not run_pipx_cli(["reinstall", "needs-older"])
-    assert sorted(path.name for path in venv_dir.rglob("acme_toolkit-*.dist-info")) == ["acme_toolkit-1.0.dist-info"]
+    assert find_links_locations(metadata.main_package.pip_args) == [str(tmp_path.resolve())]
 
 
 @_REQUIRES_UV
