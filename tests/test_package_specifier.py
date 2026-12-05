@@ -111,8 +111,10 @@ def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: Moc
     (target := tmp_path / "project").mkdir()
     (alias := tmp_path / "checkout").symlink_to(target, target_is_directory=True)
     mocker.patch.object(Path, method, autospec=True, side_effect=PermissionError)
+    traversal = mocker.spy(package_specifier, "_path_entries")
 
     assert changeable_by_others(alias) == alias
+    assert list(traversal.spy_return) == []
 
 
 @pytest.mark.parametrize(
