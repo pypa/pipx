@@ -983,6 +983,34 @@ def test_inject_replays_editable_project(empty_project: Path, backend: str) -> N
     }
 
 
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_inject_refuses_an_unknown_managed_version(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    metadata.main_package = replace(metadata.main_package, package_version=None)
+    metadata.write()
+
+    assert run_pipx_cli(["inject", "pycowsay", str(write_wheel(tmp_path, "plugin", "1.0"))])
+
+    assert (
+        "Cannot constrain a package without a valid name and installed version"
+        in " ".join(capsys.readouterr().err.split()),
+        Venv(venv_dir).has_package("plugin"),
+    ) == (True, False)
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_inject_rolls_back_a_missing_dependency(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("helper",))
+
+    assert run_pipx_cli(["inject", "pycowsay", str(plugin), "--pip-args=--no-deps"])
+
+    assert (
+        "cannot find package 'helper' metadata" in " ".join(capsys.readouterr().err.split()),
+        Venv(CTX.venvs / "pycowsay").has_package("plugin"),
+    ) == (True, False)
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_leaves_a_shared_dependency_compatible(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_wheel(tmp_path, "helper", "1.0")
