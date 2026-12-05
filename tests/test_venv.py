@@ -417,6 +417,7 @@ def test_package_name_determination_preserves_install_error(mocker: MockerFixtur
 @pytest.mark.parametrize(
     "dist_info_dirs",
     [
+        pytest.param(["blacken-1.0.dist-info"], id="wheel-filename"),
         pytest.param(["cooltool-1.0.dist-info"], id="rewritten-metadata"),
         pytest.param(["cooltool-1.0.dist-info", "blacken-9.0.dist-info"], id="added-distribution"),
     ],
@@ -448,10 +449,20 @@ def _probe_venv(mocker: MockerFixture, site_packages: Path, listed_name: str, di
     return venv
 
 
-def test_package_name_determination_accepts_normalized_dist_info_name(mocker: MockerFixture, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("https://example.com/cool_tool-1.0-py3-none-any.whl", id="wheel"),
+        pytest.param("git+https://example.com/source.whl", id="repository"),
+        pytest.param("Cool.Tool", id="distribution"),
+    ],
+)
+def test_package_name_determination_accepts_normalized_dist_info_name(
+    mocker: MockerFixture, tmp_path: Path, spec: str
+) -> None:
     venv: Final[Venv] = _probe_venv(mocker, tmp_path, "Cool.Tool", ["cool_tool-1.0.dist-info"])
 
-    assert venv.install_package_no_deps("https://example.com/cool_tool-1.0-py3-none-any.whl", [], None) == "Cool.Tool"
+    assert venv.install_package_no_deps(spec, [], None) == "Cool.Tool"
 
 
 @pytest.mark.parametrize(

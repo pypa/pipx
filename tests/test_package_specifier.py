@@ -32,6 +32,7 @@ from pipx.package_specifier import (
     static_project_name,
     translate_pip_args,
     valid_pypi_name,
+    validate_wheel_source_name,
     wheel_project_name,
     with_editable_pip_args,
     with_installer_options,
@@ -1247,6 +1248,33 @@ def test_wheel_project_name(
     make_wheel: Callable[[dict[str, str]], Path], entries: dict[str, str], expected: str | None
 ) -> None:
     assert wheel_project_name(f"{make_wheel(entries)}[extra]") == expected
+
+
+def test_wheel_project_name_rejects_other_distribution(make_wheel: Callable[[dict[str, str]], Path]) -> None:
+    wheel: Final[Path] = make_wheel({"notes-1.dist-info/METADATA": "Name: notes\n"})
+    with pytest.raises(PipxError, match=r"wheel filename specifies 'foo-bar-x'"):
+        wheel_project_name(str(wheel))
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("sample @ https://example.org/Sample%5FTool-1-py3-none-any.whl?download=1", id="named-url"),
+        pytest.param("https://example.org/Sample_Tool-1-py3-none-any.whl#sha256=abcd", id="url-fragment"),
+        pytest.param("file:///wheels/Sample_Tool-1-py3-none-any.whl", id="file-url"),
+        pytest.param('https://example.org/Sample_Tool-1-py3-none-any.whl; python_version >= "3"', id="url-marker"),
+        pytest.param("https://example.org/Sample_Tool-1-py3-none-any.whl/", id="trailing-slash"),
+        pytest.param("https://example.org/files%2FSample_Tool-1-py3-none-any.whl%2F", id="encoded-separators"),
+    ],
+)
+def test_wheel_source_name_checks_the_requested_filename(spec: str) -> None:
+    with pytest.raises(PipxError, match=r"wheel filename specifies 'sample-tool'"):
+        validate_wheel_source_name(spec, "notes")
+
+
+def test_wheel_source_name_reports_invalid_wheel_filename() -> None:
+    with pytest.raises(PipxError, match="Invalid wheel filename"):
+        validate_wheel_source_name("https://example.org/archive.whl", "sample")
 
 
 def test_wheel_project_name_not_a_zip(tmp_path: Path) -> None:

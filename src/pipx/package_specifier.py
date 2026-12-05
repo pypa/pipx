@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Final, TypeAlias
 from functools import partial  # isort: skip
 
 from packaging.specifiers import SpecifierSet
-from packaging.utils import InvalidName, canonicalize_name
+from packaging.utils import InvalidName, InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 
 from pipx.backends import PIP, UV
 from pipx.redact import redact_url_credentials
@@ -1232,7 +1232,56 @@ def wheel_project_name(package_spec: str) -> str | None:
     except (OSError, zipfile.BadZipFile):
         return None
     # a non-ASCII header comes back as an email Header object, never a valid project name
-    return _valid_name(name) if isinstance(name, str) else None
+    if isinstance(name, str) and _valid_name(name) is not None:
+        validate_wheel_source_name(package_spec, name)
+        return name
+    return None
+
+
+def validate_wheel_source_name(package_spec: str, name: str) -> None:
+    """Check the installer-reported distribution name against the requested wheel filename.
+
+    :param package_spec: the requested package source.
+    :param name: the distribution name found in metadata.
+    :raises PipxError: when the wheel filename is invalid or names a different distribution.
+    """
+    match _parse_specifier(package_spec):
+        case _LocalPath(path=path):
+            location: Final[Path] = Path(_split_path_extras(path)[0])
+            if location.is_dir():
+                return
+            filename = location.name
+        case _Pep508(requirement=requirement):
+            if requirement.url is None:
+                return
+            filename = _url_archive_name(requirement.url)
+        case _Url(url=url):
+            filename = _url_archive_name(url)
+    if not filename.lower().endswith(".whl"):
+        return
+    try:
+        expected, _, _, _ = parse_wheel_filename(filename)
+    except InvalidWheelFilename as error:
+        raise PipxError(str(error)) from error
+    if expected != canonicalize_name(name):
+        msg = f"The wheel filename specifies {expected!r}. Its metadata declares the name {name!r}."
+        raise PipxError(msg)
+
+
+def _url_archive_name(url: str) -> str:
+    source: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(url.partition("; ")[0].strip())
+    if "+" in source.scheme:
+        return ""
+    filename: Final[str] = Path(urllib.parse.unquote(source.path).rstrip("/").rsplit("/", 1)[-1]).name
+    if source.scheme == "file" and filename.lower().endswith(".whl"):
+        from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # imports HTTP clients
+
+        path: Final[str] = (
+            f"//{source.netloc}{source.path}" if source.netloc and source.netloc.lower() != "localhost" else source.path
+        )
+        if Path(url2pathname(path)).is_dir():
+            return ""
+    return filename
 
 
 def reject_relative_snapshot_config_paths(pip_args: list[str]) -> None:
@@ -1809,6 +1858,7 @@ __all__ = [
     "uses_uv_no_cache",
     "valid_pypi_name",
     "validate_uv_local_source",
+    "validate_wheel_source_name",
     "wheel_project_name",
     "with_editable_pip_args",
     "with_installer_options",

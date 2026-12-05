@@ -73,6 +73,7 @@ from pipx.package_specifier import (
     replace_index_options,
     source_without_extras,
     valid_pypi_name,
+    validate_wheel_source_name,
     with_editable_pip_args,
     with_installer_options,
     without_editable_pip_args,
@@ -1000,6 +1001,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 """
             raise PipxError(msg)
 
+        validate_wheel_source_name(package_or_url, package_name)
         return package_name
 
     def list_installed_packages(self, *, not_required: bool = False) -> set[str]:

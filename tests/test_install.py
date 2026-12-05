@@ -1723,11 +1723,25 @@ def test_install_local_archive(
     assert f"- {app_name('repeatme')}\n" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("backend", "directory", "spec"),
+    [
+        pytest.param("pip", "source", str, id="path"),
+        pytest.param(
+            "uv",
+            "source.whl",
+            lambda project: f"real-pkg @ {project.as_uri()}",
+            id="named-file-url",
+            marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH"),
+        ),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_local_project_uses_built_name_when_backend_ignores_project_table(
-    project_ignoring_project_table: Path,
+    project_ignoring_project_table: Path, backend: str, directory: str, spec: Callable[[Path], str]
 ) -> None:
-    assert not run_pipx_cli(["install", "--backend", "pip", str(project_ignoring_project_table)])
+    project: Final[Path] = project_ignoring_project_table.rename(project_ignoring_project_table.with_name(directory))
+    assert not run_pipx_cli(["install", "--backend", backend, spec(project)])
 
     assert (
         PipxMetadata(CTX.venvs / "real-pkg").main_package.package,
@@ -1747,9 +1761,10 @@ def test_install_local_project_uses_built_name_when_backend_ignores_project_tabl
         ),
     ],
 )
+@pytest.mark.parametrize("spec", [pytest.param(str, id="path"), pytest.param(Path.as_uri, id="file-url")])
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_local_wheel_records_installer_name(
-    make_wheel: Callable[[dict[str, str]], Path], backend: str, package: str
+    make_wheel: Callable[[dict[str, str]], Path], backend: str, package: str, spec: Callable[[Path], str]
 ) -> None:
     wheel: Final[Path] = make_wheel({
         "foo_bar_x/__init__.py": "def main() -> None:\n    pass\n",
@@ -1759,7 +1774,7 @@ def test_install_local_wheel_records_installer_name(
         "foo_bar_x-1.dist-info/RECORD": "",
     })
 
-    assert not run_pipx_cli(["install", "--backend", backend, str(wheel)])
+    assert not run_pipx_cli(["install", "--backend", backend, spec(wheel)])
 
     assert (
         PipxMetadata(CTX.venvs / "foo-bar-x").main_package.package,
