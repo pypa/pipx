@@ -2111,6 +2111,42 @@ def test_preinstall_uses_relative_find_links(
     assert Venv(CTX.venvs / "pycowsay").has_package("offline-preinstall")
 
 
+@pytest.mark.parametrize(
+    ("backend", "variable"),
+    [
+        pytest.param("pip", "PIP_FIND_LINKS", id="pip"),
+        pytest.param(
+            "uv", "UV_FIND_LINKS", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_uses_relative_find_links_from_the_environment(
+    dotted_app_wheel: Path,
+    package_cache_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    backend: str,
+    variable: str,
+) -> None:
+    wheel_dir: Final[Path] = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    dotted_app_wheel.rename(wheel_dir / dotted_app_wheel.name)
+    shutil.copy(max(package_cache_dir.glob("pip-*.whl")), wheel_dir)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(variable, "./wheels")
+
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        "--pip-args=--no-index",
+        "foo-bar-x",
+    ])
+    assert (CTX.bin_dir / app_name("tool3.12")).is_file()
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_preinstall_cooldown(package_cache_dir: Path, caplog: pytest.LogCaptureFixture) -> None:
     assert not run_pipx_cli([
@@ -2602,3 +2638,23 @@ def test_install_json_failure_reports_environment_without_url_credentials(capsys
     assert run_pipx_cli(["install", "--output", "json", "--upgrade-strategy", "eager", spec])
 
     assert json.loads(capsys.readouterr().out)["errors"][0]["environment"] == redact_url_credentials(spec)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_installs_a_dependency_from_the_selected_local_workspace(
+    make_project_with_dependency: Callable[[str], Path], package_cache_dir: Path
+) -> None:
+    project: Final[Path] = make_project_with_dependency("workspace-helper")
+    wheel: Final[Path] = write_wheel(project / "dist", "workspace_helper", "2.0")
+    with (project / "pyproject.toml").open("a", encoding="utf-8") as file:
+        file.write(f'\n[tool.uv.workspace]\n[tool.uv.sources]\nworkspace-helper = {{ path = "dist/{wheel.name}" }}\n')
+
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "uv",
+        f"--pip-args=--no-index --find-links={package_cache_dir.as_uri()}",
+        str(project),
+    ])
+    assert Venv(CTX.venvs / "empty-project").has_package("workspace-helper")

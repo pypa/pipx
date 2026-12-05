@@ -67,11 +67,13 @@ from pipx.package_specifier import (
     absolute_path_pip_args,
     assert_single_pip_cutoff,
     changeable_by_others,
+    installer_source_environment,
     looks_like_requirement,
+    raw_install_index_args,
     resolve_local_path,
     split_path_extras,
     uses_uv_no_cache,
-    uv_run_index_names,
+    uv_index_names,
 )
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
@@ -456,13 +458,19 @@ def _get_temporary_venv_path(  # ruff:ignore[too-many-arguments]  # all inputs f
         if ((normalized := name.upper().replace("-", "_")).startswith(prefix) and normalized not in unkeyed)
         or normalized in tool_env
     )
+    source_dir = Path.cwd()
     if backend == UV:
+        index_options, source_dir = raw_install_index_args(pip_args, source_dir, backend=UV)
+        installer_env.extend(("index-option", option) for option in index_options)
         # uv can select a local directory ahead of its configured names.
         installer_env.extend(
             ("index-directory", str(path.resolve()))
-            for name in uv_run_index_names(pip_args)
-            if (path := Path(name)).exists()
+            for name in uv_index_names(pip_args)
+            if (path := source_dir / name).exists()
         )
+    installer_env.extend(
+        (name, value) for name, value in installer_source_environment(backend, source_dir).items() if value is not None
+    )
     # Preserve list and field boundaries so different invocations cannot reuse the same digest input. Only the truncated
     # digest leaves this function, so proxy URLs and tokens in the environment never reach the cache path or the logs.
     key: Final[bytes] = json.dumps([

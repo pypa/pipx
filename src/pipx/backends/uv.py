@@ -17,12 +17,15 @@ __lazy_modules__ = [
     "pipx.trash",
     "pipx.util",
     "subprocess",
+    "tomllib",
 ]
 
 import json
 import logging
+import os
 import re
 import subprocess
+import tomllib
 from contextlib import nullcontext
 from functools import cache
 from importlib import import_module
@@ -35,6 +38,9 @@ from pipx.backends import UV, Backend, OutdatedPackage
 from pipx.backends.pip import subprocess_post_check_handle_pip_error
 from pipx.package_specifier import (
     _parse_pip_args,  # simplint: ignore[private-import-path]  # use the recorded-option parser
+    changeable_by_others,
+    installer_source_environment,
+    uv_index_names,
 )
 from pipx.paths import CTX
 from pipx.subprocess_runner import run_subprocess, subprocess_post_check
@@ -44,6 +50,8 @@ from pipx.util import PipxError, reject_empty_index, which_on_path
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from subprocess import CompletedProcess
+
+    from pipx.result import JsonValue
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 # uv lets UV_DEFAULT_INDEX override a command-line --index-url, but not --default-index
@@ -143,12 +151,16 @@ class UvBackend(Backend):
         # shows its own spinner in place of uv's bar, and uv hides the bar under --verbose anyway. UV_PROJECT moves
         # uv's project-config search from its working directory, which can sit in a shared /tmp, to pipx's home; user
         # and system config still load. An explicit --directory selects where uv starts its search.
-        limit: Final[int] = args.index("--") if "--" in args else len(args)
-        explicit_directory: Final[bool] = any(
-            argument.name == "--directory" and argument.value for argument in _parse_pip_args(list(args[:limit]))
-        )
-        project: Final[str | None] = None if explicit_directory else str(CTX.home)
-        return {"VIRTUAL_ENV": None, "UV_NO_PROGRESS": "1", "UV_PROJECT": project}
+        explicit_directory = _uv_directory_options(args).get("--directory")
+        working_directory = explicit_directory or os.getenv("UV_WORKING_DIR") or os.getenv("UV_WORKING_DIRECTORY")
+        return {
+            **installer_source_environment(
+                UV, (Path.cwd() / working_directory).resolve() if working_directory else None
+            ),
+            "VIRTUAL_ENV": None,
+            "UV_NO_PROGRESS": "1",
+            "UV_PROJECT": None if explicit_directory else str(CTX.home),
+        }
 
     def install(  # ruff:ignore[too-many-arguments]  # Backend interface method mapping flags to uv options
         self,
@@ -177,9 +189,33 @@ class UvBackend(Backend):
         from pipx import package_specifier  # ruff:ignore[import-outside-top-level]  # uv install only
 
         reject_empty_index(pip_args)
-        for spec, _ in package_specifier.install_specs([*pip_args, *requirements]):
+        # A bare uv index can mean a configured name or a directory. Let uv choose in the caller's directory.
+        run_dir = Path.cwd() if uv_index_names(pip_args) else venv_root
+        specs = package_specifier.install_specs([*pip_args, *requirements])
+        for spec, _ in specs:
             package_specifier.validate_uv_local_source(spec)
         cmd = self._uv_pip_command("install", venv_python, verbose=verbose)
+        directories = _uv_directory_options(pip_args)
+        if "--no-sources" not in directories and os.getenv("UV_NO_SOURCES", "").lower() not in {"1", "true"}:
+            directory = (
+                directories.get("--directory") or os.getenv("UV_WORKING_DIR") or os.getenv("UV_WORKING_DIRECTORY")
+            )
+            working_dir = (Path.cwd() / directory).resolve() if directory else run_dir
+            selected_workspace = working_dir if directory else None
+            if explicit_project := directories.get("--project"):
+                selected_workspace = (working_dir / explicit_project).resolve()
+            projects = [
+                project
+                for spec, _ in specs
+                if (project := package_specifier.uv_local_project(spec, working_dir)) is not None
+            ]
+            if _use_published_sources(projects, selected_workspace):
+                _LOGGER.warning(
+                    "Using published dependency metadata for %s because uv's workspace search can leave "
+                    "the project's control. Select its workspace with --project to use workspace sources.",
+                    ", ".join(map(str, projects)),
+                )
+                cmd.append("--no-sources")
         # uv's --upgrade re-resolves every dependency, pip's only-if-needed default upgrades only the named package
         if upgrade_package is not None:
             cmd += ["--upgrade-package", upgrade_package]
@@ -191,7 +227,7 @@ class UvBackend(Backend):
         with running_launcher_moved_aside(venv_python.parent) if WINDOWS else nullcontext():
             process: Final[CompletedProcess[str]] = run_subprocess(
                 cmd,
-                run_dir=str(venv_root),
+                run_dir=str(run_dir),
                 log_stdout=not log_pip_errors,
                 log_stderr=not log_pip_errors,
                 env_overrides=self._env_overrides(pip_args),
@@ -310,7 +346,9 @@ class UvBackend(Backend):
             *(f"--exclude={name}" for name in exclude),
         ]
         process: Final[CompletedProcess[str]] = run_subprocess(
-            cmd, run_dir=str(venv_root), env_overrides=self._env_overrides(index_args)
+            cmd,
+            run_dir=None if uv_index_names(index_args) else str(venv_root),
+            env_overrides=self._env_overrides(index_args),
         )
         return outdated_packages_from_process(process)
 
@@ -347,7 +385,7 @@ class UvBackend(Backend):
             cmd += self._strip_pip_quiet_flags(args[1:])
         return run_subprocess(
             cmd,
-            run_dir=None if in_working_dir else str(venv_root),
+            run_dir=None if in_working_dir or uv_index_names(args[1:]) else str(venv_root),
             capture_stdout=capture_stdout,
             capture_stderr=capture_stderr,
             env_overrides=self._env_overrides(args[1:]),
@@ -455,6 +493,76 @@ def _uv_version(binary: Path) -> Version:
     except InvalidVersion as exc:
         msg = f"Unrecognized uv version {match.group(1)!r}."
         raise PipxError(msg) from exc
+
+
+def _uv_directory_options(args: Sequence[str]) -> dict[str, str | None]:
+    options = args[: args.index("--")] if "--" in args else args
+    return {
+        argument.name: argument.value
+        for argument in _parse_pip_args(list(options))
+        if argument.name in {"--directory", "--project", "--no-sources"}
+    }
+
+
+def _use_published_sources(projects: list[Path], selected_workspace: Path | None) -> bool:
+    requires_workspace_choice = len(projects) > 1
+    needs_isolation = False
+    for project in projects:
+        config = _project_configuration(project)
+        if not isinstance(config.get("project"), dict):
+            continue
+        settings = _uv_settings(config)
+        requires_workspace_choice |= bool(settings.get("sources"))
+        if isinstance(settings.get("workspace"), dict) or settings.get("managed") is False:
+            continue
+        if any(
+            _workspace_search_leaves_project_owner(path, selected_workspace) for path in {project, project.resolve()}
+        ):
+            needs_isolation = True
+    if needs_isolation and requires_workspace_choice:
+        msg = (
+            "uv could discover a workspace outside the local project's control. "
+            "Declare [tool.uv.workspace] in the project's pyproject.toml or select its workspace with --project. "
+            "To use published dependencies, pass --pip-args=--no-sources."
+        )
+        raise PipxError(msg)
+    return needs_isolation
+
+
+def _project_configuration(project: Path) -> dict[str, JsonValue]:
+    try:
+        with (project / "pyproject.toml").open("rb") as file:
+            return tomllib.load(file)
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        msg = f"Could not read {project / 'pyproject.toml'}: {error}"
+        raise PipxError(msg) from error
+
+
+def _uv_settings(config: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    tool = config.get("tool")
+    settings = tool.get("uv") if isinstance(tool, dict) else None
+    return settings if isinstance(settings, dict) else {}
+
+
+def _workspace_search_leaves_project_owner(project: Path, selected_workspace: Path | None) -> bool:
+    for parent in project.parents:
+        # uv can discover a newly created pyproject.toml even where a sticky directory protects the project entry.
+        explicitly_selected = selected_workspace is not None and parent.is_relative_to(selected_workspace)
+        if not explicitly_selected and (WINDOWS or changeable_by_others(parent) is not None):
+            return True
+        config = parent / "pyproject.toml"
+        if config.is_symlink() or changeable_by_others(config) is not None:
+            return True
+        if config.is_file():
+            # The first enclosing project or workspace ends uv's search.
+            definition = _project_configuration(parent)
+            if isinstance(definition.get("project"), dict) or isinstance(
+                _uv_settings(definition).get("workspace"), dict
+            ):
+                return False
+    return False
 
 
 # cached so auto-detection, which runs once per venv, warns once per process

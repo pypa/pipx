@@ -1536,6 +1536,34 @@ def test_run_rebuilds_after_installer_env_changes(
     assert out.read_text() == "2.0"
 
 
+@pytest.mark.parametrize(
+    ("backend", "variable"),
+    [
+        pytest.param("pip", "PIP_FIND_LINKS", id="pip"),
+        pytest.param("uv", "UV_FIND_LINKS", id="uv"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_cache_follows_a_relative_installer_source(
+    demodep_version_script: tuple[Path, Path],
+    publish_demodep: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    variable: str,
+) -> None:
+    script, output = demodep_version_script
+    first: Final[Path] = publish_demodep("first/links", "1.0").parent
+    second: Final[Path] = publish_demodep("second/links", "2.0").parent
+    monkeypatch.setenv(variable, "./links")
+    args: Final[list[str]] = ["run", "--backend", backend, "--python-args=-bb", str(script)]
+    monkeypatch.chdir(first)
+    run_pipx_cli_exit(args, assert_exit=0)
+    assert output.read_text() == "1.0"
+    monkeypatch.chdir(second)
+    run_pipx_cli_exit(args, assert_exit=0)
+    assert output.read_text() == "2.0"
+
+
 @pytest.fixture
 def run_demodep_script(tmp_path: Path, publish_demodep: Callable[[str, str], Path]) -> Callable[[str], set[Path]]:
     (script := tmp_path / "test.py").write_text("# /// script\n# dependencies = ['demodep']\n# ///\nimport demodep\n")

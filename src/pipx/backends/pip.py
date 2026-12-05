@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Final
 from packaging.version import InvalidVersion, Version
 
 from pipx.backends import PIP, Backend, OutdatedPackage
-from pipx.package_specifier import absolute_pip_index_paths, without_requirements
+from pipx.package_specifier import absolute_pip_index_paths, installer_source_environment, without_requirements
 from pipx.paths import CTX
 from pipx.redact import redact_command_line
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
@@ -101,6 +101,7 @@ class PipBackend(Backend):
                 "pip",
             ],
             run_dir=str(CTX.home),
+            env_overrides=installer_source_environment(PIP),
         )
         subprocess_post_check(process)
 
@@ -241,6 +242,7 @@ class PipBackend(Backend):
                 log_stdout=not log_pip_errors,
                 log_stderr=not log_pip_errors,
                 run_dir=str(CTX.home),
+                env_overrides=installer_source_environment(PIP),
                 stream_output=verbose,
             ),
             pip_args=pip_args,
@@ -355,6 +357,7 @@ class PipBackend(Backend):
                     *(f"--exclude={name}" for name in exclude),
                 ],
                 run_dir=str(CTX.home),
+                env_overrides=installer_source_environment(PIP),
             ),
             pip_args=index_args,
             verbose=False,
@@ -391,6 +394,7 @@ class PipBackend(Backend):
                 capture_stdout=capture_stdout,
                 capture_stderr=capture_stderr,
                 run_dir=None if in_working_dir else str(venv_root),
+                env_overrides=installer_source_environment(PIP),
                 # uncaptured, it talks to the user's terminal, as under `pipx runpip`
                 interactive=not (capture_stdout or capture_stderr),
             ),

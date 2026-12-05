@@ -82,6 +82,11 @@ all accept ``--backend``. Switch an installed venv with ``pipx reinstall NAME --
   or to root. If ``PIPX_HOME`` (or ``PIPX_GLOBAL_HOME``) sits below a directory other accounts can write, such as
   ``/tmp`` or a group-writable share, any of them can place a ``uv.toml`` there that steers pipx's uv calls; keep it in
   a directory only you can write.
+- For local project installs, pipx honors the selected project's ``[tool.uv.workspace]`` and a parent workspace it can
+  verify. If workspace discovery reaches a shared directory, pipx uses published dependency metadata. If the project
+  declares ``[tool.uv.sources]``, pipx asks you to select the workspace explicitly before installing. On Windows,
+  select an enclosing workspace with ``--pip-args="--project PATH"``. Use ``--pip-args=--no-sources`` to ignore uv
+  source declarations for the install.
 - A ``--project``, ``--directory`` or ``--config-file`` in ``--pip-args`` points uv at other configuration, and pipx
   records it with the environment. On POSIX, a later ``upgrade`` or ``reinstall`` refuses to replay it when another
   account can change the path. See :doc:`Metadata <../reference/metadata>`.

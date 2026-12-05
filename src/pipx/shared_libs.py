@@ -34,6 +34,7 @@ from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
 from pipx.animate import animate
+from pipx.backends import PIP
 from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.emojis import strtobool
 from pipx.fanout import in_turn
@@ -42,6 +43,7 @@ from pipx.package_specifier import (
     absolute_path_pip_args,
     changeable_by_others,
     find_links_locations,
+    installer_source_environment,
     without_requirements,
 )
 from pipx.paths import CTX
@@ -400,7 +402,7 @@ class _SharedLibs:
                         requirement,
                     ],
                     run_dir=str(self.root),
-                    env_overrides={"PYTHONPATH": pythonpath},
+                    env_overrides={**installer_source_environment(PIP), "PYTHONPATH": pythonpath},
                 )
             subprocess_post_check(upgrade_process)
 

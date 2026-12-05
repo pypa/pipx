@@ -623,23 +623,6 @@ def absolute_path_pip_args(pip_args: list[str], base: Path, *, uv_run: bool = Fa
     return [*_render(_absolute_paths(arguments, base, uv_run=uv_run)), *operands]
 
 
-def uv_run_index_names(pip_args: list[str]) -> list[str]:
-    """Return selected default indexes uv may interpret as names or local directories.
-
-    :param pip_args: the installer options.
-    :returns: the ambiguous selectors.
-    """
-    arguments, _ = _parse_install_args(pip_args)
-    return [
-        argument.value
-        for argument in arguments
-        if argument.name in {"-i", "--index-url", "--default-index"}
-        and argument.value
-        and argument.value not in {".", ".."}
-        and _INDEX_NAME.fullmatch(argument.value)
-    ]
-
-
 def _parse_pip_args(
     pip_args: list[str], *, split_short_equals: bool = True, respect_separator: bool = False
 ) -> list[_PipArgument]:
@@ -1013,6 +996,110 @@ def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     return [*_render(_absolute_paths(replay, venv_dir, recorded=True)), *operands]
 
 
+def installer_source_environment(backend: str, directory: Path | None = None) -> dict[str, str | None]:
+    """Anchor installer source variables before running a subprocess in another directory.
+
+    :param backend: the installer whose variable syntax to use.
+    :param directory: uv's selected working directory, or None for the caller's.
+    :returns: environment overrides for relative source locations.
+    """
+    base: Final[Path] = Path.cwd() if directory is None else directory
+    overrides: Final[dict[str, str | None]] = {}
+    paths = ["PIP_CONFIG_FILE", "PIP_CERT", "PIP_CLIENT_CERT"]
+    if backend == UV:
+        paths += ["UV_CONFIG_FILE", "UV_WORKING_DIR", "UV_WORKING_DIRECTORY"]
+    for name in paths:
+        if (value := os.environ.get(name)) and not Path(value).is_absolute() and os.path.normcase(value) != os.devnull:
+            directory_base = Path.cwd() if name in {"UV_WORKING_DIR", "UV_WORKING_DIRECTORY"} else base
+            overrides[name] = str((directory_base / value).absolute())
+    locations = {
+        "PIP_INDEX_URL": "",
+        "PIP_EXTRA_INDEX_URL": " ",
+        "PIP_FIND_LINKS": " ",
+        "PIP_CONSTRAINT": " ",
+        "PIP_BUILD_CONSTRAINT": " ",
+        "PIP_REQUIREMENT": " ",
+    }
+    if backend == UV:
+        locations.update({
+            "UV_INDEX": " ",
+            "UV_DEFAULT_INDEX": "",
+            "UV_INDEX_URL": "",
+            "UV_EXTRA_INDEX_URL": " ",
+            "UV_FIND_LINKS": ",",
+            "UV_CONSTRAINT": " ",
+            "UV_BUILD_CONSTRAINT": " ",
+            "UV_OVERRIDE": " ",
+        })
+    for name, separator in locations.items():
+        if (value := os.environ.get(name)) and (
+            normalized := _source_environment_value(name, value, base, separator)
+        ) != value:
+            overrides[name] = normalized
+    return overrides
+
+
+def _source_environment_value(name: str, value: str, base: Path, separator: str) -> str:
+    if separator == " ":
+        tokens = value.split()
+    elif separator:
+        tokens = value.split(separator)
+    else:
+        tokens = [value]
+    resolved = [
+        _source_environment_location(token, base, named=name in {"UV_INDEX", "UV_DEFAULT_INDEX"}) for token in tokens
+    ]
+    return value if tokens == resolved else separator.join(resolved)
+
+
+def _source_environment_location(value: str, base: Path, *, named: bool) -> str:
+    prefix, separator, location = value.partition("=")
+    if not (named and separator and _INDEX_NAME.fullmatch(prefix)):
+        prefix, location = "", value
+    else:
+        prefix += "="
+    if not location or location == "-":
+        return value
+    if named and not prefix and _is_uv_index_name(location):
+        return value
+    absolute: Final[str] = _absolute_pip_index_path(location, base)
+    if absolute == location:
+        return value
+    path: Final[Path] = Path(absolute)
+    return prefix + (path.as_uri() if path.is_absolute() else absolute)
+
+
+def _is_uv_index_name(location: str) -> bool:
+    return location not in {".", ".."} and _INDEX_NAME.fullmatch(location) is not None
+
+
+def _absolute_pip_index_path(value: str, venv_dir: Path) -> str:
+    try:
+        url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(value)
+    except ValueError:
+        return value  # pip reports malformed URLs with the option that supplied them
+    if not url.scheme:
+        return str((venv_dir / value).absolute())
+    if url.scheme == "file" and not url.netloc and not Path(urllib.parse.unquote(url.path)).anchor:
+        return urllib.parse.urljoin(f"{venv_dir.absolute().as_uri()}/", value)
+    return value
+
+
+def uv_index_names(args: list[str]) -> list[str]:
+    """Collect selectors that uv can resolve as configured names or relative directories.
+
+    :param args: installer arguments, including uv's pip-compatible index aliases.
+    :returns: the bare selectors that depend on uv's working directory, sorted by name.
+    """
+    arguments, _ = _parse_install_args(args)
+    defaults = [arg.value for arg in arguments if arg.name in {"--default-index", "--index-url", "-i"} and arg.value]
+    indexes = [arg.value for arg in arguments if arg.name == "--index" and arg.value]
+    candidates = defaults or [os.getenv("UV_DEFAULT_INDEX", "")]
+    for index in indexes or [os.getenv("UV_INDEX", "")]:
+        candidates.extend(index.split())
+    return sorted({name for name in candidates if _is_uv_index_name(name)})
+
+
 def absolute_pip_index_paths(pip_args: list[str], venv_dir: Path) -> list[str]:
     """Resolve pip index paths before running pip from a different directory.
 
@@ -1030,18 +1117,6 @@ def absolute_pip_index_paths(pip_args: list[str], venv_dir: Path) -> list[str]:
         else argument
         for argument in _parse_pip_args(pip_args, split_short_equals=False, respect_separator=True)
     )
-
-
-def _absolute_pip_index_path(value: str, venv_dir: Path) -> str:
-    try:
-        url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(value)
-    except ValueError:
-        return value  # pip reports malformed URLs with the option that supplied them
-    if not url.scheme:
-        return str((venv_dir / value).absolute())
-    if url.scheme == "file" and not url.netloc and not Path(urllib.parse.unquote(url.path)).anchor:
-        return urllib.parse.urljoin(f"{venv_dir.absolute().as_uri()}/", value)
-    return value
 
 
 def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> tuple[list[str], list[str]]:
@@ -1492,6 +1567,37 @@ def _uv_reference_contains_path_hash(url: str) -> bool:
     if parts.scheme == "file":
         return "#" in urllib.parse.unquote(parts.path)
     return "#" in url and (not parts.scheme or bool(Path(url).drive)) and Path(url).expanduser().exists()
+
+
+def uv_local_project(spec: str, base: Path) -> Path | None:
+    """Return the directory whose workspace uv discovers for a package operand.
+
+    :param spec: the requirement passed to uv.
+    :param base: the installer's working directory.
+    :returns: the local project directory, or None for a registry or archive requirement.
+    """
+    match _parse_specifier(spec, base=base):
+        case _LocalPath():
+            project = _specifier_path(_split_path_extras(spec, base=base)[0], base)
+        case _Pep508(requirement=requirement):
+            if not requirement.url:
+                return None
+            project = _uv_file_project(requirement.url)
+        case _Url(url=url):
+            project = _uv_file_project(url)
+    return project.absolute() if project is not None and project.is_dir() else None
+
+
+def _uv_file_project(url: str) -> Path | None:
+    parts: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(url)
+    if parts.scheme != "file":
+        return None
+    from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # loads the HTTP client
+
+    path = parts.path if parts.netloc.lower() in {"", "localhost"} else f"//{parts.netloc}{parts.path}"
+    project: Final[Path] = Path(url2pathname(path))
+    subdirectories: Final[list[str]] = urllib.parse.parse_qs(parts.fragment).get("subdirectory", [])
+    return project / subdirectories[0] if subdirectories else project
 
 
 def package_spec_satisfied(package_spec: str, package_name: str, installed_version: str, installed_spec: str) -> bool:
@@ -2087,6 +2193,7 @@ __all__ = [
     "fix_package_name",
     "get_extras",
     "install_specs",
+    "installer_source_environment",
     "installs_editable",
     "kept_recorded_pip_args",
     "local_project_name",
@@ -2112,7 +2219,8 @@ __all__ = [
     "trusted_recorded_pip_args",
     "trusted_recorded_preinstall_packages",
     "uses_uv_no_cache",
-    "uv_run_index_names",
+    "uv_index_names",
+    "uv_local_project",
     "uv_run_option_value",
     "valid_pypi_name",
     "validate_private_script_options",
