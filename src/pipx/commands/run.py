@@ -90,6 +90,7 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _VENV_EXPIRED_FILENAME: Final[str] = "pipx_expired_venv"
 _RUN_KEY_FILENAME: Final[str] = ".run-key"
 _RUN_KEY_BYTES: Final[int] = 32
+_COMMAND_LINE_INDENT: Final[re.Pattern[str]] = re.compile(r"^([ \t]*)[^ \t\n]", re.MULTILINE)
 _UV_REQUIREMENT_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
 
@@ -580,8 +581,43 @@ def _exec_script(
 ) -> NoReturn:
     if isinstance(content, Path):
         exec_app([python_path, *python_args, cli_operand_path(content), *app_args], env=env)
-    else:
-        exec_app([python_path, "-P", *python_args, "-c", content, *app_args], env=env)
+    # The interpreter still needs the caller's stdin, and POSIX exec replaces pipx before it could clean up a path.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", newline="") as source:
+        source.write(content)
+        source.seek(0)
+        if WINDOWS:
+            # Reopening a Windows delete-on-close file requires sharing delete access.
+            operand = f"__import__('os').open({source.name!r}, __import__('os').O_TEMPORARY)"
+        else:
+            descriptor = source.fileno()
+            os.set_inheritable(descriptor, True)  # ruff:ignore[boolean-positional-value-in-call]  # positional-only
+            operand = str(descriptor)
+        # Python 3.14's -c removes a shared margin. Without a margin even blank lines in string literals stay intact.
+        dedent = ""
+        if margin := _command_indent(content):
+            dedent = (
+                "if __import__('sys').version_info >= (3, 14):\n"
+                f"    _pipx_text = '\\n'.join(line[{margin}:] if line.strip(' \\t') else '' "
+                "for line in _pipx_text.split('\\n'))\n"
+            )
+        bootstrap = (
+            f"with open({operand}, encoding='utf-8', newline='') as _pipx_stream:\n"
+            "    _pipx_text = _pipx_stream.read()\n"
+            "del _pipx_stream\n"
+            f"{dedent}"
+            "exec(compile(globals().pop('_pipx_text'), '<string>', 'exec'))"
+        )
+        exec_app([python_path, "-P", *python_args, "-c", bootstrap, *app_args], env=env)
+
+
+def _command_indent(content: str) -> int:
+    indents = _COMMAND_LINE_INDENT.findall(content)
+    width = 0
+    for first, last in zip(min(indents, default=""), max(indents, default=""), strict=False):
+        if first != last:
+            break
+        width += 1
+    return width
 
 
 def _run_managed_script(

@@ -67,6 +67,7 @@ def execvpe_via_subprocess(_cmd_path: str, cmd_args: Sequence[str], env: Mapping
             [str(arg) for arg in cmd_args],
             env=env,
             capture_output=False,
+            close_fds=False,
             encoding="utf-8",
             text=True,
             check=False,
@@ -477,6 +478,106 @@ def test_cache_sweep_ignores_tag(mocker: MockerFixture, caplog: pytest.LogCaptur
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_script_from_url(served_script: str) -> None:
     run_pipx_cli_exit(["run", served_script], assert_exit=0)
+
+
+@pytest.mark.parametrize("dependencies", [pytest.param([], id="plain"), pytest.param(["pycowsay"], id="managed")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_downloaded_script_keeps_its_input_and_arguments(
+    served_script: str, tmp_path: Path, dependencies: list[str]
+) -> None:
+    (tmp_path / "pipx-demo.py").write_text(
+        f"# /// script\n# dependencies = {dependencies!r}\n# ///\n"
+        "import sys\n"
+        "print('source marker' in repr(sys.orig_argv), sys.argv, sys.flags.optimize, input())\n",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pipx",
+            "run",
+            "--verbose",
+            "--backend",
+            "pip",
+            "--python-args=-O",
+            served_script,
+            "--example",
+        ],
+        input="hello\n",
+        capture_output=True,
+        text=True,
+        check=True,
+        env=pipx_subprocess_env(),
+    )
+    assert completed.stdout.splitlines()[-1] == "False ['-c', '--example'] 1 hello"
+    (log_file,) = CTX.logs.glob("cmd_*.log")
+    log = log_file.read_text(encoding="utf-8")
+    assert "exec_app:" in log
+    assert "source marker" not in log
+    assert "source marker" not in completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_exit", "expected_output"),
+    [
+        pytest.param("python3.12", 1, "", id="keep-indent"),
+        pytest.param("python3.14", 0, "'one\\n  two\\n\\nthree'\n", id="dedent"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_downloaded_script_uses_its_interpreters_command_indentation(
+    served_script: str,
+    tmp_path: Path,
+    command_python: str,
+    expected_exit: int,
+    expected_output: str,
+    *,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "pipx-demo.py").write_bytes(b"    print(repr('''one\n      two\n     \n    three'''))\n")
+
+    run_pipx_cli_exit(["run", "--python", command_python, served_script], assert_exit=expected_exit)
+
+    captured = capfd.readouterr()
+    assert (captured.out, "IndentationError" in captured.err) == (expected_output, bool(expected_exit))
+
+
+@pytest.fixture
+def command_python(command: str) -> str:
+    if command == f"python{sys.version_info.major}.{sys.version_info.minor}":
+        return sys.executable
+    if (python := shutil.which(command, path=os.environ["PATH_ORIG"])) is not None:
+        return python
+    pytest.skip(f"{command} unavailable")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b" \t\n\t  \n", id="whitespace"),
+        pytest.param(b"  # first comment\n\t# second comment\n", id="mixed-indent-comments"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_downloaded_script_accepts_empty_programs(served_script: str, tmp_path: Path, content: bytes) -> None:
+    (tmp_path / "pipx-demo.py").write_bytes(content)
+
+    run_pipx_cli_exit(["run", served_script], assert_exit=0)
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_downloaded_script_preserves_crlf_and_blank_literal_lines(
+    served_script: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pipx-demo.py").write_bytes(
+        b"value = 'one' \\\r\n    'two'\r\nprint(value, repr('''a\r\n  \t\r\nb'''))\r\n"
+    )
+
+    run_pipx_cli_exit(["run", served_script], assert_exit=0)
+
+    assert capfd.readouterr().out.splitlines() == ["onetwo 'a\\n  \\t\\nb'"]
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
