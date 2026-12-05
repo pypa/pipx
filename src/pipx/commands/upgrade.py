@@ -217,12 +217,12 @@ def _repaired_venv(
         _LOGGER.warning("%s was left half changed by an interrupted pipx run; reinstalling it first.", venv_dir.name)
         # rebuild on the Python the environment runs on, which only the interpreter knows on Windows, where the
         # environment's python.exe is a launcher rather than a link
-        python_path: Final[Path] = Venv(venv_dir).python_path
+        interrupted: Final[Venv] = Venv(venv_dir)
         base_python: Final[str] = (
             run_subprocess(
-                [python_path, "-c", "import sys; print(sys._base_executable)"], log_stdout=False
+                [interrupted.maintenance_python, "-c", "import sys; print(sys._base_executable)"], log_stdout=False
             ).stdout.strip()
-            if python_path.is_file()
+            if interrupted.python_path.is_file()
             else get_default_python()
         )
         messages.extend(

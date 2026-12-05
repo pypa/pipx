@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pipx.animate import animate
-from pipx.constants import PIPX_SHARED_PTH, ExitCode
+from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Final, NoReturn
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator, Iterable, Iterator, Mapping, Sequence
     from importlib.metadata import Distribution, EntryPoint
+    from os import stat_result
     from subprocess import CompletedProcess
 
     from filelock import BaseFileLock
@@ -270,13 +271,6 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         """Where the backend was chosen from, such as the command line or the environment."""
         return self._backend.source
 
-    @property
-    def name(self) -> str:
-        """The name of the environment, the main package with its suffix."""
-        if (package := self.pipx_metadata.main_package.package) is None:
-            return self.root.name
-        return f"{package}{self.pipx_metadata.main_package.exposure.suffix}"
-
     def check_upgrade_shared_libs(self, *, verbose: bool, pip_args: list[str]) -> None:
         """Raise when the shared libraries of an existing environment need reinstalling.
 
@@ -399,6 +393,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
     @property
     def _installer_python(self) -> Path:
+        self._validate_python_trust()
         # without pyvenv.cfg the venv's python link starts the base interpreter, and the installer would write there
         if not (self.root / "pyvenv.cfg").is_file():
             msg = (
@@ -411,12 +406,29 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             SHARED_LIBS.refresh_pth(self.root, self.site_packages[0])
         return self.python_path
 
+    def _validate_python_trust(self) -> None:
+        if self._existing and (self.pipx_metadata.read_metadata_version is not None or self.python_path.is_file()):
+            require_trusted_venv_python(self.python_path, self.name)
+
+    @property
+    def name(self) -> str:
+        """The name of the environment, the main package with its suffix."""
+        if (package := self.pipx_metadata.main_package.package) is None:
+            return self.root.name
+        return f"{package}{self.pipx_metadata.main_package.exposure.suffix}"
+
     @property
     def site_packages(self) -> list[Path]:
         """The directories of the site-packages of the environment."""
         if self._site_packages is None:
-            self._site_packages = get_site_packages(self.python_path)
+            self._site_packages = get_site_packages(self.maintenance_python)
         return self._site_packages
+
+    @property
+    def maintenance_python(self) -> Path:
+        """Return the environment's interpreter after checking that another account cannot replace it."""
+        self._validate_python_trust()
+        return self.python_path
 
     def uninstall_packages(self, *packages: str, was_injected: bool = False) -> None:
         """Uninstall packages from the environment.
@@ -823,6 +835,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         """
         from pipx.venv_inspect import inspect_venv  # ruff:ignore[import-outside-top-level]  # pulls in packaging.requirements, slows startup
 
+        self._validate_python_trust()
         data_start: Final[float] = time.time()
         venv_metadata: Final[VenvMetadata] = inspect_venv(
             package_name, package_extras, self.bin_path, self.python_path, self.man_path, pin_versions=pin_versions
@@ -1259,9 +1272,91 @@ class _ChosenBackend:
         return self._backend
 
 
+def require_trusted_venv_python(interpreter: Path, environment: str) -> None:
+    """Check ownership and POSIX mode bits before using the interpreter of an installed environment.
+
+    :param interpreter: the environment's interpreter.
+    :param environment: the affected environment's name.
+    :raises PipxError: when the interpreter cannot be verified or can be changed by another account.
+    """
+    if WINDOWS:
+        return
+    if (location := _changeable_interpreter_path(interpreter.absolute())) is not None:
+        msg = (
+            f"{environment}: cannot trust the Python interpreter at {location}. "
+            f"Run `pipx reinstall {environment}` with a trusted Python interpreter."
+        )
+        raise PipxError(msg, wrap_message=False)
+
+
+def _changeable_interpreter_path(interpreter: Path) -> Path | None:
+    from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    trusted: Final[set[int]] = {0, geteuid()}
+    macos_admin_gid: Final[int | None] = _macos_admin_gid()
+    parent, *parts = interpreter.parts
+    directory = Path(parent)
+    pending: Final[list[str]] = list(reversed(parts))
+    link_count = 0
+    max_interpreter_links: Final[int] = 40
+    while pending:
+        part: Final[str] = pending.pop()
+        if part == "..":
+            directory = directory.parent
+            continue
+        component: Final[Path] = directory / part
+        if (entry := _trusted_interpreter_entry(component, trusted)) is None:
+            return component
+        status, target = entry
+        if target is not None:
+            link_count += 1
+            if link_count > max_interpreter_links:
+                return component
+            directory = Path(target.anchor)
+            pending.extend(reversed(target.parts[1:]))
+            continue
+        if not _trusted_interpreter_component(status, parent=bool(pending), admin_gid=macos_admin_gid):
+            return component
+        if not pending:
+            return None
+        directory = component
+    return directory
+
+
+def _macos_admin_gid() -> int | None:
+    if not MACOS:
+        return None
+    from grp import getgrnam  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    try:
+        return getgrnam("admin").gr_gid
+    except KeyError:
+        return None
+
+
+def _trusted_interpreter_entry(path: Path, trusted: set[int]) -> tuple[stat_result, Path | None] | None:
+    try:
+        status = path.lstat()
+        target = path.parent / path.readlink() if stat.S_ISLNK(status.st_mode) else None
+    except OSError:
+        return None
+    return (status, target) if status.st_uid in trusted else None
+
+
+def _trusted_interpreter_component(status: stat_result, *, parent: bool, admin_gid: int | None) -> bool:
+    mode: Final[int] = status.st_mode
+    # By default macOS administrators can use sudo, and Homebrew uses their group.
+    writable: Final[int] = stat.S_IWOTH if status.st_gid == admin_gid else stat.S_IWOTH | stat.S_IWGRP
+    # A sticky parent protects the next component, whose ownership must still be checked.
+    if mode & writable and not (parent and mode & stat.S_ISVTX):
+        return False
+    return stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode)
+
+
 __all__ = [
     "RESTORE_STAGE_PREFIX",
     "Venv",
     "VenvContainer",
+    "require_trusted_venv_python",
     "reset_backend_override_warnings",
 ]

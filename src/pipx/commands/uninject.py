@@ -184,14 +184,14 @@ def _uninject_dep(
 
     if not leave_deps:
         # once the package is gone, nothing records what it pulled in
-        requirements_before: Final[dict[str, set[str]]] = _requirements_by_name(venv.python_path)
+        requirements_before: Final[dict[str, set[str]]] = _requirements_by_name(venv.maintenance_python)
 
     venv.uninstall_packages(package_name, was_injected=True)
 
     # inspect again: the uninstall can drop search path entries, such as an editable install's .pth
     if not leave_deps and (
         deps_of_uninstalled := _get_orphaned_dependencies(
-            venv, canonicalize_name(package_name), requirements_before, _requirements_by_name(venv.python_path)
+            venv, canonicalize_name(package_name), requirements_before, _requirements_by_name(venv.maintenance_python)
         )
     ):
         _LOGGER.info("Dependencies of uninstalled package: %s", deps_of_uninstalled)

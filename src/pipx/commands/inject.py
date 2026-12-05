@@ -226,7 +226,7 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
     if package_name is None:
         package_name = package_name_from_spec(
             package_spec,
-            os.fspath(venv.python_path),
+            os.fspath(venv.maintenance_python),
             pip_args=options.pip_args,
             verbose=options.verbose,
             backend=replace(options.backend, cli=venv.backend_name),

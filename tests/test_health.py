@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import remove_venv_interpreter, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, remove_venv_interpreter, run_pipx_cli
 from pipx.paths import CTX
 from pipx.util import get_venv_paths
 
@@ -101,6 +101,22 @@ def test_health_reports_broken_interpreter(installed_pycowsay: Path, capsys: pyt
     assert run_pipx_cli(["health"]) == 1
 
     assert capsys.readouterr().out == (f"pycowsay: interpreter is missing at {get_venv_paths(installed_pycowsay)[1]}\n")
+
+
+@SKIP_IF_WINDOWS
+def test_health_does_not_probe_a_changeable_interpreter(
+    installed_pycowsay: Path, capsys: pytest.CaptureFixture[str], mocker: MockerFixture
+) -> None:
+    interpreter: Final[Path] = get_venv_paths(installed_pycowsay)[1]
+    interpreter.unlink()
+    interpreter.touch(mode=0o700)
+    interpreter.chmod(0o777)
+    probe = mocker.patch.object(_HEALTH_MODULE, "run_subprocess", autospec=True)
+
+    assert run_pipx_cli(["health", "pycowsay"]) == 1
+
+    assert "cannot trust the Python interpreter" in capsys.readouterr().out
+    probe.assert_not_called()
 
 
 @pytest.mark.parametrize(

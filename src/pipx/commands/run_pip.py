@@ -86,7 +86,7 @@ def _sync_main_package_metadata_after_runpip_install(venv: Venv, pip_args: list[
     for package_spec, editable in install_specs(pip_args[1:]):
         package_name = package_name_from_spec(
             package_spec,
-            str(venv.python_path),
+            str(venv.maintenance_python),
             pip_args=["--editable"] if editable else [],
             verbose=venv.verbose,
             backend=BackendOptions(cli=venv.backend_name),

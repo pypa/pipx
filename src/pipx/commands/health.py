@@ -8,6 +8,7 @@ __lazy_modules__ = [
     "pipx.pipx_metadata_file",
     "pipx.subprocess_runner",
     "pipx.util",
+    "pipx.venv",
 ]
 
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.subprocess_runner import run_subprocess
 from pipx.util import PipxError, get_venv_paths
+from pipx.venv import require_trusted_venv_python
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -83,8 +85,16 @@ def _check_health(venv_dir: Path) -> _EnvironmentHealth:
             error="interpreter is missing",
         )
     try:
+        require_trusted_venv_python(interpreter, venv_dir.name)
         process: Final[CompletedProcess[str]] = run_subprocess(
             [interpreter, "--version"], log_stdout=False, log_stderr=False
+        )
+    except PipxError as error:
+        return _EnvironmentHealth(
+            environment=venv_dir.name,
+            interpreter=str(interpreter),
+            status=_HealthStatus.BROKEN,
+            error=str(error),
         )
     except OSError as error:
         return _EnvironmentHealth(
