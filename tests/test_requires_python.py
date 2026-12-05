@@ -440,7 +440,17 @@ def test_install_force_failing_on_a_supported_python_keeps_the_environment(
     assert (marker.exists(), metadata_file.read_text()) == (True, recorded)
 
 
-@pytest.mark.parametrize("command", ["install", "manifest", "install-all"])
+@pytest.mark.parametrize(
+    ("command", "backend"),
+    [
+        pytest.param("install", "pip", id="force-pip"),
+        pytest.param("install", "uv", id="force-uv", marks=_REQUIRES_UV),
+        pytest.param("manifest", "pip", id="manifest-pip"),
+        pytest.param("manifest-hide", "pip", id="manifest-hide"),
+        pytest.param("manifest", "uv", id="manifest-uv", marks=_REQUIRES_UV),
+        pytest.param("install-all", "pip", id="install-all"),
+    ],
+)
 def test_python_fallback_restores_the_selected_injections(
     make_needs_project: Callable[[str], Path],
     older_python: str,
@@ -449,13 +459,14 @@ def test_python_fallback_restores_the_selected_injections(
     capsys: pytest.CaptureFixture[str],
     *,
     command: str,
+    backend: str,
 ) -> None:
     # Resolve the host launcher separately from the install, which creates and uses both real interpreters.
     mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
     project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
     venv_dir: Final[Path] = CTX.venvs / "needs-older"
     write_wheel(tmp_path, "plugin", "1.0")
-    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    assert not run_pipx_cli(["install", "--backend", backend, str(project)])
     assert not run_pipx_cli([
         "inject",
         "--include-apps",
@@ -474,19 +485,19 @@ def test_python_fallback_restores_the_selected_injections(
 
     recorded: Final[PipxMetadata] = PipxMetadata(venv_dir)
     plugin = recorded.injected_packages["plugin"]
-    assert recorded.python_version != initial_python
-    assert (plugin.package_version, plugin.pinned, (CTX.bin_dir / app_name("plugin")).is_file()) == (
-        expected_version,
-        True,
-        True,
-    )
+    assert (recorded.backend, recorded.python_version != initial_python) == (backend, True)
+    assert (plugin.package_version, plugin.pinned, plugin.exposure.include_apps) == (expected_version, True, True)
+    exposed: Final[bool] = command != "manifest-hide"
+    assert recorded.exposure_enabled is exposed
+    assert [(CTX.bin_dir / app_name(name)).is_file() for name in ("needs-older", "plugin")] == [exposed, exposed]
 
 
 def _fallback_command(
     command: str, project: Path, replacement: Path, directory: Path, capsys: pytest.CaptureFixture[str]
 ) -> tuple[list[str], str]:
-    if command == "manifest":
-        return ["manifest", "sync", str(_write_fallback_manifest(project, directory))], "1.0"
+    if command in {"manifest", "manifest-hide"}:
+        manifest: Final[Path] = _write_fallback_manifest(project, directory, exposed=command == "manifest")
+        return ["manifest", "sync", str(manifest)], "1.0"
     if command == "install-all":
         capsys.readouterr()
         assert not run_pipx_cli(["list", "--json"])
@@ -499,14 +510,62 @@ def _fallback_command(
     return ["install", "--force", str(project)], "1.0"
 
 
-def _write_fallback_manifest(project: Path, directory: Path) -> Path:
+def _write_fallback_manifest(project: Path, directory: Path, *, exposed: bool = True) -> Path:
     manifest: Final[Path] = directory / "pipx.toml"
     manifest.write_text(
         '[project]\nname = "pipx-tools"\nversion = "1"\ndependencies = []\n'
-        f'[dependency-groups]\nneeds-older = ["needs-older @ {project.as_uri()}"]\n[tool.pipx]\nversion = "1.0"\n',
+        f'[dependency-groups]\nneeds-older = ["needs-older @ {project.as_uri()}"]\n[tool.pipx]\nversion = "1.0"\n'
+        f"[tool.pipx.tools.needs-older]\nexpose = {str(exposed).lower()}\n",
         encoding="utf-8",
     )
     return manifest
+
+
+@pytest.mark.parametrize("command", ["install", "manifest"])
+def test_python_fallback_restores_environment_after_missing_injection(
+    make_needs_project: Callable[[str], Path],
+    older_python: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    command: str,
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    assert not run_pipx_cli(["inject", "--include-apps", "needs-older", str(plugin)])
+    venv: Final[Path] = CTX.venvs / "needs-older"
+    metadata: Final[Path] = venv / "pipx_metadata.json"
+    original: Final[bytes] = metadata.read_bytes()
+    plugin.unlink()
+    make_needs_project(f"<{sys.version_info.major}.{sys.version_info.minor}")
+
+    arguments, _ = _fallback_command(command, project, plugin, tmp_path, capsys)
+    assert run_pipx_cli(arguments)
+
+    installed = Venv(venv).get_venv_metadata_for_package("plugin", set())
+    assert (metadata.read_bytes(), installed.package_version) == (original, "1.0")
+    assert all((CTX.bin_dir / app_name(name)).is_file() for name in ("needs-older", "plugin"))
+
+
+def test_forced_python_fallback_keeps_another_environments_launcher(
+    make_needs_project: Callable[[str], Path], older_python: str, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    mocker.patch("pipx.commands.install.interpreter_for", autospec=True, return_value=older_python)
+    assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(tmp_path, "plugin", "1.0"))])
+    launcher: Final[Path] = CTX.bin_dir / app_name("plugin")
+    original: Final[bytes] = launcher.read_bytes()
+    project: Final[Path] = make_needs_project(f">={MINIMUM_PYTHON_VERSION}")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(project)])
+    assert not run_pipx_cli(["inject", "--include-apps", "needs-older", str(write_wheel(tmp_path, "plugin", "2.0"))])
+    make_needs_project(f"<{sys.version_info.major}.{sys.version_info.minor}")
+
+    assert not run_pipx_cli(["install", "--force", str(project)])
+
+    plugin = Venv(CTX.venvs / "needs-older").get_venv_metadata_for_package("plugin", set())
+    assert (plugin.package_version, launcher.read_bytes()) == ("2.0", original)
 
 
 def test_forced_python_fallback_recovers_the_main_launcher_after_a_collision(
