@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shutil import copy
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -11,6 +12,8 @@ from pipx.resource_copies import copy_source, publish_copy
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pytest_mock import MockerFixture
 
 
 @pytest.fixture
@@ -123,3 +126,32 @@ def test_missing_windows_source_retains_its_copy(copy_directory: Path, monkeypat
     assert not publish_copy(replacement, replacement, destination, replace=False)
 
     assert (copy_source(destination), destination.read_bytes()) == (previous, b"installed")
+
+
+def test_failed_staged_copy_preserves_destination_and_receipt(copy_directory: Path, mocker: MockerFixture) -> None:
+    (original := copy_directory / "old").write_bytes(b"original")
+    destination: Final[Path] = copy_directory / "installed"
+    assert publish_copy(original, original, destination, replace=False)
+    (receipt,) = (CTX.home / ".exposed-copies").glob("*.json")
+    previous: Final[bytes] = receipt.read_bytes()
+
+    def invalidate_staged_copy(source: Path, staged: Path) -> Path:
+        copy(source, staged)
+        staged.unlink()
+        staged.mkdir()
+        return staged
+
+    (replacement := copy_directory / "new").write_bytes(b"updated")
+    copier = mocker.patch("shutil.copy", autospec=True, side_effect=invalidate_staged_copy)
+    with pytest.raises(FileNotFoundError) as error:
+        publish_copy(replacement, replacement, destination, replace=True)
+
+    assert (error.value.args, destination.read_bytes(), copy_source(destination), receipt.read_bytes()) == (
+        (copier.call_args.args[1],),
+        b"original",
+        original,
+        previous,
+    )
+    mocker.stop(copier)
+    assert publish_copy(replacement, replacement, destination, replace=True)
+    assert (destination.read_bytes(), copy_source(destination)) == (b"updated", replacement)
