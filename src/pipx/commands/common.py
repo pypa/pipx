@@ -54,6 +54,7 @@ from pipx.backends.registry import env_default_backend, resolve_backend_name
 from pipx.fanout import in_turn
 from pipx.options import ExposureOptions
 from pipx.package_specifier import (
+    changeable_by_others,
     local_project_name,
     parse_specifier_for_install,
     valid_pypi_name,
@@ -519,6 +520,7 @@ def expose_resources_globally(
     :raises PipxError: when a resource name is not a file name.
     """
     collisions: Final[list[Path]] = []
+    refused: Final[set[Path]] = set()
     for path in resource_paths:
         # names come from package metadata and pipx_metadata.json; ".." or a path would escape the exposure directory
         if not is_file_name(name := add_suffix(path.name, suffix)):
@@ -527,7 +529,8 @@ def expose_resources_globally(
             )
             raise PipxError(msg)
         if resource_type == "app":
-            if _refuses_app_name(name, path, local_resource_dir):
+            if _skip_refused_app(local_resource_dir / name, path):
+                refused.add(path.parent.resolve() / path.name)
                 continue
             _add_ignore_environment_to_python_shebang(path)
         src = path.resolve()
@@ -536,10 +539,8 @@ def expose_resources_globally(
             mkdir(dest_dir)
         symlinks: Final[bool] = can_symlink(dest_dir)
         destination: Final[Path] = dest_dir / (name if symlinks else add_suffix(src.name, suffix))
-        if (
-            resource_type == "app"
-            and destination.name != name
-            and _refuses_app_name(destination.name, src, local_resource_dir)
+        if resource_type == "app" and _skip_refused_copy(
+            path, dest_dir / add_suffix(src.name, suffix), name, symlinks=symlinks
         ):
             continue
         with _in_turn_if_shared(dest_dir / name):
@@ -557,7 +558,23 @@ def expose_resources_globally(
                 _remove_resource_named_before_last_dot(dest_dir, path, suffix)
             else:
                 collisions.append(collision)
+    _remove_refused_copies(local_resource_dir, refused)
     return collisions
+
+
+def _skip_refused_app(destination: Path, source: Path) -> bool:
+    if not _refuses_app_name(destination.name, source, destination.parent):
+        return False
+    if _can_remove_resource(destination):
+        with suppress(FileNotFoundError):
+            if destination.is_symlink():
+                # Compare the first hop without following a link supplied by another environment.
+                owner = destination.parent / _without_extended_prefix(str(destination.readlink()))
+            else:
+                owner = copy_source(destination)
+            if owner is not None and str(owner) in {str(source), str(source.parent.resolve() / source.name)}:
+                safe_unlink(destination)
+    return True
 
 
 def _refuses_app_name(name: str, path: Path, local_bin_dir: Path) -> bool:
@@ -598,6 +615,26 @@ def _refuses_app_name(name: str, path: Path, local_bin_dir: Path) -> bool:
         module,
     )
     return True
+
+
+def _can_remove_resource(path: Path) -> bool:
+    if WINDOWS:
+        return True
+    # Unlink acts on the directory entry. Other accounts must not own it or be able to replace it after this check.
+    try:
+        return path.lstat().st_uid == os.geteuid() and changeable_by_others(path, follow_leaf_symlink=False) is None
+    except FileNotFoundError:
+        return False
+
+
+def _without_extended_prefix(target: str) -> str:
+    # Windows reads a link target back as \\?\C:\... or \\?\UNC\server\share\..., a spelling resolve() keeps while the
+    # venv paths compared against never use it
+    if not WINDOWS:
+        return target
+    if target.startswith(unc := "\\\\?\\UNC\\"):
+        return target.replace(unc, "\\\\", 1)
+    return target.removeprefix("\\\\?\\")
 
 
 def _add_ignore_environment_to_python_shebang(path: Path) -> None:
@@ -658,6 +695,13 @@ def can_symlink(local_resource_dir: Path) -> bool:
                 _CAN_SYMLINK_CACHE[local_resource_dir] = False
 
     return _CAN_SYMLINK_CACHE[local_resource_dir]
+
+
+def _skip_refused_copy(source: Path, destination: Path, link_name: str, *, symlinks: bool) -> bool:
+    if destination.name == link_name or (symlinks and copy_source(destination) is None):
+        return False
+    # A previous copy can use the resolved filename even after this directory gains symlink support.
+    return _skip_refused_app(destination, source) and not symlinks
 
 
 def _in_turn_if_shared(path: Path) -> AbstractContextManager[None]:
@@ -800,7 +844,10 @@ def _remove_resource_named_before_last_dot(dest_dir: Path, path: Path, suffix: s
     new_name: Final[str] = add_suffix(path.name, suffix)
     source: Final[Path] = path.parent.resolve() / path.name
     for legacy in (dest_dir / name for name in exposed_app_names(path.name, suffix) - {new_name}):
-        if (_link_target(legacy) if legacy.is_symlink() else copy_source(legacy)) == source:
+        if (
+            _can_remove_resource(legacy)
+            and (_link_target(legacy) if legacy.is_symlink() else copy_source(legacy)) == source
+        ):
             legacy.unlink()
             _LOGGER.warning(
                 "%s  Renamed %s to %s, as pipx now puts --suffix at the end of app names", HAZARD, legacy.name, new_name
@@ -826,14 +873,12 @@ def _link_target(link: Path) -> Path:
     return target.parent.resolve() / target.name
 
 
-def _without_extended_prefix(target: str) -> str:
-    # Windows reads a link target back as \\?\C:\... or \\?\UNC\server\share\..., a spelling resolve() keeps while the
-    # venv paths compared against never use it
-    if not WINDOWS:
-        return target
-    if target.startswith(unc := "\\\\?\\UNC\\"):
-        return target.replace(unc, "\\\\", 1)
-    return target.removeprefix("\\\\?\\")
+def _remove_refused_copies(directory: Path, refused: set[Path]) -> None:
+    if refused and directory.is_dir():
+        # Older copies can retain a different basename even after the environment's app symlink changes.
+        for destination in directory.iterdir():
+            if (source := copy_source(destination)) is not None and source in refused:
+                _skip_refused_app(destination, source)
 
 
 @contextmanager
@@ -935,7 +980,8 @@ def drop_links_taken_over(resource_paths: set[Path], *venv_dirs: Path) -> set[Pa
     return {
         path
         for path in resource_paths
-        if (
+        if _can_remove_resource(path)
+        and (
             any(_link_target(path).is_relative_to(venv_root) for venv_root in venv_roots)
             if path.is_symlink()
             else (source := copy_source(path)) is not None
@@ -1177,7 +1223,7 @@ def get_exposed_paths_for_package(
 
     :param venv_resource_path: the directory of the resources in the environment.
     :param local_resource_dir: the directory the resources are exposed in.
-    :param package_resource_paths: restrict copied resources to these recorded sources when provided.
+    :param package_resource_paths: the recorded resource names and their sources, when available.
     :returns: the exposed paths that belong to the environment.
     """
     if not local_resource_dir.exists():
@@ -1185,7 +1231,16 @@ def get_exposed_paths_for_package(
 
     scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)
     owner: Final[tuple[int, int] | None] = _directory_id_or_none(venv_resource_path) if scan.links else None
-    links: Final[set[Path]] = set(scan.links.get(owner, ())) if owner is not None else set()
+    links: Final[set[Path]] = (
+        {
+            path
+            for path, source_name in scan.links.get(owner, {}).items()
+            if package_resource_paths is None
+            or any(source.name == source_name for source in package_resource_paths.get(path.name, ()))
+        }
+        if owner is not None
+        else set()
+    )
     if not scan.copies:
         return links
     directory: Final[str] = str(venv_resource_path.resolve())
@@ -1208,24 +1263,19 @@ def _scan_resource_dir(local_resource_dir: Path) -> _ResourceDirScan:
 
 
 def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
-    links: Final[dict[tuple[int, int], set[Path]]] = {}
+    links: Final[dict[tuple[int, int], dict[Path, str]]] = {}
     copies: Final[dict[str, set[Path]]] = {}
     symlinks: Final[bool] = can_symlink(local_resource_dir)
     for destination in local_resource_dir.iterdir():
         if destination.is_symlink():
-            for owner in _symlink_owner_ids(destination) if symlinks else ():
-                links.setdefault(owner, set()).add(destination)
+            if symlinks:
+                with suppress(OSError, RuntimeError):
+                    # Only the first hop identifies the environment when uv links its installed files to a cache.
+                    target = _link_target(destination)
+                    links.setdefault(_directory_id(target.parent), {})[destination] = target.name
         elif (source := copy_source(destination)) is not None:
             copies.setdefault(str(source.parent), set()).add(destination)
     return _ResourceDirScan(links=links, copies=copies)
-
-
-def _symlink_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
-    # Some apps expose symlinks whose names differ from their targets, so resolved paths cannot identify them.
-    try:
-        return [_directory_id(_link_target(resource_path).parent)] if resource_path.is_symlink() else []
-    except (OSError, RuntimeError):
-        return []
 
 
 def _directory_id(path: Path) -> tuple[int, int]:
@@ -1235,7 +1285,7 @@ def _directory_id(path: Path) -> tuple[int, int]:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _ResourceDirScan:
-    links: dict[tuple[int, int], set[Path]]
+    links: dict[tuple[int, int], dict[Path, str]]
     copies: dict[str, set[Path]]
 
 

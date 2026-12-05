@@ -26,6 +26,7 @@ from pipx.constants import MACOS
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
+from pipx.resource_copies import publish_copy
 from pipx.util import PipxError
 from pipx.venv import Venv
 
@@ -263,6 +264,91 @@ def test_expose_refuses_app_named_like_interpreter_configuration(
     expose_resources_globally("app", tmp_path / "local", [app_path], force=False)
 
     assert (list((tmp_path / "local").iterdir()), f"Not exposing {name}:" in caplog.text) == ([], True)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("owner", "present"),
+    [
+        pytest.param("app", False, id="owned"),
+        pytest.param("other", True, id="different-app"),
+    ],
+)
+def test_expose_removes_only_the_refused_apps_link(tmp_path: Path, owner: str, *, present: bool) -> None:
+    source: Final[Path] = tmp_path / "app" / "pybuilddir.txt"
+    source.parent.mkdir()
+    source.touch()
+    (bin_dir := tmp_path / "bin").mkdir()
+    destination: Final[Path] = bin_dir / source.name
+    destination.symlink_to(tmp_path / owner / source.name)
+
+    expose_resources_globally("app", bin_dir, [source], force=True)
+
+    assert (destination.is_symlink(), source.is_file()) == (present, True)
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(False, id="source-name"),
+        pytest.param(True, marks=SKIP_IF_WINDOWS, id="resolved-copy-name"),
+    ]
+)
+def refused_copy_app(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    if request.param:
+        (alias := source.with_name("alias")).symlink_to(source)
+        return alias
+    return source
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_expose_removes_refused_recorded_copy(tmp_path: Path, refused_copy_app: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (bin_dir := tmp_path / "bin").mkdir()
+    source: Final[Path] = refused_copy_app.resolve()
+    assert publish_copy(refused_copy_app, source, bin_dir / source.name, replace=False)
+
+    expose_resources_globally("app", bin_dir, [refused_copy_app], force=False)
+
+    assert (list(bin_dir.iterdir()), source.is_file()) == ([], True)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_switch_to_symlinks_removes_refused_copy_under_resolved_name(tmp_path: Path) -> None:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    (app := source.with_name("alias")).symlink_to(source)
+    (bin_dir := tmp_path / "bin").mkdir()
+    assert publish_copy(app, source, bin_dir / source.name, replace=False)
+
+    expose_resources_globally("app", bin_dir, [app], force=False)
+
+    assert ([path.name for path in bin_dir.iterdir()], (bin_dir / "alias").readlink()) == (["alias"], app)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_expose_removes_refused_copy_under_former_name(tmp_path: Path) -> None:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    (bin_dir := tmp_path / "bin").mkdir()
+    assert publish_copy(source, source, bin_dir / "pyvenv.cfg", replace=False)
+
+    expose_resources_globally("app", bin_dir, [source], force=False)
+
+    assert list(bin_dir.iterdir()) == []
+
+
+def test_expose_keeps_unrecorded_copy_of_refused_app(tmp_path: Path) -> None:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    (bin_dir := tmp_path / "bin").mkdir()
+    (bin_dir / source.name).touch()
+
+    expose_resources_globally("app", bin_dir, [source], force=True)
+
+    assert (bin_dir / source.name).is_file()
 
 
 @SKIP_IF_WINDOWS
