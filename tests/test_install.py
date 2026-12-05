@@ -273,13 +273,17 @@ def _served_archive_spec(project: Path) -> Generator[str, None, None]:
             server.shutdown()
 
 
-@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize(
+    ("backend", "archive_name"),
+    [pytest.param("pip", "empty-project", id="pip"), pytest.param("uv", "${PIPX_ARCHIVE_NAME}", id="uv")],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_keeps_authenticated_archive_source(
-    backend: str, empty_project: Path, package_cache_dir: Path
+    backend: str, archive_name: str, empty_project: Path, package_cache_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("PIPX_ARCHIVE_NAME", "empty-project")
     with _served_archive_spec(empty_project) as archive:
-        spec: Final[str] = f"empty-project @ {archive}?token=fixture"
+        spec: Final[str] = f"empty-project @ {archive.replace('/empty-project-', f'/{archive_name}-')}?token=fixture"
         index: Final[str] = f"{archive.rpartition('/')[0]}/simple/?token=fixture"
         assert not run_pipx_cli([
             "install",

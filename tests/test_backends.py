@@ -395,7 +395,7 @@ def test_uv_list_outdated_rejects_recorded_empty_index(tmp_path: Path, uv_run_su
 
 
 def test_uv_install_keeps_private_sources_off_argv(tmp_path: Path, uv_run_subprocess: MockType) -> None:
-    index: Final[str] = "https://demo:fixture@index.invalid/simple"
+    index: Final[str] = "https://****:****@index.invalid/simple"
     wheel: Final[str] = "demo @ https://packages.invalid/demo.whl?token=fixture"
     UvBackend().install(
         venv_root=tmp_path,

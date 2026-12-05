@@ -78,6 +78,7 @@ _UV_INDEX_ENV: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType(
     "--index": ("UV_INDEX", " "),
     "--find-links": ("UV_FIND_LINKS", ","),
 })
+_UV_ENV_REFERENCE: Final[re.Pattern[str]] = re.compile(r"(\$\{[A-Z0-9_]+\})")
 _UV_REQUIREMENT_URL: Final[re.Pattern[str]] = re.compile(
     r"""
     (?P<prefix> (?:[^@]*? @ \s*)? https?:// )  # PEP 508 name and scheme stay visible to the parser
@@ -278,9 +279,7 @@ class UvBackend(Backend):
                 if position < len(args) or match is None:
                     msg = "Use a credential helper for this authenticated installer option or repository URL."
                     raise PipxError(msg)
-                key = f"PIPX_PRIVATE_URL_{uuid4().hex.upper()}"
-                env[key] = match["url"]
-                result.append(f"{match['prefix']}${{{key}}}{match['marker'] or ''}")
+                result.append(f"{match['prefix']}{_private_uv_url(match['url'], env)}{match['marker'] or ''}")
             else:
                 result.append(arg)
         return result, env
@@ -639,6 +638,17 @@ def _workspace_search_leaves_project_owner(project: Path, selected_workspace: Pa
 
 
 # cached so auto-detection, which runs once per venv, warns once per process
+def _private_uv_url(url: str, env: dict[str, str | None]) -> str:
+    # uv expands a URL once. Keep existing variable references available for that same pass.
+    pieces: Final[list[str]] = _UV_ENV_REFERENCE.split(url)
+    for position in range(0, len(pieces), 2):
+        if literal := pieces[position]:
+            key = f"PIPX_PRIVATE_URL_{uuid4().hex.upper()}"
+            env[key] = literal
+            pieces[position] = f"${{{key}}}"
+    return "".join(pieces)
+
+
 @cache
 def uv_meets_minimum_version(binary: Path) -> bool:
     """Return whether a uv binary is new enough for pipx to use it, and log a warning when it is not.

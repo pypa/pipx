@@ -61,7 +61,11 @@ def has_url_credentials(text: str) -> bool:
     :param text: the argument to inspect.
     :returns: whether the argument contains embedded URL credentials.
     """
-    return "://" in text and redact_url_credentials(text) != text
+    if "://" not in text:
+        return False
+    # A literal password consisting of the masking characters is still a credential.
+    candidate: Final[str] = text.replace("****", "xxxx")
+    return redact_url_credentials(candidate) != candidate
 
 
 def redact_url_credentials(text: str) -> str:
