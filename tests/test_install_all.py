@@ -203,6 +203,21 @@ def snapshot_with_injection(tmp_path: Path, make_snapshot: Callable[[list[list[s
     ])
 
 
+def test_install_all_rejects_an_injection_without_a_package_spec(
+    snapshot_with_injection: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snapshot = json.loads(snapshot_with_injection.read_text(encoding="utf-8"))
+    snapshot["venvs"]["tool"]["metadata"]["injected_packages"]["plugin"]["package_or_url"] = None
+    snapshot_with_injection.write_text(json.dumps(snapshot), encoding="utf-8")
+
+    assert run_pipx_cli(["install-all", str(snapshot_with_injection)]) == 1
+
+    assert ("A package spec is not available for plugin" in capsys.readouterr().err, (CTX.venvs / "tool").exists()) == (
+        True,
+        False,
+    )
+
+
 def test_install_all_can_retry_after_a_pinned_injection_fails(
     tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path]
 ) -> None:

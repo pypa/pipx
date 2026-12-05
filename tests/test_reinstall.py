@@ -1405,6 +1405,8 @@ class _InterruptedPublication:
 
 
 def test_reinstall_finishes_publication_after_interruption(interrupted_publication: _InterruptedPublication) -> None:
+    planned = transaction.reinstall_metadata(CTX.venvs / "empty-project").main_package.resources.apps
+    assert set(planned) == {app_name("empty-project"), interrupted_publication.new_launcher.name}
     assert not run_pipx_cli(["install", str(interrupted_publication.project)])
 
     assert (
@@ -1429,6 +1431,32 @@ def test_reinstall_recovery_preserves_link_changed_after_interruption(
     assert not run_pipx_cli(["install", str(interrupted_publication.project)])
 
     assert (launcher.readlink(), list(CTX.trash.iterdir())) == (replacement, [])
+
+
+@pytest.mark.parametrize(
+    "interrupted_publication", [pytest.param(("after-exposure", True), id="after-exposure")], indirect=True
+)
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("packages", ["removed-plugin"], id="absent-package"),
+        pytest.param("replacements", [], id="malformed-replacements"),
+    ],
+)
+def test_reinstall_keeps_backup_for_an_invalid_publication_plan(
+    interrupted_publication: _InterruptedPublication, field: str, value: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    (backup,) = CTX.trash.glob("*-pipx-recovery")
+    record: Final[Path] = transaction.reinstall_publication_path(backup)
+    plan = json.loads(record.read_text(encoding="utf-8"))
+    plan[field] = value
+    record.write_text(json.dumps(plan), encoding="utf-8")
+
+    assert run_pipx_cli(["pin", "empty-project"]) == 1
+
+    error: Final[str] = " ".join(capsys.readouterr().err.split())
+    assert ("Could not finish publishing empty-project." in error, backup.is_dir()) == (True, True)
+    assert file_or_symlink(interrupted_publication.old_launcher)
 
 
 def test_reinstall_publication_stays_pending_if_its_bin_directory_changed(
