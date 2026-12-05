@@ -19,6 +19,7 @@ from pipx.package_specifier import (
     extract_index_options,
     fix_package_name,
     get_extras,
+    installer_source_environment,
     installs_editable,
     kept_recorded_pip_args,
     package_spec_satisfied,
@@ -33,6 +34,7 @@ from pipx.package_specifier import (
     static_project_name,
     translate_pip_args,
     valid_pypi_name,
+    validate_recorded_source,
     validate_wheel_source_name,
     wheel_project_name,
     with_editable_pip_args,
@@ -75,6 +77,54 @@ def test_absolute_pip_indexes_preserve_option_values_and_positional_arguments(tm
         "--pypi-url",
         "literal",
     ]
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "expected"),
+    [
+        pytest.param("UV_FIND_LINKS", "./wheels,,./other", "{base}/wheels,,{base}/other", id="empty-list-entry"),
+        pytest.param("PIP_REQUIREMENT", "- ./requirements.txt", "- {base}/requirements.txt", id="standard-input"),
+    ],
+)
+def test_installer_source_environment_keeps_special_locations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, expected: str
+) -> None:
+    monkeypatch.setenv(variable, value)
+    assert installer_source_environment(UV, tmp_path)[variable] == expected.format(base=tmp_path.as_uri())
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        pytest.param(Path("tool.lock"), "the recorded local source must be absolute: tool.lock", id="relative-lock"),
+        pytest.param("demo @ https://[host/source", "Unable to parse recorded source", id="invalid-reference"),
+    ],
+)
+def test_recorded_source_rejects_unusable_locations(tmp_path: Path, source: str | Path, message: str) -> None:
+    with pytest.raises(PipxError, match=re.escape(message)):
+        validate_recorded_source(source, tmp_path)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("method", [pytest.param("lstat", id="entry"), pytest.param("readlink", id="target")])
+def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: MockerFixture, method: str) -> None:
+    (target := tmp_path / "project").mkdir()
+    (alias := tmp_path / "checkout").symlink_to(target, target_is_directory=True)
+    mocker.patch.object(Path, method, autospec=True, side_effect=PermissionError)
+
+    assert changeable_by_others(alias) == alias
+
+
+@pytest.mark.parametrize(
+    ("given", "previous"),
+    [
+        pytest.param(["--no-config"], ["--config-file", "uv.toml"], id="disable"),
+        pytest.param(["--config-file", "uv.toml"], ["--no-config"], id="select"),
+    ],
+)
+def test_uv_command_replaces_the_recorded_configuration(given: list[str], previous: list[str]) -> None:
+    recorded: Final[list[str]] = [*previous, "--index-strategy", "first-index"]
+    assert kept_recorded_pip_args(given, recorded, UV, UV) == ["--index-strategy", "first-index"]
 
 
 @pytest.mark.parametrize(
