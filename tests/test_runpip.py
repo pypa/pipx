@@ -21,6 +21,7 @@ from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from pytest_mock import MockerFixture
@@ -295,6 +296,36 @@ def test_runpip_records_opaque_source_alongside_index_install(
     assert (metadata.main_package.package_or_url, metadata.injected_packages["plug"].package_or_url) == (
         runpip_source,
         "plug",
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_ignores_dependency_with_truncated_recorded_url(
+    tmp_path: Path, empty_project_wheel: Path, make_project_with_dependency: Callable[[str], Path]
+) -> None:
+    wheel = write_wheel(tmp_path, "plug", "0.1.0")
+    assert not run_pipx_cli(["install", "--backend", "pip", str(empty_project_wheel)])
+    assert not run_pipx_cli(["inject", "empty-project", str(wheel)])
+    venv = Venv(CTX.venvs / "empty-project")
+    (distribution,) = venv.distribution_records({"plug"})
+    (distribution / "direct_url.json").write_text('{"url": "http://[::1", "dir_info": {}}', encoding="utf-8")
+    source = local_git_spec(make_project_with_dependency("plug==0.1.0"))
+
+    # An in-place pip install leaves the dependency's existing direct_url.json on disk.
+    assert not run_pipx_cli([
+        "runpip",
+        "empty-project",
+        "install",
+        "--ignore-installed",
+        "--find-links",
+        str(tmp_path),
+        source,
+    ])
+
+    metadata = PipxMetadata(venv.root)
+    assert (metadata.main_package.package_or_url, metadata.injected_packages["plug"].package_or_url) == (
+        source,
+        str(wheel),
     )
 
 
