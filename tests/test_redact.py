@@ -13,6 +13,9 @@ from pipx.redact import redact_url_credentials
             "pip --index-url https://****:****@host/simple",
             id="user-and-password",
         ),
+        pytest.param(
+            "-ihttps://example.invalid?token=fixture", "-ihttps://example.invalid?token=****", id="attached-index"
+        ),
         pytest.param("pip git+https://t0ken@host/repo.git", "pip git+https://****@host/repo.git", id="token"),
         pytest.param("pip foo @ https://host/a@b.whl", "pip foo @ https://host/a@b.whl", id="no-credentials"),
         pytest.param("https://host?x=a@b", "https://host?x=a@b", id="at-in-query"),

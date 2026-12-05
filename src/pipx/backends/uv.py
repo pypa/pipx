@@ -13,11 +13,13 @@ __lazy_modules__ = [
     "pipx.backends.pip",
     "pipx.package_specifier",
     "pipx.paths",
+    "pipx.redact",
     "pipx.subprocess_runner",
     "pipx.trash",
     "pipx.util",
     "subprocess",
     "tomllib",
+    "uuid",
 ]
 
 import json
@@ -30,7 +32,9 @@ from contextlib import nullcontext
 from functools import cache
 from importlib import import_module
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
+from uuid import uuid4
 
 from packaging.version import InvalidVersion, Version
 
@@ -43,6 +47,7 @@ from pipx.package_specifier import (
     uv_index_names,
 )
 from pipx.paths import CTX
+from pipx.redact import has_url_credentials
 from pipx.subprocess_runner import run_subprocess, subprocess_post_check
 from pipx.trash import running_launcher_moved_aside
 from pipx.util import PipxError, reject_empty_index, which_on_path
@@ -67,6 +72,20 @@ def _load_uv_bin_finder() -> Callable[[], str] | None:
 
 
 _FIND_UV_BIN_FROM_EXTRA: Final[Callable[[], str] | None] = _load_uv_bin_finder()
+_UV_INDEX_ENV: Final[MappingProxyType[str, tuple[str, str]]] = MappingProxyType({
+    "--default-index": ("UV_DEFAULT_INDEX", ""),
+    "--extra-index-url": ("UV_EXTRA_INDEX_URL", " "),
+    "--index": ("UV_INDEX", " "),
+    "--find-links": ("UV_FIND_LINKS", ","),
+})
+_UV_REQUIREMENT_URL: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?P<prefix> (?:[^@]*? @ \s*)? https?:// )  # PEP 508 name and scheme stay visible to the parser
+    (?P<url> \S+ )                             # uv expands the rest of the URL in the child
+    (?P<marker> \s+ ; .* )?                     # keep an environment marker outside the URL
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 _MIN_UV_VERSION: Final[Version] = Version("0.9.17")
 # Version() validates the captured token
 _VERSION_RE: Final[re.Pattern[str]] = re.compile(r"uv\s+(\S+)")
@@ -221,7 +240,8 @@ class UvBackend(Backend):
             cmd += ["--upgrade-package", upgrade_package]
         if no_deps:
             cmd.append("--no-deps")
-        cmd += [*self._default_index_args(self._strip_pip_quiet_flags(pip_args)), *requirements]
+        args, env = self._source_arguments(self._strip_pip_quiet_flags(pip_args), requirements)
+        cmd += args
         # unlike pip, which moves the files it replaces aside, uv deletes them in place, and Windows refuses that for
         # the running launcher of a pipx upgrading itself
         with running_launcher_moved_aside(venv_python.parent) if WINDOWS else nullcontext():
@@ -230,7 +250,7 @@ class UvBackend(Backend):
                 run_dir=str(run_dir),
                 log_stdout=not log_pip_errors,
                 log_stderr=not log_pip_errors,
-                env_overrides=self._env_overrides(pip_args),
+                env_overrides=env,
                 stream_output=verbose,
             )
         if log_pip_errors:
@@ -239,6 +259,31 @@ class UvBackend(Backend):
 
     def _uv_pip_command(self, subcommand: str, venv_python: Path, *, verbose: bool) -> list[str | Path]:
         return [self._binary, "pip", subcommand, "--python", str(venv_python), "--verbose" if verbose else "--quiet"]
+
+    def _source_arguments(
+        self, args: list[str], requirements: Sequence[str] = ()
+    ) -> tuple[list[str], dict[str, str | None]]:
+        env: Final[dict[str, str | None]] = self._env_overrides(args)
+        translated: Final[list[str]] = [*self._default_index_args(args), *requirements]
+        if not any(map(has_url_credentials, translated)):
+            return translated, env
+
+        moved: Final[set[int]] = self._index_environment(translated[: len(args)], env)
+        result: Final[list[str]] = []
+        for position, arg in enumerate(translated):
+            if position in moved:
+                continue
+            if has_url_credentials(arg):
+                match = _UV_REQUIREMENT_URL.fullmatch(arg)
+                if position < len(args) or match is None:
+                    msg = "Use a credential helper for this authenticated installer option or repository URL."
+                    raise PipxError(msg)
+                key = f"PIPX_PRIVATE_URL_{uuid4().hex.upper()}"
+                env[key] = match["url"]
+                result.append(f"{match['prefix']}${{{key}}}{match['marker'] or ''}")
+            else:
+                result.append(arg)
+        return result, env
 
     @staticmethod
     def _default_index_args(pip_args: list[str]) -> list[str]:
@@ -251,6 +296,35 @@ class UvBackend(Backend):
             for arg in pip_args
             for flag, separator, value in [arg.partition("=")]
         ]
+
+    @staticmethod
+    def _index_environment(args: list[str], env: dict[str, str | None]) -> set[int]:
+        # A CLI flag overrides its environment variable, so move every occurrence of each affected flag together.
+        indexes: Final[dict[str, list[tuple[int, int, str]]]] = {}
+        positions = enumerate(args)
+        for start, arg in positions:
+            if arg == "--":
+                break
+            flag, sep, value = arg.partition("=")
+            if arg.startswith("-f"):
+                flag, sep, value = "--find-links", arg[2:3], arg[2:].removeprefix("=")
+            if flag in _UV_INDEX_ENV:
+                end, value = (start, value) if sep else next(positions, (start, ""))
+                indexes.setdefault(flag, []).append((start, end, value))
+
+        moved: Final[set[int]] = set()
+        for flag, group in indexes.items():
+            if not any(has_url_credentials(value) for _, _, value in group):
+                continue
+            key, separator = _UV_INDEX_ENV[flag]
+            if not separator and len(group) != 1:
+                msg = f"Pass {flag} only once."
+                raise PipxError(msg)
+            env[key] = separator.join(value for _, _, value in group)
+            for start, end, _ in group:
+                moved.update(range(start, end + 1))
+
+        return moved
 
     @staticmethod
     def _strip_pip_quiet_flags(pip_args: list[str]) -> list[str]:
@@ -338,17 +412,16 @@ class UvBackend(Backend):
         :returns: the outdated packages.
         """
         reject_empty_index(index_args)
+        args, env = self._source_arguments(index_args)
         cmd: Final[list[str | Path]] = [
             *self._uv_pip_command("list", venv_python, verbose=False),
             "--outdated",
             "--format=json",
-            *self._default_index_args(index_args),
+            *args,
             *(f"--exclude={name}" for name in exclude),
         ]
         process: Final[CompletedProcess[str]] = run_subprocess(
-            cmd,
-            run_dir=None if uv_index_names(index_args) else str(venv_root),
-            env_overrides=self._env_overrides(index_args),
+            cmd, run_dir=None if uv_index_names(index_args) else str(venv_root), env_overrides=env
         )
         return outdated_packages_from_process(process)
 

@@ -273,6 +273,18 @@ def _served_archive_spec(project: Path) -> Generator[str, None, None]:
             server.shutdown()
 
 
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_keeps_authenticated_archive_source(backend: str, empty_project: Path) -> None:
+    with _served_archive_spec(empty_project) as archive:
+        spec: Final[str] = f"empty-project @ {archive}?token=fixture"
+        assert not run_pipx_cli(["install", "--backend", backend, spec])
+        assert not run_pipx_cli(["reinstall", "empty-project"])
+
+    record: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
+    assert (record.package_or_url, record.package_version) == (spec, "0.1.0")
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_force_install(capsys: pytest.CaptureFixture[str]) -> None:
     run_pipx_cli(["install", "pycowsay"])

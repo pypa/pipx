@@ -45,7 +45,7 @@ from typing import (
 
 from pipx.constants import MINGW, WINDOWS
 from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt, uninterrupted
-from pipx.redact import redact_command_line, redact_url_credentials
+from pipx.redact import has_url_credentials, redact_command_line, redact_url_credentials
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -61,6 +61,14 @@ if not WINDOWS:
     import termios
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_VCS_SCHEME: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?:^|^-[ie]|[@=\s])        # bare, attached or named requirement
+    (?:git|hg|svn|bzr) \+     # version control backend
+    [-a-z0-9.]+ $              # transport before ://
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
 _StartedProcess = TypeVar("_StartedProcess", bound="subprocess.Popen[str] | subprocess.Popen[bytes]")
 _PRIVATE_INSTALL_DIR: Final[ContextVar[Path | None]] = ContextVar("private_install_dir", default=None)
 _STREAM_STDOUT_TO_STDERR: Final[ContextVar[bool]] = ContextVar("stream_stdout_to_stderr", default=False)
@@ -207,6 +215,9 @@ def run_subprocess(  # ruff:ignore[too-many-arguments]  # thin wrapper over subp
     if cmd_str_list and "python" in Path(cmd_str_list[0]).name.lower():
         env.setdefault("PYTHONSAFEPATH", "1")
 
+    if cmd_str_list[1:3] == ["-m", "pip"]:
+        _protect_pip_arguments(cmd_str_list, env)
+
     if stream_output:
         completed_process = _run_streaming_subprocess(
             cmd_str_list,
@@ -259,6 +270,32 @@ def _subprocess_env(env_overrides: dict[str, str | None] | None) -> dict[str, st
             TMPDIR=str(directory), TEMP=str(directory), TMP=str(directory), PIP_LOG=os.devnull, PIP_REPORT=os.devnull
         )
     return env
+
+
+def _protect_pip_arguments(cmd: list[str], env: dict[str, str]) -> None:
+    private: Final[list[str]] = [arg for arg in cmd[3:] if has_url_credentials(arg)]
+    if not private:
+        return
+    if any(_VCS_SCHEME.search(arg.partition("://")[0]) for arg in private):
+        msg = "Use your version control credential helper for repository URLs with credentials."
+        raise PipxError(msg)
+    env["PIPX_PRIVATE_PIP_ARGS"] = json.dumps(cmd[3:])
+    # Load only pipx's two stdlib-only modules from its installation, including when pipx runs as a zipapp.
+    cmd[1:] = [
+        "-c",
+        """\
+import sys
+if sys.path[:1] == [""]:
+    del sys.path[0]
+from types import ModuleType
+package = ModuleType("_pipx_installer")
+package.__path__ = [sys.argv.pop(1)]
+sys.modules[package.__name__] = package
+import runpy
+runpy.run_module("_pipx_installer._private_pip", run_name="__main__", alter_sys=True)
+""",
+        str(Path(__file__).parent),
+    ]
 
 
 def _run_streaming_subprocess(

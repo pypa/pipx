@@ -394,6 +394,69 @@ def test_uv_list_outdated_rejects_recorded_empty_index(tmp_path: Path, uv_run_su
     uv_run_subprocess.assert_not_called()
 
 
+def test_uv_install_keeps_private_sources_off_argv(tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    index: Final[str] = "https://demo:fixture@index.invalid/simple"
+    wheel: Final[str] = "demo @ https://packages.invalid/demo.whl?token=fixture"
+    UvBackend().install(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        requirements=[wheel],
+        pip_args=["--index-url", index, "--index=first", "--index", f"private={index}", "--find-links=local", "--"],
+        verbose=False,
+    )
+
+    command = uv_run_subprocess.call_args.args[0]
+    env = uv_run_subprocess.call_args.kwargs["env_overrides"]
+    key = next(key for key in env if key.startswith("PIPX_PRIVATE_URL_"))
+    assert (command[6:], env["UV_DEFAULT_INDEX"], env["UV_INDEX"], env[key]) == (
+        ["--find-links=local", "--", f"demo @ https://${{{key}}}"],
+        index,
+        f"first private={index}",
+        "packages.invalid/demo.whl?token=fixture",
+    )
+
+
+def test_uv_outdated_keeps_private_source_priority(tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    links: Final[str] = "https://sources.invalid/wheels?token=fixture"
+    uv_run_subprocess.return_value.stdout = "[]"
+    UvBackend().list_outdated(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        index_args=[f"-f{links}", "--find-links", "/local/wheels"],
+        exclude=["demo"],
+    )
+    assert (
+        uv_run_subprocess.call_args.args[0][6:],
+        uv_run_subprocess.call_args.kwargs["env_overrides"]["UV_FIND_LINKS"],
+    ) == (
+        ["--outdated", "--format=json", "--exclude=demo"],
+        f"{links},/local/wheels",
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param(
+            ["--default-index", "https://example.invalid?token=fixture", "--default-index=other"],
+            "only once",
+            id="duplicate",
+        ),
+        pytest.param(
+            ["--config-setting=source=https://example.invalid?token=fixture"], "credential helper", id="opaque"
+        ),
+    ],
+)
+def test_uv_refuses_private_options_it_cannot_preserve(
+    options: list[str], expected: str, tmp_path: Path, uv_run_subprocess: MockType
+) -> None:
+    with pytest.raises(PipxError, match=expected):
+        UvBackend().install(
+            venv_root=tmp_path, venv_python=tmp_path / "python", requirements=["demo"], pip_args=options, verbose=False
+        )
+    uv_run_subprocess.assert_not_called()
+
+
 def test_uv_install_silences_progress_bar(tmp_path: Path, uv_run_subprocess: MockType) -> None:
     UvBackend().install(
         venv_root=tmp_path, venv_python=tmp_path / "bin" / "python", requirements=["demo"], pip_args=[], verbose=False

@@ -38,6 +38,11 @@ pipx resolves a relative ``--find-links`` (``-f``) path against the directory yo
 absolute path. After ``pipx runpip my-package install --no-index -f ./wheels my-package``, a later upgrade or reinstall
 reads the same ``wheels`` directory from wherever you start it.
 
+On upgrades, reinstalls, snapshot restores and update checks, pipx passes authenticated HTTP package and index URLs to
+the installer in its environment. pip uses in-process build dependencies when supported. If pip needs to pass an
+authenticated URL to another process, use a keyring or ``.netrc``. Use your version control credential helper for
+repository URLs and a credential store for uv options outside the package and index URLs.
+
 With pip, ``pipx list --outdated`` and the update check in ``pipx upgrade-all`` use the same proxy, certificate,
 timeout, and retry options as the upgrade. If you pass a relative certificate path to ``upgrade-all``, pipx resolves
 it from the directory you ran the command in.

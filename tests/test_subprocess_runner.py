@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import logging
 import os
@@ -663,6 +664,69 @@ def test_subprocess_post_check_reports_failed_command_without_credentials(args: 
         subprocess_post_check(subprocess.CompletedProcess(args, 1, "", ""))
 
     assert error.value.raw_message == expected
+
+
+def test_pip_loads_private_arguments_inside_the_installer(tmp_path: Path) -> None:
+    # A local stand-in records what the installer receives without contacting a package index.
+    (tmp_path / "pip.py").write_text(
+        "import hashlib, json, os, sys\n"
+        "print(json.dumps([sys.argv[1:-1], hashlib.sha256(sys.argv[-1].encode()).hexdigest(), "
+        "'PIPX_PRIVATE_PIP_ARGS' in os.environ]))",
+        encoding="utf-8",
+    )
+    url: Final[str] = "https://demo:fixture@example.invalid/git+artifacts/simple"
+    args: Final[list[str]] = ["list", "--index-url", url]
+    process = run_subprocess([sys.executable, "-m", "pip", *args], env_overrides={"PYTHONPATH": str(tmp_path)})
+    assert (process.returncode, url in process.args, json.loads(process.stdout)) == (
+        0,
+        False,
+        [
+            ["list", "--index-url"],
+            hashlib.sha256(url.encode()).hexdigest(),
+            False,
+        ],
+    )
+
+
+@pytest.mark.parametrize("version", ["23.3.2", "26.2.2"])
+def test_private_index_supports_wheel_installs_with_bundled_pip(
+    version: str, tmp_path: Path, package_cache_dir: Path
+) -> None:
+    target: Final[Path] = tmp_path / "installed"
+    process = run_subprocess(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--find-links",
+            str(package_cache_dir),
+            "--index-url",
+            "https://example.invalid/simple?token=fixture",
+            "--target",
+            str(target),
+            "pycowsay==0.0.0.2",
+        ],
+        env_overrides={"PYTHONPATH": str(package_cache_dir / f"pip-{version}-py3-none-any.whl")},
+    )
+    assert (process.returncode, (target / "pycowsay-0.0.0.2.dist-info" / "METADATA").is_file()) == (0, True)
+
+
+def test_pip_refuses_to_forward_private_urls_to_a_second_interpreter() -> None:
+    url: Final[str] = "https://index.invalid/simple?token=fixture"
+    process = run_subprocess([sys.executable, "-m", "pip", "--python", sys.executable, "list", "--index-url", url])
+
+    assert (process.returncode != 0, "Use a credential helper" in process.stderr, url in process.stderr) == (
+        True,
+        True,
+        False,
+    )
+
+
+def test_pip_refuses_embedded_vcs_credentials() -> None:
+    with pytest.raises(PipxError, match="version control credential helper"):
+        run_subprocess([sys.executable, "-m", "pip", "install", "demo @ git+https://demo:fixture@example.invalid/repo"])
 
 
 @pytest.mark.parametrize("stream", [pytest.param("stdout", id="stdout"), pytest.param("stderr", id="stderr")])
