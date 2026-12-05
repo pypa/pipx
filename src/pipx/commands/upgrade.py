@@ -81,6 +81,7 @@ from pipx.package_specifier import (
     installs_editable,
     parse_specifier_for_upgrade,
     valid_pypi_name,
+    validate_recorded_source,
     with_recorded_index,
 )
 from pipx.paths import CTX
@@ -365,14 +366,17 @@ def _upgrade_packages(
         set(package_names) if packages_to_upgrade is None else set(package_names).intersection(packages_to_upgrade)
     )
     # checked before the cooldown write and the first upgrade, so a refused source changes nothing
-    selected_pip_args: Final[dict[str, list[str]]] = {
-        package_name: main_pip_args
-        if package_name == venv.main_package_name
-        else with_recorded_index(
-            options.pip_args, venv.package_metadata[package_name].pip_args, venv.root, venv.backend_name
+    selected_pip_args: Final[dict[str, list[str]]] = {}
+    packages = venv.package_metadata
+    for name in selected:
+        package = packages[name]
+        if not package.pinned:
+            validate_recorded_source(package.package_or_url, venv.root)
+        selected_pip_args[name] = (
+            main_pip_args
+            if name == venv.main_package_name
+            else with_recorded_index(options.pip_args, package.pip_args, venv.root, venv.backend_name)
         )
-        for package_name in selected
-    }
     cooldown_days: Final[int | None] = options.cooldown.days
     venv.check_upgrade_cutoffs(selected_pip_args, cooldown_days)
     if cooldown_days is not None:

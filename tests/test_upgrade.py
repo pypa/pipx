@@ -777,6 +777,22 @@ def test_upgrade_keeps_deferred_copy_from_new_alias(mocker: MockerFixture) -> No
     assert exposed.read_text(encoding="utf-8") == "new"
 
 
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_validates_plugin_source_before_upgrading_main(tmp_path: Path, package_cache_dir: Path) -> None:
+    write_wheel(tmp_path, "tool", "1.0")
+    plugin = write_wheel(tmp_path, "plugin", "1.0")
+    args = f"--pip-args=--no-index --find-links='{tmp_path}' --find-links='{package_cache_dir}'"
+    assert not run_pipx_cli(["install", "--backend", "pip", args, "tool"])
+    assert not run_pipx_cli(["inject", "tool", str(plugin)])
+    write_wheel(tmp_path, "tool", "2.0")
+    plugin.chmod(0o660)
+
+    assert run_pipx_cli(["upgrade", "--include-injected", "tool"]) == 1
+
+    assert PipxMetadata(CTX.venvs / "tool").main_package.package_version == "1.0"
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_rollback_preserves_exposed_resources(tmp_path: Path, package_cache_dir: Path) -> None:
     for wheel in package_cache_dir.glob("pip-*.whl"):

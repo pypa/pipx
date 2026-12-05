@@ -55,6 +55,7 @@ from pipx.package_specifier import (
     local_project_name,
     source_without_extras,
     valid_pypi_name,
+    validate_recorded_source,
     with_recorded_index,
 )
 from pipx.paths import CTX
@@ -384,6 +385,7 @@ def _main_spec_with_extras(venv: Venv, package_spec: str) -> str | None:
     # NAME[extra] @ URL names the same source as a bare recorded URL
     if source_without_extras(package_spec) not in {name, recorded_source, f"{name} @ {recorded_source}"}:
         return None
+    validate_recorded_source(recorded, venv.root)
     return add_extras(recorded, venv.main_package_name, extras)
 
 

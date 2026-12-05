@@ -128,7 +128,7 @@ def test_rebuild_keeps_preinstalled_package(preinstalled_app: tuple[Path, Path],
     assert _recorded_preinstall() == expected
 
 
-def _recorded_preinstall() -> tuple[list[str], list[str]]:
+def _recorded_preinstall() -> tuple[list[str], list[str] | None]:
     return (
         sorted(path.name for path in (CTX.venvs / "acme-app").rglob("acme_toolkit-*.dist-info")),
         PipxMetadata(CTX.venvs / "acme-app").main_package.preinstall_packages,
@@ -173,12 +173,79 @@ def test_reinstall_refuses_changeable_preinstall_source(
     preinstalled_app: tuple[Path, Path], mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
     toolkit, _application = preinstalled_app
-    mocker.patch("pipx.package_specifier.changeable_by_others", autospec=True, return_value=toolkit)
+    mocker.patch(
+        "pipx.package_specifier.changeable_by_others",
+        autospec=True,
+        side_effect=lambda path: toolkit if path == toolkit else None,
+    )
 
     assert run_pipx_cli(["reinstall", "acme-app"]) == 1
 
     assert "refusing to replay a preinstall source another account can change" in capsys.readouterr().err
     assert _recorded_preinstall() == (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())])
+
+
+def test_legacy_rebuild_requires_original_preinstall_sources(
+    preinstalled_app: tuple[Path, Path], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    toolkit, _application = preinstalled_app
+    record = CTX.venvs / "acme-app" / PIPX_INFO_FILENAME
+    metadata = json.loads(record.read_text(encoding="utf-8"))
+    del metadata["main_package"]["preinstall_packages"]
+    metadata["pipx_metadata_version"] = "0.12"
+    record.write_text(json.dumps(metadata), encoding="utf-8")
+
+    assert run_pipx_cli(["reinstall", "acme-app"]) == 1
+    assert ("this record has no preinstall history" in capsys.readouterr().err, _recorded_preinstall()) == (
+        True,
+        (["acme_toolkit-1.0.dist-info"], None),
+    )
+
+    assert not run_pipx_cli(["list", "--json"])
+    snapshot = json.loads(capsys.readouterr().out)
+    snapshot["venvs"]["acme-app"]["metadata"]["main_package"]["preinstall_packages"] = [str(toolkit)]
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+    assert not run_pipx_cli(["install-all", "--force", str(path)])
+    assert _recorded_preinstall() == (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())])
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["reinstall", "pycowsay"], id="reinstall"),
+        pytest.param(["install", "--force", "pycowsay"], id="force"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_rebuild_requires_a_protected_recorded_lock(
+    make_pylock: Callable[[str, str], Path], capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    lock = make_pylock("pycowsay", "0.0.0.2")
+    assert not run_pipx_cli(["install", "--lock", str(lock), "pycowsay"])
+    lock.chmod(0o660)
+    assert run_pipx_cli(command) == 1
+    assert (
+        "refusing to replay a recorded source" in capsys.readouterr().err,
+        (CTX.bin_dir / app_name("pycowsay")).is_file(),
+    ) == (True, True)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("command", ["reinstall", "upgrade"])
+def test_replay_requires_a_protected_local_app(
+    preinstalled_app: tuple[Path, Path], capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    toolkit, application = preinstalled_app
+    application.chmod(0o660)
+
+    assert run_pipx_cli([command, "acme-app"]) == 1
+
+    assert (str(application) in capsys.readouterr().err, _recorded_preinstall()) == (
+        True,
+        (["acme_toolkit-1.0.dist-info"], [str(toolkit.resolve())]),
+    )
 
 
 @pytest.mark.usefixtures("preinstalled_app")
@@ -282,6 +349,26 @@ def test_reinstall_refuses_recorded_find_links_writable_by_others(
     assert (
         f"another account can change {shared_find_links}, and with it what gets installed." in capsys.readouterr().err
     )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("option", ["--find-links", "--index-url", "--cert"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_checks_the_original_recorded_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
+    (source := tmp_path / "source").mkdir()
+    (directory := tmp_path / "links").mkdir()
+    (alias := directory / "local-source").symlink_to(source, target_is_directory=True)
+    metadata = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(metadata.main_package, pip_args=[option, str(alias)])
+    metadata.write()
+    directory.chmod(0o770)
+
+    assert run_pipx_cli(["reinstall", "pycowsay"]) == 1
+
+    assert f"another account can change {directory}" in capsys.readouterr().err
 
 
 @pytest.fixture

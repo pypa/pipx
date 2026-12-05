@@ -94,6 +94,7 @@ from pipx.package_specifier import (
     translate_pip_args,
     trusted_recorded_pip_args,
     trusted_recorded_preinstall_packages,
+    validate_recorded_source,
     with_recorded_index,
 )
 from pipx.paths import CTX
@@ -224,7 +225,8 @@ def reinstall(
     # checked before the backup, so a refused source leaves the environment as it was
     backend: Final[str] = options.backend.cli or venv.pipx_metadata.backend
     main_pip_args: Final[list[str]] = _repair_pip_args(venv, main_package, given, backend)
-    trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
+    if main_package.lock_file is None:
+        trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
     injected_pip_args: Final[dict[str, list[str]]] = {
         name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [], backend)
         for name, package in venv.pipx_metadata.injected_packages.items()
@@ -266,6 +268,8 @@ def _refuse_canonical_name_taken(venv_dir: Path) -> None:
 
 
 def _repair_pip_args(venv: Venv, package: PackageInfo, given: list[str], backend: str | None = None) -> list[str]:
+    validate_recorded_source(package.package_or_url, venv.root)
+    validate_recorded_source(package.lock_file, venv.root)
     recorded_backend: Final[str] = venv.backend_name
     pip_args: Final[list[str]] = (
         with_recorded_index(given, package.pip_args, venv.root, recorded_backend)

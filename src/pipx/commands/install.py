@@ -76,6 +76,7 @@ from pipx.package_specifier import (
     translate_pip_args,
     trusted_recorded_pip_args,
     trusted_recorded_preinstall_packages,
+    validate_recorded_source,
     with_recorded_index,
     would_replace_direct_source,
 )
@@ -207,18 +208,21 @@ def _install_spec_venv(
             package_cooldown: Final[int | None] = _resolve_cooldown(
                 main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
-            if (options.backend.cli or venv_metadata.backend) == PIP and (
-                options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
-            ):
+            restores = options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
+            if (options.backend.cli or venv_metadata.backend) == PIP and restores:
                 for package, pip_args in zip(packages[1:], package_pip_args[1:], strict=True):
                     assert_single_pip_cutoff(
                         pip_args, _first_cooldown(options.cooldown.days, package.cooldown_days, package_cooldown)
                     )
+            validate_recorded_source(main_package.lock_file, venv_dir)
+            main_spec, *injected_specs = [
+                _generate_package_spec(package, venv_dir) for package in (packages if restores else (main_package,))
+            ]
             interpreter, python_from_snapshot = _snapshot_interpreter(venv_dir, venv_metadata, options)
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
                 None,
-                [_generate_package_spec(main_package)],
+                [main_spec],
                 InstallOptions(
                     local_bin_dir=options.local_bin_dir,
                     local_man_dir=options.local_man_dir,
@@ -229,7 +233,7 @@ def _install_spec_venv(
                         python_flag_passed=options.environment.python_flag_passed,
                         preinstall_packages=(
                             trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
-                            if options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
+                            if main_package.lock_file is None and restores
                             else None
                         ),
                     ),
@@ -260,13 +264,13 @@ def _install_spec_venv(
             )
             # install left an existing environment alone, so its injected packages must not change it either
             replayed: Final[list[PackageInfo]] = [main_package]
-            for inject_package, inject_pip_args in (
-                () if installed.data.skipped else zip(packages[1:], package_pip_args[1:], strict=True)
+            for inject_package, inject_spec, inject_pip_args in (
+                () if installed.data.skipped else zip(packages[1:], injected_specs, package_pip_args[1:], strict=True)
             ):
                 with pinned_constraints((*replayed, inject_package)) as replay_constraints:
                     inject(
                         venv_dir,
-                        [_generate_package_spec(inject_package)],
+                        [inject_spec],
                         [],
                         InjectOptions(
                             pip_args=inject_pip_args,
@@ -345,6 +349,17 @@ def _resolve_cooldown(
 
 def _first_cooldown(*candidates: int | None) -> int | None:
     return next((candidate for candidate in candidates if candidate is not None), None)
+
+
+def _generate_package_spec(package_info: PackageInfo, venv_dir: Path) -> str:
+    if not package_info.package_or_url:
+        msg = f"A package spec is not available for {package_info.package}"
+        raise PipxError(msg)
+
+    validate_recorded_source(package_info.package_or_url, venv_dir)
+    if package_info.package == package_info.package_or_url:
+        return f"{package_info.package}=={package_info.package_version}"
+    return package_info.package_or_url
 
 
 def _snapshot_interpreter(venv_dir: Path, metadata: PipxMetadata, options: InstallOptions) -> tuple[str | None, bool]:
@@ -1076,11 +1091,31 @@ def _capture_rebuild_publication(venv: Venv, options: InstallOptions) -> Rebuild
 
 def _build_install(venv: Venv, build: _EnvironmentBuild, run: _InstallRun, backup: VenvBackup, *, exists: bool) -> Venv:
     options: Final[InstallOptions] = run.options
+    recorded: Final[PackageInfo] = venv.pipx_metadata.main_package
+    if (
+        build.lock_file is None
+        and build.creation.preinstall_packages is None
+        and (recorded.preinstall_packages is None or recorded.preinstall_packages)
+    ):
+        build = replace(
+            build,
+            creation=replace(
+                build.creation,
+                preinstall_packages=trusted_recorded_preinstall_packages(recorded.preinstall_packages, venv.root),
+            ),
+            pip_args=with_recorded_index(
+                build.pip_args,
+                extract_index_options(recorded.pip_args, backend=venv.backend_name),
+                venv.root,
+                venv.backend_name,
+            ),
+        )
     if build.lock_file is None:
         venv.validate_pip_cutoff(build.pip_args, build.cooldown_days)
     venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
-    recorded_lock: Final[Path | None] = venv.pipx_metadata.main_package.lock_file
-    if exists and (build.lock_file is not None or (options.record.replace_lock and recorded_lock is not None)):
+    if run.lock_file is None and not options.record.replace_lock:
+        validate_recorded_source(recorded.lock_file, venv.root)
+    if exists and (build.lock_file is not None or (options.record.replace_lock and recorded.lock_file is not None)):
         backup.remove_venv()
         venv = Venv(
             venv.root, python=venv.python, verbose=options.verbose, backend=BackendOptions(cli=venv.backend_name)
@@ -1096,7 +1131,6 @@ def _install_on_supported_python(
     venv_backup: VenvBackup,
     messages: list[OutputMessage],
 ) -> Venv:
-    recorded: Final[PackageInfo] = venv.pipx_metadata.main_package
     try:
         # uv installs onto an interpreter above the package's upper bound, so ask the metadata as well
         constraint = build.run(venv).unsupported_python
@@ -1110,20 +1144,6 @@ def _install_on_supported_python(
         options.environment,
         messages=messages,
     )
-    if build.creation.preinstall_packages is None and recorded.preinstall_packages:
-        build = replace(
-            build,
-            creation=replace(
-                build.creation,
-                preinstall_packages=trusted_recorded_preinstall_packages(recorded.preinstall_packages, venv.root),
-            ),
-            pip_args=with_recorded_index(
-                build.pip_args,
-                extract_index_options(recorded.pip_args, backend=venv.backend_name),
-                venv.root,
-                venv.backend_name,
-            ),
-        )
     venv_backup.remove_venv()
     # the rebuild deletes the recorded backend; resolving it again could switch installer and index
     rebuilt: Final[Venv] = Venv(
@@ -1199,16 +1219,6 @@ class _InstalledPackage:
     location: str
     interpreter: str | None
     backend: str
-
-
-def _generate_package_spec(package_info: PackageInfo) -> str:
-    if not package_info.package_or_url:
-        msg = f"A package spec is not available for {package_info.package}"
-        raise PipxError(msg)
-
-    if package_info.package == package_info.package_or_url:
-        return f"{package_info.package}=={package_info.package_version}"
-    return package_info.package_or_url
 
 
 __all__ = [

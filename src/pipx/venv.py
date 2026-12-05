@@ -880,14 +880,14 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
 
     def _preinstall_packages_to_record(
         self, package_name: str, preinstall_packages: Sequence[str] | None, *, is_main_package: bool
-    ) -> list[str]:
+    ) -> list[str] | None:
         # an injected package is not a preinstall step; an upgrade of the main package names no new specs and keeps
         # the ones already on file
         if not is_main_package:
             return []
         if preinstall_packages is None:
             recorded = self.package_metadata.get(package_name)
-            return [] if recorded is None else list(recorded.preinstall_packages)
+            return [] if recorded is None else recorded.preinstall_packages
         return list(preinstall_packages)
 
     @property

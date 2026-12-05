@@ -47,7 +47,7 @@ class _RawPackageRecord(TypedDict, total=False):
     package: str | None
     package_or_url: str | None
     pip_args: list[str]
-    preinstall_packages: list[str]
+    preinstall_packages: list[str] | None
     package_version: str
     expected_apps: list[str]
     lock_file: Path | None
@@ -164,6 +164,10 @@ class PipxMetadata:
         :raises PipxError: when the metadata cannot be read or a snapshot's explicit config path is relative.
         """
         self._convert_legacy_metadata(input_dict)
+        # Preinstall first appeared when pipx wrote schema 0.2. Older schemas could not record a preinstall.
+        input_dict["main_package"].setdefault(
+            "preinstall_packages", [] if input_dict["pipx_metadata_version"] == "0.1" else None
+        )
         if from_snapshot:
             for package in (input_dict["main_package"], *input_dict.get("injected_packages", {}).values()):
                 reject_relative_snapshot_config_paths(package["pip_args"])
@@ -354,8 +358,7 @@ class PackageInfo:
     :param lock_file: the lock file the environment was installed from, or None.
     :param cooldown_days: the cooldown in days applied to the new releases, or None.
     :param pinned: whether the package is pinned.
-    :param preinstall_packages: specs installed before the main package. Empty for an injected package and for a
-        record written before pipx stored them.
+    :param preinstall_packages: specs installed before the main package, or None when an older record omits them.
     """
 
     package: str | None
@@ -368,7 +371,7 @@ class PackageInfo:
     lock_file: Path | None = None
     cooldown_days: int | None = None
     pinned: bool = False
-    preinstall_packages: list[str] = field(default_factory=list)
+    preinstall_packages: list[str] | None = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: _RawPackageInfo) -> Self:
@@ -472,7 +475,7 @@ class PackageInfo:
             "package": self.package,
             "package_or_url": self.package_or_url,
             "pip_args": self.pip_args,
-            "preinstall_packages": self.preinstall_packages,
+            **({"preinstall_packages": self.preinstall_packages} if self.preinstall_packages is not None else {}),
             "package_version": self.package_version,
             "expected_apps": self.expected_apps,
             "lock_file": self.lock_file,

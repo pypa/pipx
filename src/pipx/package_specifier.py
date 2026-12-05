@@ -297,7 +297,7 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
             arguments = filtered
 
     return package_or_url, [
-        *_render(_absolute_paths(arguments, Path.cwd(), reject_empty=True)),
+        *_render(_absolute_paths(arguments, Path.cwd())),
         *operands,
     ]
 
@@ -488,9 +488,9 @@ def _render(  # simplint: ignore[definition-before-use]  # keep path normalizati
 
 
 def _absolute_paths(  # simplint: ignore[definition-before-use]  # shared index path normalization
-    arguments: list[_PipArgument], base: Path, *, reject_empty: bool, uv_find_links: bool = False
+    arguments: list[_PipArgument], base: Path, *, recorded: bool = False, uv_find_links: bool = False
 ) -> list[_PipArgument]:
-    if reject_empty:
+    if not recorded:
         _reject_empty_paths(arguments)
 
     def absolute_index(value: str, *, named: bool) -> str:
@@ -501,7 +501,7 @@ def _absolute_paths(  # simplint: ignore[definition-before-use]  # shared index 
         # Bare names can select an index defined in uv configuration.
         if not location or (named and not prefix and location not in {".", ".."} and _INDEX_NAME.fullmatch(location)):
             return value
-        path: Final[Path] = Path(_absolute_path_value(location, base))
+        path: Final[Path] = Path(_absolute_path_value(location, base, follow_links=not recorded))
         return prefix + path.as_uri() if path.is_absolute() else value
 
     def absolute_indexes(option: str, value: str) -> str:
@@ -517,7 +517,7 @@ def _absolute_paths(  # simplint: ignore[definition-before-use]  # shared index 
             value=(
                 _absolute_uv_find_links(argument.value, base)
                 if uv_find_links and argument.name in {"-f", "--find-links"}
-                else _absolute_path_value(argument.value, base)
+                else _absolute_path_value(argument.value, base, follow_links=not recorded)
             ),
         )
         if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and argument.value.strip()
@@ -536,7 +536,7 @@ def _reject_empty_paths(arguments: list[_PipArgument]) -> None:
             raise PipxError(msg)
 
 
-def _absolute_path_value(value: str, base: Path) -> str:
+def _absolute_path_value(value: str, base: Path, *, follow_links: bool = True) -> str:
     try:
         scheme: Final[str] = urllib.parse.urlsplit(value).scheme
     except ValueError:
@@ -545,7 +545,9 @@ def _absolute_path_value(value: str, base: Path) -> str:
     # pip writes --report - to stdout
     if value == "-" or scheme:
         return value
-    return str((base / Path(value).expanduser()).resolve())
+    path = base / Path(value).expanduser()
+    # Recorded aliases must retain every component until ownership is checked at replay.
+    return str(path.resolve() if follow_links else path.absolute())
 
 
 def _absolute_uv_find_links(value: str, base: Path) -> str:
@@ -563,7 +565,7 @@ def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
     :raises PipxError: when a path option has an empty value.
     """
     arguments, operands = _parse_install_args(pip_args)
-    return [*_render(_absolute_paths(arguments, base, reject_empty=True)), *operands]
+    return [*_render(_absolute_paths(arguments, base)), *operands]
 
 
 def _parse_pip_args(
@@ -764,35 +766,6 @@ _ParsedPackage: TypeAlias = _Pep508 | _Url | _LocalPath
 _PARSE_ARGS_WITH_OPERANDS: Final[partial[list[_PipArgument]]] = partial(_parse_pip_args, respect_separator=True)
 
 
-def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
-    """Return the install specs that pip arguments name, such as requirement files and editable paths.
-
-    :param install_args: the pip arguments of the install.
-    :returns: each spec, with whether it is editable.
-    """
-    specs: Final[list[tuple[str, bool]]] = []
-    arguments, operands = _parse_install_args(install_args)
-    for argument in arguments:
-        if argument.value is not None and _may_name(argument, _PIP_EDITABLE_OPTIONS):
-            specs.append((argument.value, True))
-        elif not argument.name.startswith("-"):
-            specs.append((argument.name, False))
-    specs.extend((operand, False) for operand in operands[1:])
-    return specs
-
-
-def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
-    argument: _PipArgument, options: frozenset[str]
-) -> bool:
-    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
-    )
-
-
 def preserve_editable_install(
     pip_args: list[str],
     recorded_pip_args: list[str],
@@ -867,6 +840,18 @@ def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
     return [argument for argument in arguments if not _may_name(argument, _PIP_ONE_SHOT_OPTIONS)]
 
 
+def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
+    argument: _PipArgument, options: frozenset[str]
+) -> bool:
+    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
+    return argument.name in options or (
+        argument.value is not None
+        and argument.name.startswith("--")
+        and _long_option_name(argument.name) is None
+        and bool(_prefixed_options(argument.name, options))
+    )
+
+
 def without_requirements(pip_args: list[str]) -> list[str]:
     """Keep installer options for shared pip maintenance.
 
@@ -899,10 +884,19 @@ def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     # the record's installer ran in the venv root, so a relative path resolves there, never against the caller's
     # working directory, which another account may control
     arguments, operands = _parse_install_args(pip_args)
-    return [
-        *_render(_absolute_paths(_without_one_shot(arguments), venv_dir, reject_empty=False)),
-        *operands,
+    # A flag consumed as an editable value is ambiguous in older records. An explicit path keeps its meaning.
+    replay = [
+        argument
+        for argument in _without_one_shot(arguments)
+        if not (
+            argument.name == "--editable"
+            and argument.separator is None
+            and argument.value is not None
+            and argument.value.startswith("--")
+            and Path(argument.value).name == argument.value
+        )
     ]
+    return [*_render(_absolute_paths(replay, venv_dir, recorded=True)), *operands]
 
 
 def absolute_pip_index_paths(pip_args: list[str], venv_dir: Path) -> list[str]:
@@ -1438,6 +1432,8 @@ def trusted_recorded_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     :raises PipxError: when a recorded path is empty or names a location another account can change.
     """
     reject_empty_path_options(pip_args)
+    for spec, editable in install_specs(pip_args):
+        validate_recorded_source(spec, venv_dir, editable=editable)
     if (source := changeable_recorded_source(pip_args, venv_dir)) is not None:
         msg: Final[str] = (
             f"{venv_dir.name}: refusing to replay {source}, and with it what gets installed. Move the file or "
@@ -1456,6 +1452,118 @@ def reject_empty_path_options(pip_args: list[str]) -> None:
     :raises PipxError: when a path option has an empty value.
     """
     _reject_empty_paths(_parse_install_args(pip_args)[0])
+
+
+def install_specs(install_args: list[str]) -> list[tuple[str, bool]]:
+    """Return the install specs that pip arguments name, such as requirement files and editable paths.
+
+    :param install_args: the pip arguments of the install.
+    :returns: each spec, with whether it is editable.
+    """
+    specs: Final[list[tuple[str, bool]]] = []
+    arguments, operands = _parse_install_args(install_args)
+    for argument in arguments:
+        if argument.value is not None and _may_name(argument, _PIP_EDITABLE_OPTIONS):
+            specs.append((argument.value, True))
+        elif not argument.name.startswith("-"):
+            specs.append((argument.name, False))
+    specs.extend((operand, False) for operand in operands[1:])
+    return specs
+
+
+def validate_recorded_source(spec: str | Path | None, venv_dir: Path, *, editable: bool = False) -> None:
+    """Check a package or lock source before sending the recorded value to an installer.
+
+    :param spec: a requirement, a lock file path, or None when the record has no source.
+    :param venv_dir: the environment that recorded the source.
+    :param editable: whether a bare source operand names an editable project.
+    :raises PipxError: when a local source is relative or another account can change it.
+    """
+    if spec is None:
+        return
+    path = spec if isinstance(spec, Path) else _recorded_local_path(spec, editable=editable)
+    if path is None:
+        return
+    if not path.is_absolute():
+        msg = f"{venv_dir.name}: the recorded local source must be absolute: {redact_url_credentials(str(spec))}"
+        raise PipxError(msg, wrap_message=False)
+    if (location := changeable_by_others(path)) is not None:
+        msg = f"{venv_dir.name}: refusing to replay a recorded source another account can change: {location}"
+        raise PipxError(msg, wrap_message=False)
+
+
+def _recorded_local_path(spec: str, *, editable: bool) -> Path | None:
+    requirement = _requirement(spec)
+    if requirement is not None and requirement.url is None and not editable and not _is_archive_name(requirement.name):
+        return None
+    value = requirement.url if requirement is not None and requirement.url is not None else spec
+    try:
+        url = urllib.parse.urlsplit(value)
+    except ValueError:
+        msg = f"Unable to parse recorded source: {redact_url_credentials(spec)}"
+        raise PipxError(msg) from None
+    if url.scheme == "file" or url.scheme.endswith("+file"):
+        from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # decode local file URLs
+
+        raw = url.path if url.scheme == "file" else url.path.rsplit("@", 1)[0]
+        return Path(url2pathname(f"//{url.netloc}{raw}" if url.netloc and url.netloc.lower() != "localhost" else raw))
+    return None if url.scheme and not Path(value).drive else Path(split_path_extras(value)[0])
+
+
+def changeable_by_others(
+    path: Path, *, allow_sticky_ancestors: bool = True, follow_leaf_symlink: bool = True
+) -> Path | None:
+    """Return the first location along a recorded path that another account can change.
+
+    :param path: the location to check.
+    :param allow_sticky_ancestors: whether sticky parents may be trusted when they cannot replace the path.
+    :param follow_leaf_symlink: whether the operation reads the target of the last directory entry.
+    :returns: the changeable location, or None when none on the path is changeable or on Windows.
+    """
+    if sys.platform == "win32":
+        return None
+    trusted: Final[set[int]] = {0, os.geteuid()}
+    for location, status, has_child in _path_entries(path.absolute(), follow_leaf_symlink=follow_leaf_symlink):
+        if status is None or status.st_uid not in trusted:
+            return location
+        if stat.S_ISLNK(status.st_mode):
+            continue
+        sticky = allow_sticky_ancestors and has_child and stat.S_ISDIR(status.st_mode) and status.st_mode & stat.S_ISVTX
+        if status.st_mode & (stat.S_IWOTH | stat.S_IWGRP) and not sticky:
+            return location
+    return None
+
+
+def _path_entries(path: Path, *, follow_leaf_symlink: bool) -> Iterator[tuple[Path, os.stat_result | None, bool]]:
+    pending: Final[list[tuple[Path, bool]]] = [(path, False)]
+    followed: Final[set[tuple[int, int, int, int, bool]]] = set()
+    while pending:
+        current, has_child = pending.pop()
+        for location in (current, *current.parents):
+            try:
+                status = location.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                has_child = False
+                continue
+            except OSError:
+                yield location, None, has_child
+                return
+            yield location, status, has_child
+            inspect_target = has_child
+            has_child = True
+            if not stat.S_ISLNK(status.st_mode) or (not follow_leaf_symlink and location == path):
+                continue
+            try:
+                # Hard-linked relative symlinks resolve from the directory of each entry.
+                parent = location.parent.stat()
+                target = location.readlink()
+            except OSError:
+                yield location, None, inspect_target
+                return
+            identity = parent.st_dev, parent.st_ino, status.st_dev, status.st_ino, inspect_target
+            if identity not in followed:
+                followed.add(identity)
+                pending.append((location.parent / target, inspect_target))
 
 
 def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:
@@ -1512,33 +1620,8 @@ def _changeable_uv_path(path: Path, *, discover: bool) -> Path | None:
     for ancestor in (path, *path.parents):
         for filename in ("uv.toml", "pyproject.toml"):
             config = ancestor / filename
-            if config.is_file() and (location := changeable_by_others(config.resolve())) is not None:
+            if config.is_file() and (location := changeable_by_others(config)) is not None:
                 return location
-    return None
-
-
-def changeable_by_others(path: Path, *, allow_sticky_ancestors: bool = True) -> Path | None:
-    """Return the first directory on the path of a location that another account can change.
-
-    :param path: the location to check.
-    :param allow_sticky_ancestors: whether sticky parents may be trusted when they cannot replace the path.
-    :returns: the changeable directory, or None when none on the path is changeable or on Windows.
-    """
-    if sys.platform == "win32":
-        return None
-    trusted: Final[set[int]] = {0, os.geteuid()}
-    # the sticky bit keeps others from replacing an entry they do not own, but not from adding one where none exists
-    has_existing_child = False
-    for location in (path, *path.parents):
-        try:
-            status = location.stat()
-        except OSError:
-            continue
-        writable_by_others = status.st_mode & (stat.S_IWOTH | stat.S_IWGRP)
-        sticky_protects_path = allow_sticky_ancestors and has_existing_child and status.st_mode & stat.S_ISVTX
-        if status.st_uid not in trusted or (writable_by_others and not sticky_protects_path):
-            return location
-        has_existing_child = True
     return None
 
 
@@ -1670,7 +1753,7 @@ def raw_install_index_args(pip_args: list[str], base: Path, *, backend: str) -> 
     arguments: list[_PipArgument] = _parse_pip_args(selected)
     if backend == UV:
         arguments, base = _raw_uv_paths(arguments, base)
-    return _render(_absolute_paths(arguments, base, reject_empty=True, uv_find_links=backend == UV)), base
+    return _render(_absolute_paths(arguments, base, uv_find_links=backend == UV)), base
 
 
 def _raw_uv_paths(arguments: list[_PipArgument], base: Path) -> tuple[list[_PipArgument], Path]:
@@ -1721,14 +1804,20 @@ def extract_index_connection_options(pip_args: list[str]) -> list[str]:
     return _split_index_options(pip_args, connection_options | _UV_CONFIG_OPTIONS)[0]
 
 
-def trusted_recorded_preinstall_packages(specs: list[str], venv_dir: Path) -> list[str]:
+def trusted_recorded_preinstall_packages(specs: list[str] | None, venv_dir: Path) -> list[str]:
     """Return the recorded preinstall requirements when their local sources can be replayed.
 
-    :param specs: the recorded requirements.
+    :param specs: the recorded requirements, or None if the record predates preinstall tracking.
     :param venv_dir: the directory of the environment being rebuilt.
     :returns: the requirements to replay.
     :raises PipxError: when the record is invalid or another account can change a source.
     """
+    if specs is None:
+        msg = (
+            f"{venv_dir.name}: this record has no preinstall history. Set preinstall_packages in the install-all "
+            "snapshot to the original requirements, or to [] if you used none."
+        )
+        raise PipxError(msg)
     if not isinstance(specs, list) or any(not isinstance(spec, str) or spec.lstrip().startswith("-") for spec in specs):
         msg = f"{venv_dir.name}: invalid recorded preinstall requirements."
         raise PipxError(msg)
@@ -1909,6 +1998,7 @@ __all__ = [
     "trusted_recorded_preinstall_packages",
     "uses_uv_no_cache",
     "valid_pypi_name",
+    "validate_recorded_source",
     "validate_uv_local_source",
     "validate_wheel_source_name",
     "wheel_project_name",

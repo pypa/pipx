@@ -127,7 +127,10 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
       - Requirements given to ``pipx install --preinstall``, in the order given. ``reinstall``, ``reinstall-all``,
         ``repair``, ``interpreter upgrade``, ``install-all``, and ``manifest sync`` replay them before installing the main package.
         Use a built wheel at its canonical path for a local source that must be replayed. On POSIX, replay stops
-        if another account can change the wheel. Earlier records and injected packages default to an empty list.
+        if another account can change the wheel. Records written before pipx tracked preinstalls can omit this field.
+        Before rebuilding an unlocked environment with a missing field, run ``pipx list --json`` and set
+        ``main_package.preinstall_packages`` in the snapshot to the original requirements. Use ``[]`` if the install had
+        no preinstalls. Restore the snapshot with ``pipx install-all --force``.
 
 .. note::
 
