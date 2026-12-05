@@ -22,7 +22,7 @@ import sys
 import tomllib
 import urllib.parse
 from dataclasses import dataclass, replace
-from itertools import takewhile
+from itertools import chain, takewhile
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
@@ -445,11 +445,16 @@ def _absolute_path_value(value: str, base: Path) -> str:
     return str((base / Path(value).expanduser()).resolve())
 
 
-def _parse_pip_args(pip_args: list[str], *, split_short_equals: bool = True) -> list[_PipArgument]:
+def _parse_pip_args(
+    pip_args: list[str], *, split_short_equals: bool = True, respect_separator: bool = False
+) -> list[_PipArgument]:
     # read as pip's optparse does, so recording, replay and index handling all see the same options
     parsed: Final[list[_PipArgument]] = []
     arguments: Final[Iterator[str]] = iter(pip_args)
     for argument in arguments:
+        if respect_separator and argument == "--":
+            parsed.extend(_PipArgument(name=token) for token in chain((argument,), arguments))
+            break
         if argument.startswith("--"):
             parsed.append(_long_option(argument, arguments))
         elif argument.startswith("-") and argument != "-":
@@ -457,6 +462,22 @@ def _parse_pip_args(pip_args: list[str], *, split_short_equals: bool = True) -> 
         else:
             parsed.append(_PipArgument(name=argument))
     return parsed
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _PipArgument:
+    name: str
+    value: str | None = None
+    # "=" or "" when the value shares the option's token, None when the value is a token of its own
+    separator: str | None = None
+
+    @property
+    def tokens(self) -> list[str]:
+        if self.value is None:
+            return [self.name]
+        if self.separator is None:
+            return [self.name, self.value]
+        return [f"{self.name}{self.separator}{self.value}"]
 
 
 def _long_option(argument: str, arguments: Iterator[str]) -> _PipArgument:
@@ -563,22 +584,6 @@ def _short_options(argument: str, arguments: Iterator[str], *, split_short_equal
             return [*flags, _PipArgument(name=name, value=attached[1:] if split_short_equals else attached)]
         return [*flags, _PipArgument(name=name, value=attached, separator="")]
     return [_PipArgument(name=argument)]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _PipArgument:
-    name: str
-    value: str | None = None
-    # "=" or "" when the value shares the option's token, None when the value is a token of its own
-    separator: str | None = None
-
-    @property
-    def tokens(self) -> list[str]:
-        if self.value is None:
-            return [self.name]
-        if self.separator is None:
-            return [self.name, self.value]
-        return [f"{self.name}{self.separator}{self.value}"]
 
 
 def with_installer_options(pip_args: list[str], options: list[str]) -> list[str]:
@@ -744,6 +749,37 @@ def replayable_pip_args(pip_args: list[str], venv_dir: Path) -> list[str]:
     # the record's installer ran in the venv root, so a relative path resolves there, never against the caller's
     # working directory, which another account may control
     return _render(_absolute_paths(_without_one_shot(_parse_pip_args(pip_args)), venv_dir, reject_empty=False))
+
+
+def absolute_pip_index_paths(pip_args: list[str], venv_dir: Path) -> list[str]:
+    """Resolve pip index paths before running pip from a different directory.
+
+    :param pip_args: pip's arguments.
+    :param venv_dir: the environment directory that relative index locations were resolved against.
+    :returns: the arguments with absolute index locations.
+    """
+    return _render(
+        replace(argument, value=_absolute_pip_index_path(argument.value, venv_dir))
+        if argument.value
+        and (
+            argument.name == "-i"
+            or _pip_long_option_name(argument.name) in {"--index-url", "--pypi-url", "--extra-index-url"}
+        )
+        else argument
+        for argument in _parse_pip_args(pip_args, split_short_equals=False, respect_separator=True)
+    )
+
+
+def _absolute_pip_index_path(value: str, venv_dir: Path) -> str:
+    try:
+        url: Final[urllib.parse.SplitResult] = urllib.parse.urlsplit(value)
+    except ValueError:
+        return value  # pip reports malformed URLs with the option that supplied them
+    if not url.scheme:
+        return str((venv_dir / value).absolute())
+    if url.scheme == "file" and not url.netloc and not Path(urllib.parse.unquote(url.path)).anchor:
+        return urllib.parse.urljoin(f"{venv_dir.absolute().as_uri()}/", value)
+    return value
 
 
 def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> tuple[list[str], list[str]]:
@@ -1370,6 +1406,7 @@ def fix_package_name(package_or_url: str, package_name: str) -> str:
 
 __all__ = [
     "absolute_path_pip_args",
+    "absolute_pip_index_paths",
     "add_extras",
     "changeable_by_others",
     "changeable_recorded_source",

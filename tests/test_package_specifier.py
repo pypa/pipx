@@ -8,6 +8,7 @@ import pytest
 
 from pipx.backends import PIP
 from pipx.package_specifier import (
+    absolute_pip_index_paths,
     add_extras,
     extract_index_connection_options,
     extract_index_options,
@@ -34,6 +35,34 @@ if TYPE_CHECKING:
 
 _TEST_DATA_PATH: Final[str] = "./testdata/test_package_specifier"
 _ROOT: Final[Path] = Path(__file__).parents[1]
+
+
+def test_absolute_pip_indexes_preserve_option_values_and_positional_arguments(tmp_path: Path) -> None:
+    pip_args: Final[list[str]] = [
+        "-i",
+        "--",
+        "--pypi-url",
+        "~local",
+        "--extra-index-url=file:wheelhouse/simple",
+        "--extra-index-url=https://index.example/simple",
+        "--extra-index-url=http://[",
+        "--",
+        "--pypi-url",
+        "literal",
+    ]
+
+    assert absolute_pip_index_paths(pip_args, tmp_path) == [
+        "-i",
+        str(tmp_path / "--"),
+        "--pypi-url",
+        str(tmp_path / "~local"),
+        f"--extra-index-url={(tmp_path / 'wheelhouse' / 'simple').as_uri()}",
+        "--extra-index-url=https://index.example/simple",
+        "--extra-index-url=http://[",
+        "--",
+        "--pypi-url",
+        "literal",
+    ]
 
 
 @pytest.mark.parametrize(

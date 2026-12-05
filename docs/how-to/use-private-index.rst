@@ -132,7 +132,8 @@ Point pip at a local directory of wheels and stop it reaching the network:
 Pass ``--skip-maintenance`` to keep the bundled pip instead of downloading a shared-library upgrade during the install.
 
 Shared pip maintenance uses the index and connection settings from ``--pip-args``. Requirements supplied with options
-such as ``-r`` and ``--group`` apply to the app's own environment.
+such as ``-r`` and ``--group`` apply to the app's own environment. When passing ``--group`` with pip, include the
+absolute path to the project file, for example ``--group /path/to/pyproject.toml:tools``.
 
 .. warning::
 

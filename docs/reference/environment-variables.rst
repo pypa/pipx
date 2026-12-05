@@ -81,6 +81,9 @@ instead:
     ``PIP_KEYRING_PROVIDER`` to ``subprocess``. See :doc:`Troubleshoot <../how-to/troubleshoot>` if ``pip`` behaves
     unexpectedly.
 
+    For package installs and outdated checks, pip runs from the pipx home. Use absolute paths for pip environment
+    variables, configuration settings and requirements file options that name a location.
+
 Legacy fallback home
 ====================
 
