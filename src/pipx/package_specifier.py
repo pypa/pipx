@@ -485,31 +485,33 @@ def _render(  # simplint: ignore[definition-before-use]  # keep path normalizati
 
 
 def _absolute_paths(  # simplint: ignore[definition-before-use]  # shared index path normalization
-    arguments: list[_PipArgument], base: Path, *, recorded: bool = False, uv_find_links: bool = False
+    arguments: list[_PipArgument],
+    base: Path,
+    *,
+    recorded: bool = False,
+    uv_find_links: bool = False,
+    uv_run: bool = False,
 ) -> list[_PipArgument]:
     if not recorded:
         _reject_empty_paths(arguments)
 
-    def absolute_index(value: str, *, named: bool) -> str:
-        name, separator, location = value.partition("=")
-        prefix: Final[str] = f"{name}=" if named and separator and _INDEX_NAME.fullmatch(name) else ""
-        if not prefix:
-            location = value
-        # Bare names can select an index defined in uv configuration.
-        if not location or (named and not prefix and location not in {".", ".."} and _INDEX_NAME.fullmatch(location)):
-            return value
-        path: Final[Path] = Path(_absolute_path_value(location, base, follow_links=not recorded))
-        return prefix + path.as_uri() if path.is_absolute() else value
-
     def absolute_indexes(option: str, value: str) -> str:
         if option == "--index":
             # uv splits the value on whitespace, so local indexes are written as file URIs.
-            return " ".join(absolute_index(location, named=True) for location in value.split())
-        return absolute_index(value, named=option == "--default-index")
+            return " ".join(
+                _absolute_index(location, base, named=True, follow_links=not recorded) for location in value.split()
+            )
+        return _absolute_index(value, base, named=option == "--default-index", follow_links=not recorded)
 
     # Keep an empty recorded value readable without turning it into the environment directory.
     return [
         replace(
+            argument,
+            value=uv_run_option_value(argument.name, argument.value, base, attached=argument.separator is not None),
+        )
+        if uv_run
+        and argument.name in {"-f", "-i", "--index-url", "--extra-index-url", "--find-links", "--trusted-host"}
+        else replace(
             argument,
             value=(
                 _absolute_uv_find_links(argument.value, base)
@@ -533,6 +535,67 @@ def _reject_empty_paths(arguments: list[_PipArgument]) -> None:
             raise PipxError(msg)
 
 
+def _absolute_index(value: str, base: Path, *, named: bool, follow_links: bool = True) -> str:
+    name, separator, location = value.partition("=")
+    prefix: Final[str] = f"{name}=" if named and separator and _INDEX_NAME.fullmatch(name) else ""
+    if not prefix:
+        location = value
+    # Bare names can select an index defined in uv configuration.
+    if not location or (named and not prefix and location not in {".", ".."} and _INDEX_NAME.fullmatch(location)):
+        return value
+    path: Final[Path] = Path(_absolute_path_value(location, base, follow_links=follow_links))
+    return prefix + path.as_uri() if path.is_absolute() else value
+
+
+def uv_run_option_value(flag: str, value: str | None, base: Path, *, attached: bool) -> str:
+    """Preserve one pip source or trusted host when uv would split its value.
+
+    :param flag: the pip option.
+    :param value: the single location or host supplied to pip.
+    :param base: the directory local sources are relative to.
+    :param attached: whether the value was part of the option token.
+    :returns: the value for uv.
+    :raises PipxError: when uv cannot preserve the supplied value.
+    """
+    if value is None or (not attached and value.startswith("-") and value != "-"):
+        msg = f"Missing value for {flag!r} in --pip-args."
+        raise PipxError(msg)
+    if flag == "--trusted-host":
+        if " " in value:
+            msg = "Pass one host per --trusted-host option."
+            raise PipxError(msg)
+        return value
+    if not value.strip():
+        msg = f"{flag} is empty. Pass a source location or leave the option out."
+        raise PipxError(msg)
+    try:
+        if flag in {"-i", "--index-url"}:
+            return _absolute_index(value, base, named=True)
+        url = urllib.parse.urlsplit(value)
+        if Path(value).drive or not url.scheme:
+            return (base / Path(value).expanduser()).resolve().as_uri()
+    except ValueError:
+        msg = f"Invalid URL for {flag}."
+        raise PipxError(msg) from None
+    except RuntimeError:
+        msg = f"Cannot resolve the source path for {flag}."
+        raise PipxError(msg) from None
+    # uv splits a wheelhouse on commas and extra indexes on spaces. Both options take one location in pip.
+    delimiter = "," if flag in {"-f", "--find-links"} else " " if flag == "--extra-index-url" else None
+    if delimiter and delimiter in value:
+        if url.scheme == "file" and delimiter not in url.netloc:
+            return value.replace(delimiter, urllib.parse.quote(delimiter))
+        msg = f"{flag} contains a URL that uv cannot accept as a single location. Use --backend pip."
+        raise PipxError(msg)
+    return value
+
+
+def _absolute_uv_find_links(value: str, base: Path) -> str:
+    locations: Final[Iterator[str]] = (_absolute_path_value(item, base) if item else "" for item in value.split(","))
+    # A directory name can introduce a comma even when the original relative path had none.
+    return ",".join(Path(location).as_uri() if "," in location else location for location in locations)
+
+
 def _absolute_path_value(value: str, base: Path, *, follow_links: bool = True) -> str:
     try:
         scheme: Final[str] = urllib.parse.urlsplit(value).scheme
@@ -547,22 +610,34 @@ def _absolute_path_value(value: str, base: Path, *, follow_links: bool = True) -
     return str(path.resolve() if follow_links else path.absolute())
 
 
-def _absolute_uv_find_links(value: str, base: Path) -> str:
-    locations: Final[Iterator[str]] = (_absolute_path_value(item, base) if item else "" for item in value.split(","))
-    # A directory name can introduce a comma even when the original relative path had none.
-    return ",".join(Path(location).as_uri() if "," in location else location for location in locations)
-
-
-def absolute_path_pip_args(pip_args: list[str], base: Path) -> list[str]:
+def absolute_path_pip_args(pip_args: list[str], base: Path, *, uv_run: bool = False) -> list[str]:
     """Make the local paths in pip arguments absolute, relative to a base directory.
 
     :param pip_args: the pip arguments.
     :param base: the directory that relative paths are resolved against.
+    :param uv_run: preserve single pip source locations when installing dependencies for a uv run.
     :returns: the pip arguments with absolute paths.
     :raises PipxError: when a path option has an empty value.
     """
     arguments, operands = _parse_install_args(pip_args)
-    return [*_render(_absolute_paths(arguments, base)), *operands]
+    return [*_render(_absolute_paths(arguments, base, uv_run=uv_run)), *operands]
+
+
+def uv_run_index_names(pip_args: list[str]) -> list[str]:
+    """Return selected default indexes uv may interpret as names or local directories.
+
+    :param pip_args: the installer options.
+    :returns: the ambiguous selectors.
+    """
+    arguments, _ = _parse_install_args(pip_args)
+    return [
+        argument.value
+        for argument in arguments
+        if argument.name in {"-i", "--index-url", "--default-index"}
+        and argument.value
+        and argument.value not in {".", ".."}
+        and _INDEX_NAME.fullmatch(argument.value)
+    ]
 
 
 def _parse_pip_args(
@@ -2037,6 +2112,8 @@ __all__ = [
     "trusted_recorded_pip_args",
     "trusted_recorded_preinstall_packages",
     "uses_uv_no_cache",
+    "uv_run_index_names",
+    "uv_run_option_value",
     "valid_pypi_name",
     "validate_private_script_options",
     "validate_recorded_source",

@@ -69,7 +69,8 @@ all accept ``--backend``. Switch an installed venv with ``pipx reinstall NAME --
   ``--refresh`` to rebuild the cached environment.
 - ``pipx run script.py`` execs ``uv run --active --script script.py`` for `PEP 723
   <https://peps.python.org/pep-0723/>`__ inline scripts, with ``VIRTUAL_ENV`` pointing at an environment in pipx's
-  cache.
+  cache. When a script with inline uv settings or a lockfile needs ``--python-args``, pipx syncs that environment
+  with ``uv sync --script`` and then passes the arguments to Python.
 - ``--cooldown DAYS`` (or ``PIPX_COOLDOWN``) maps to uv's ``--exclude-newer P{DAYS}D``. See :doc:`Dependency cooldown
   <dependency-cooldown>`.
 - uv reads your user config (``~/.config/uv/uv.toml``, ``%APPDATA%\uv\uv.toml`` on Windows), the system config
@@ -98,8 +99,8 @@ all accept ``--backend``. Switch an installed venv with ``pipx reinstall NAME --
   instead of dropping them. See :doc:`use-private-index` for which flags uv translates.
 - ``pipx run --backend uv`` rejects ``--system-site-packages``, since uv builds the environment. Use ``--backend pip``
   when you need it.
-- ``pipx run --backend uv`` against URL or named-pipe scripts falls back to a pipx-managed venv, because ``uv run
-  --script`` reads PEP 723 metadata off disk and runtime-fetched content has no on-disk path. pipx logs a warning.
+- The uv backend runs downloaded or piped scripts with dependencies in a pipx-managed environment. Save a script
+  with inline uv settings to disk so uv can apply them.
 - ``pipx run`` falls back to a pipx-managed venv when it has to infer the script name: from a VCS URL, a local project
   path, or a name it normalizes (``pipx run pip_search`` installs ``pip-search``). ``uv tool run`` takes that name up
   front and would guess it from the package, so pipx installs the package first and runs the script it declares. Pass

@@ -66,10 +66,12 @@ from pipx.options import ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
     assert_single_pip_cutoff,
+    changeable_by_others,
     looks_like_requirement,
     resolve_local_path,
     split_path_extras,
     uses_uv_no_cache,
+    uv_run_index_names,
 )
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
@@ -252,25 +254,12 @@ def _run_script(
                 "via `pipx run --spec`."
             )
             raise PipxError(msg)
-        if (
-            resolved_backend == UV
-            and script_source is not None
-            and not options.interpreter.python_args
-            and (metadata.has_uv_settings or script_source.with_name(f"{script_source.name}.lock").is_file())
-        ):
-            msg = (
-                "--with cannot preserve inline uv settings or a uv script lockfile. "
-                "Declare the extra dependencies in the script and run it without --with."
-            )
-            raise PipxError(msg)
         requirements = [*metadata.dependencies, *options.dependencies]
 
     cooldown_days: Final[int | None] = options.cooldown.days
-    uses_uv_script: Final[bool] = (
-        resolved_backend == UV and metadata is not None and not options.interpreter.python_args
+    native_script: Final[Path | None] = (
+        _uv_script_path(script_source, metadata, options) if resolved_backend == UV and metadata is not None else None
     )
-    # Resolve --with packages together with the script dependencies instead of in uv's separate layer.
-    native_script: Final[Path | None] = script_source if uses_uv_script and not options.dependencies else None
     if native_script is not None and cooldown_days and metadata is not None and metadata.has_uv_cutoff_overrides:
         msg = "Inline uv package or index upload cutoffs conflict with a pipx cooldown. Remove those cutoffs."
         raise PipxError(msg)
@@ -290,9 +279,9 @@ def _run_script(
     if native_script is not None:
         # uv keys the environment on the path alone, so changed options need a different environment.
         script_venv_dir: Final[Path] = _get_temporary_venv_path(
-            ["--script", str(native_script.resolve())],
+            ["--script-v2", str(native_script)],
             python,
-            options.pip_args,
+            absolute_path_pip_args(options.pip_args, Path.cwd(), uv_run=True),
             options.venv_args,
             UV,
             cooldown_days=cooldown_days,
@@ -307,7 +296,12 @@ def _run_script(
                 script_dependencies=requirements,
             )
     # URL and named-pipe content has no path on disk to hand to ``uv run --script``
-    if uses_uv_script and script_source is None:
+    if (
+        resolved_backend == UV
+        and metadata is not None
+        and script_source is None
+        and not options.interpreter.python_args
+    ):
         _LOGGER.warning(
             pipx_wrap(
                 f"""
@@ -324,6 +318,33 @@ def _run_script(
         _exec_script(Path(python), content, options.app_args, options.interpreter.python_args)
 
     _run_managed_script(content, requirements, options, python=python, resolved_backend=resolved_backend)
+
+
+def _uv_script_path(source: Path | None, metadata: ScriptMetadata, options: RunOptions) -> Path | None:
+    if source is None:
+        if metadata.has_uv_settings:
+            msg = "Save the script to a file so uv can apply its inline settings."
+            raise PipxError(msg)
+        return None
+    script: Final[Path] = source.resolve()
+    lock: Final[Path] = script.with_name(f"{script.name}.lock")
+    needs_uv: Final[bool] = metadata.has_uv_settings or lock.is_file()
+    if options.dependencies:
+        if needs_uv:
+            msg = (
+                "--with cannot preserve inline uv settings or a uv script lockfile. "
+                "Declare the extra dependencies in the script and run it without --with."
+            )
+            raise PipxError(msg)
+        # uv installs --with in a separate layer. Pipx resolves it together with the script's dependencies.
+        return None
+    if options.interpreter.python_args and not needs_uv:
+        return None
+    # uv looks for the lock even if it does not exist yet.
+    if changeable_by_others(lock) is not None:
+        msg = f"uv needs a script lock location only you can change. Move {script} to a private directory."
+        raise PipxError(msg)
+    return script
 
 
 def _interpreter_for_script(
@@ -435,6 +456,13 @@ def _get_temporary_venv_path(  # ruff:ignore[too-many-arguments]  # all inputs f
         if ((normalized := name.upper().replace("-", "_")).startswith(prefix) and normalized not in unkeyed)
         or normalized in tool_env
     )
+    if backend == UV:
+        # uv can select a local directory ahead of its configured names.
+        installer_env.extend(
+            ("index-directory", str(path.resolve()))
+            for name in uv_run_index_names(pip_args)
+            if (path := Path(name)).exists()
+        )
     # Preserve list and field boundaries so different invocations cannot reuse the same digest input. Only the truncated
     # digest leaves this function, so proxy URLs and tokens in the environment never reach the cache path or the logs.
     key: Final[bytes] = json.dumps([
@@ -612,7 +640,7 @@ def _run_managed_script(
     )
     # keyed on the requirements rather than the script name, so scripts that need the same packages share one
     # environment; read_script_metadata normalizes them so spacing differences do not split the cache
-    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd())
+    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd(), uv_run=resolved_backend == UV)
     venv_dir: Final[Path] = _get_temporary_venv_path(
         # Older cache entries may still be in use and have a different layout.
         ["--managed-script-v2", *cache_requirements],
@@ -804,13 +832,14 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
     installer_dependencies, cache_dependencies = _prepare_script_requirements(
         list(options.dependencies), len(options.dependencies), use_uv=resolved_backend == UV
     )
+    pip_args: Final[list[str]] = absolute_path_pip_args(options.pip_args, Path.cwd(), uv_run=resolved_backend == UV)
     venv_dir: Final[Path] = _get_temporary_venv_path(
         [
             str(script) if (script := local_script(package_or_url)) is not None else resolve_local_path(package_or_url),
             *cache_dependencies,
         ],
         options.interpreter.python,
-        absolute_path_pip_args(options.pip_args, Path.cwd()),
+        pip_args,
         options.venv_args,
         resolved_backend,
         cooldown_days=options.cooldown.days,
@@ -836,7 +865,11 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
                 venv_dir,
                 package_or_url,
                 (app, app_filename),
-                replace(options, dependencies=installer_dependencies),
+                replace(
+                    options,
+                    dependencies=installer_dependencies,
+                    pip_args=pip_args if resolved_backend == UV else options.pip_args,
+                ),
                 infer_app_name=infer_app_name,
             )
         venv.run_app(

@@ -141,9 +141,11 @@ absolute path to the project file, for example ``--group /path/to/pyproject.toml
 .. warning::
 
     Under the uv backend, ``pipx run`` translates only a subset of ``--pip-args``: ``--index-url`` (``-i``),
-    ``--extra-index-url``, ``--find-links`` (``-f``), ``--trusted-host``, ``--no-binary``, ``--only-binary``,
-    ``--pre``, ``--upgrade`` (``-U``), and ``--no-cache-dir``. pipx raises an error for any other flag instead of
-    dropping it. A later ``--only-binary=:none:`` or ``--no-binary=:none:`` clears the corresponding restriction.
+    ``--extra-index-url``, ``--find-links`` (``-f``), ``--no-index``, ``--trusted-host``, ``--no-binary``,
+    ``--only-binary``, ``--pre``, ``--upgrade`` (``-U``), and ``--no-cache-dir``. pipx raises an error for any other flag instead of
+    dropping it. Each index or wheelhouse option takes one location. Repeat the option for additional locations.
+    Use ``--backend pip`` for a wheelhouse URL containing a literal comma.
+    A later ``--only-binary=:none:`` or ``--no-binary=:none:`` clears the corresponding restriction.
     Other commands pass ``--pip-args`` to ``uv pip install`` unchanged apart from ``--index-url``
     (``-i``), so uv decides which flags it accepts. Use ``--backend pip`` when you need a pip-only flag. See
     :doc:`use-uv-backend`.

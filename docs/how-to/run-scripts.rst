@@ -5,7 +5,8 @@
 Run an app or a script in a temporary environment with ``pipx run``, without installing it first. pipx downloads the
 package, caches the environment, and runs the app. Under the `uv <https://github.com/astral-sh/uv>`__ backend, pipx
 hands packages to ``uv tool run``. It hands local scripts with inline metadata to ``uv run --script`` when neither
-``--with`` nor ``--python-args`` is given. uv caches packages, while a script's environment stays in pipx's cache.
+``--with`` nor ``--python-args`` is given. When a local script has uv settings or a lockfile, ``--python-args`` uses
+``uv sync --script``. uv caches packages, while a script's environment stays in pipx's cache.
 
 Save local scripts as UTF-8. pipx accepts a leading UTF-8 byte order mark. If opening or decoding a script file or
 named pipe fails, pipx reports its path.
@@ -49,7 +50,8 @@ dependencies:
 
 With the uv backend, ``--with`` installs the script's dependencies and the extra packages together in one environment.
 For a local script that declares uv settings or has a uv lockfile, add the extra dependencies to the script instead
-and run it without ``--with`` so uv can apply those settings and the lock.
+and run it without ``--with`` so uv can apply those settings and the lock. Save a downloaded or piped script to a file
+before running it with inline uv settings.
 
 *************************
  Pass arguments to Python
@@ -142,6 +144,9 @@ the uv backend, when pipx can hand off to ``uv run --script``, it keys the envir
 syncs the dependencies into it on each run. Under both backends a changed ``--python``, ``--pip-args`` or
 ``--cooldown`` also builds a fresh one. Use ``--refresh`` to rebuild it. When pipx manages the script environment, it
 reuses the environment only after installation completes. A retry after an interrupted install builds a fresh one.
+
+uv looks for a lockfile beside the resolved script. On POSIX, keep that location in a directory where another account
+cannot add or replace the lockfile.
 
 On Windows under the uv backend, a ``--refresh`` or ``--no-cache`` run of a script that another run is still executing
 leaves that run's environment alone: it builds a throwaway one for itself, and after ``--refresh`` the next run to find
