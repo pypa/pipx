@@ -2473,7 +2473,7 @@ def test_run_cache_key_ignores_unrelated_env(
 @pytest.fixture
 def cache_lock_path(mocker: MockerFixture) -> Callable[[list[str], list[str], list[str]], Path]:
     # stop at the filesystem boundary before installing conflicting argument sets
-    lock: Final[MockType] = mocker.patch("filelock.FileLock", autospec=True)
+    lock: Final[MockType] = mocker.patch("pipx.venv.owner_only_file_lock", autospec=True)
     # Python before 3.14 does not configure a dunder of an autospec through keyword arguments
     lock.return_value.__enter__.side_effect = OSError("cache lock unavailable")
 
@@ -2587,27 +2587,6 @@ def test_run_cache_secret_replaces_foreign_owned(
     cache_lock_path(["black"], [], [])
 
     assert secret_path.read_bytes() != b"a" * 32
-
-
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_run_cache_secret_keeps_the_one_a_concurrent_run_wrote(
-    cache_lock_path: Callable[[list[str], list[str], list[str]], Path],
-    plant_secret: Callable[[bytes], Path],
-    mocker: MockerFixture,
-) -> None:
-    plant_secret(b"a" * 32)
-    expected: Final[Path] = cache_lock_path(["black"], [], [])
-    plant_secret(b"b" * 32)
-    own: Final[Path] = cache_lock_path(["black"], [], [])
-    (CTX.venv_cache / ".run-key").unlink()
-
-    def concurrent_run_wins(size: int) -> bytes:
-        plant_secret(b"a" * 32)
-        return b"b" * size
-
-    mocker.patch("secrets.token_bytes", side_effect=concurrent_run_wins, autospec=True)
-
-    assert cache_lock_path(["black"], [], []) == expected != own
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

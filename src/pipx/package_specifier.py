@@ -196,17 +196,14 @@ _PIP_VALUE_OPTIONS: Final[frozenset[str]] = frozenset({
 })
 # a later upgrade or reinstall replays what pipx records, possibly as root, so a one-shot input or an output location
 # recorded here would be read or written again after its directory has changed hands
+_PIP_DESTINATION_OPTIONS: Final[frozenset[str]] = frozenset({"-t", "--target", "--root", "--prefix", "--user"})
 _PIP_ONE_SHOT_OPTIONS: Final[frozenset[str]] = frozenset({
     "-r",
     "--requirement",
     "--requirements",
     "--requirements-from-script",
     "--group",
-    "-t",
-    "--target",
-    "--root",
-    "--prefix",
-    "--user",
+    *_PIP_DESTINATION_OPTIONS,
     "--src",
     "--source",
     "--source-dir",
@@ -709,6 +706,26 @@ def _short_options(argument: str, arguments: Iterator[str], *, split_short_equal
     return [_PipArgument(name=argument)]
 
 
+def private_script_options(pip_args: list[str], root: Path, *, uv: bool) -> list[str]:
+    """Keep a private script's install and unpacked wheel in its environment.
+
+    :param pip_args: the install options from the command or its record.
+    :param root: the private environment.
+    :param uv: whether uv installs the wheel.
+    :returns: the options for this install.
+    """
+    arguments, operands = _parse_install_args(pip_args)
+    required: list[str] = [f"--prefix={root}"]
+    if uv:
+        arguments = [arg for arg in arguments if arg.name != "--link-mode"]
+        required.append("--link-mode=copy")
+        if not uses_uv_no_cache(pip_args):
+            required.append("--no-cache")
+    else:
+        required += ["--no-cache-dir", "--root=/"]
+    return with_installer_options([*_render(arguments), *operands], required)
+
+
 def uses_uv_no_cache(pip_args: list[str]) -> bool:
     """Check for the uv no-cache option or a supported alias.
 
@@ -764,6 +781,27 @@ _ParsedPackage: TypeAlias = _Pep508 | _Url | _LocalPath
 
 
 _PARSE_ARGS_WITH_OPERANDS: Final[partial[list[_PipArgument]]] = partial(_parse_pip_args, respect_separator=True)
+
+
+def validate_private_script_options(pip_args: list[str]) -> None:
+    """Reject installer options that redirect the output of a private script installation.
+
+    :param pip_args: the caller's installer options.
+    :raises PipxError: when an option selects a different installation or output file.
+    """
+    arguments, _ = _parse_install_args(pip_args)
+    outputs: Final[frozenset[str]] = frozenset({
+        *_PIP_DESTINATION_OPTIONS,
+        "-p",
+        "--python",
+        "--report",
+        "--log",
+        "--log-file",
+        "--local-log",
+    })
+    if output := next((arg.name for arg in arguments if _may_name(arg, outputs)), None):
+        msg = f"Cannot use {output} when installing a private script."
+        raise PipxError(msg)
 
 
 def preserve_editable_install(
@@ -856,7 +894,7 @@ def without_requirements(pip_args: list[str]) -> list[str]:
     """Keep installer options for shared pip maintenance.
 
     :param pip_args: the pip arguments.
-    :returns: the options that do not select an app requirement.
+    :returns: the options that select neither an app requirement nor its installation directory.
     """
     requirement_options: Final[frozenset[str]] = frozenset({
         "-r",
@@ -865,6 +903,7 @@ def without_requirements(pip_args: list[str]) -> list[str]:
         "--requirements-from-script",
         "--group",
         *_PIP_EDITABLE_OPTIONS,
+        *_PIP_DESTINATION_OPTIONS,
     })
     options = takewhile(lambda argument: argument.name != "--", _PARSE_ARGS_WITH_OPERANDS(pip_args))
     return _render(
@@ -1982,6 +2021,7 @@ __all__ = [
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
     "preserve_editable_install",
+    "private_script_options",
     "raw_install_index_args",
     "recordable_pip_args",
     "reject_empty_path_options",
@@ -1998,6 +2038,7 @@ __all__ = [
     "trusted_recorded_preinstall_packages",
     "uses_uv_no_cache",
     "valid_pypi_name",
+    "validate_private_script_options",
     "validate_recorded_source",
     "validate_uv_local_source",
     "validate_wheel_source_name",

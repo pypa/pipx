@@ -69,7 +69,8 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
     - - ``package_or_url``
       - The install source as given: a package name, path, or URL.
     - - ``package_version``
-      - Resolved installed version.
+      - Resolved installed version. For an inline script, pipx derives the version from the script contents and an
+        owner-only key in ``PIPX_HOME/.script-key``. Keep the key when migrating a pipx home to preserve script versions.
     - - ``pip_args``
       - Arguments forwarded to the backend at install time, replayed by later ``upgrade`` and ``reinstall`` runs. pipx
         reads them as `pip <https://pip.pypa.io>`_ does and stores each option under its full name, so it stores a

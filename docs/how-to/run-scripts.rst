@@ -151,6 +151,10 @@ When the block sets ``requires-python``, pipx keeps the default Python if it sat
 looks for an interpreter that does, the same way ``pipx install`` does (see :doc:`standalone-python`). An explicit
 ``--python`` that fails the constraint is an error. Both backends follow this rule.
 
+On POSIX, use a per-user install for local scripts with restricted permissions, including scripts in a private
+directory. For example, ``pipx install ./test.py`` keeps the environment and installer staging files accessible only to
+your account. A global install requires a publicly readable source in a publicly traversable directory.
+
 **********
  Verify it
 **********

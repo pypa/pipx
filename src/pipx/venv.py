@@ -83,7 +83,7 @@ from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.replay_constraints import add_replay_constraints
 from pipx.requires_python import IncompatiblePythonError, rejected_constraint
-from pipx.script import installable_script, local_script
+from pipx.script import installable_script, local_script, script_installer_args
 from pipx.shared_libs import (
     DISABLE_SHARED_LIBS_AUTO_UPGRADE,
     SHARED_LIBS,
@@ -514,10 +514,10 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         package_or_url = fix_package_name(package_or_url, package_name)
         package_or_url, pip_args = parse_specifier_for_install(package_or_url, pip_args)
         force_main_only: Final[bool] = bool(preinstall_packages) and install_only_pip_args == ["--force-reinstall"]
-        install_pip_args: Final[list[str]] = self._with_cooldown(
-            pip_args if force_main_only else [*(install_only_pip_args or []), *pip_args], cooldown_days
-        )
-        add_replay_constraints(install_pip_args, replay_constraints)
+        install_args: list[str] = [*(install_only_pip_args or []), *pip_args]
+        if lock_file is None:
+            install_args = self._with_cooldown(pip_args if force_main_only else install_args, cooldown_days)
+            add_replay_constraints(install_args, replay_constraints)
         local_source: Final[Path | None] = (
             Path(source_without_extras(package_or_url))
             if lock_file is None and Path(package_or_url).is_absolute()
@@ -527,7 +527,15 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             self._local_source_records() if local_source is not None else {}
         )
 
-        with installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec:
+        with (
+            script_installer_args(
+                package_or_url,
+                self.root,
+                install_args,
+                uv=self._backend.name == UV,
+            ) as installer_args,
+            installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec,
+        ):
             if lock_file is None:
                 requirements: Final[list[str]] = [
                     install_spec,
@@ -537,13 +545,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 if force_main_only:
                     # Refresh the requested package first so the final resolver can keep preinstalled dependencies.
                     self._install_unlocked_package(
-                        package_descr, [install_spec], ["--no-deps", "--force-reinstall", *install_pip_args]
+                        package_descr, [install_spec], ["--no-deps", "--force-reinstall", *installer_args]
                     )
-                self._install_unlocked_package(package_descr, requirements, install_pip_args)
+                self._install_unlocked_package(package_descr, requirements, installer_args)
             else:
-                self._install_locked_package(
-                    package_name, install_spec, lock_file, [*(install_only_pip_args or []), *pip_args]
-                )
+                self._install_locked_package(package_name, install_spec, lock_file, installer_args)
 
         if (
             local_source is not None
@@ -1174,6 +1180,12 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             package_or_url = str(Path(package_or_url).expanduser().absolute())
         pip_args = absolute_path_pip_args(pip_args, Path.cwd())
         with (
+            script_installer_args(
+                package_or_url,
+                self.root,
+                [*(upgrade_only_pip_args or []), *pip_args],
+                uv=self._backend.name == UV,
+            ) as installer_args,
             installable_script(package_name, package_or_url, tuple(expected_apps or ())) as install_spec,
             animate(f"upgrading {package_descr}", do_animation=self.do_animation),
             self.pipx_metadata.preserved(),
@@ -1182,7 +1194,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 venv_root=self.root,
                 venv_python=self._installer_python,
                 requirements=[install_spec],
-                pip_args=self._with_cooldown([*(upgrade_only_pip_args or []), *pip_args], cooldown_days),
+                pip_args=self._with_cooldown(installer_args, cooldown_days),
                 upgrade_package=package_name,
                 log_pip_errors=False,
                 verbose=self.verbose,

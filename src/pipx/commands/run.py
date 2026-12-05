@@ -14,6 +14,7 @@ __lazy_modules__ = [
     "pathlib",
     "pipx.backends",
     "pipx.backends.registry",
+    "pipx.cache_key",
     "pipx.commands.common",
     "pipx.commands.run_uv",
     "pipx.options",
@@ -41,7 +42,6 @@ import logging
 import os
 import re
 import secrets
-import sys
 import tempfile
 import urllib.parse
 from contextlib import contextmanager, suppress
@@ -55,6 +55,7 @@ from packaging.utils import canonicalize_name
 
 from pipx.backends import PIP, UV
 from pipx.backends.registry import resolve_backend_name
+from pipx.cache_key import read_or_create_secret
 from pipx.commands.common import package_name_from_spec
 from pipx.commands.run_uv import (
     prepare_uv_tool_fallback_args,
@@ -90,8 +91,6 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 _VENV_EXPIRED_FILENAME: Final[str] = "pipx_expired_venv"
-_RUN_KEY_FILENAME: Final[str] = ".run-key"
-_RUN_KEY_BYTES: Final[int] = 32
 _COMMAND_LINE_INDENT: Final[re.Pattern[str]] = re.compile(r"^([ \t]*)[^ \t\n]", re.MULTILINE)
 _UV_REQUIREMENT_VARIABLE: Final[re.Pattern[str]] = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
@@ -448,49 +447,15 @@ def _get_temporary_venv_path(  # ruff:ignore[too-many-arguments]  # all inputs f
         installer_env,
     ]).encode()
     # other accounts can list the cache, so an unkeyed digest would let them test guesses at a token against a name
-    secret_path: Final[Path] = Path(CTX.venv_cache) / _RUN_KEY_FILENAME
+    secret_path: Final[Path] = Path(CTX.venv_cache) / ".run-key"
     try:
-        secret = _read_cache_secret(secret_path) or _write_cache_secret(secret_path)
+        secret = read_or_create_secret(secret_path)
     except OSError as error:
         # a cache pipx cannot write to can still serve the entries already in it, so name them the way it always did
         _LOGGER.debug("Cannot use %s (%s), so run cache names are not keyed with a secret", secret_path, error)
         secret = None
     digest = hashlib.sha256(key) if secret is None else hmac.new(secret, key, hashlib.sha256)
     return Path(CTX.venv_cache) / digest.hexdigest()[:15]
-
-
-def _read_cache_secret(secret_path: Path) -> bytes | None:
-    try:
-        with secret_path.open("rb") as file:
-            status: Final[os.stat_result] = os.fstat(file.fileno())
-            secret: Final[bytes] = file.read(_RUN_KEY_BYTES + 1)
-    except FileNotFoundError:
-        return None
-    # Windows reports no owner and fakes the mode bits; the ACLs of the user profile keep the file private there
-    if sys.platform != "win32" and (status.st_uid != os.geteuid() or status.st_mode & 0o077):
-        _LOGGER.debug("Replacing %s, which another account owns or can read", secret_path)
-        return None
-    return secret if len(secret) == _RUN_KEY_BYTES else None
-
-
-def _write_cache_secret(secret_path: Path) -> bytes:
-    secret_path.parent.mkdir(parents=True, exist_ok=True)
-    secret: Final[bytes] = secrets.token_bytes(_RUN_KEY_BYTES)
-    # mkstemp creates the file with O_EXCL and mode 0600, and linking it into place publishes it whole, so a concurrent
-    # first run sees either no secret or the complete one
-    descriptor, staged = tempfile.mkstemp(dir=secret_path.parent, prefix=f"{_RUN_KEY_FILENAME}-")
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(secret)
-        try:
-            os.link(staged, secret_path)
-        except FileExistsError:
-            if (existing := _read_cache_secret(secret_path)) is not None:
-                return existing
-            Path(staged).replace(secret_path)
-    finally:
-        Path(staged).unlink(missing_ok=True)
-    return secret
 
 
 @contextmanager

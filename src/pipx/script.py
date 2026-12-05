@@ -2,11 +2,15 @@ from __future__ import annotations
 
 __lazy_modules__ = [
     "base64",
+    "hmac",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
+    "pipx.cache_key",
     "pipx.package_specifier",
+    "pipx.paths",
     "pipx.redact",
+    "pipx.subprocess_runner",
     "pipx.util",
     "tempfile",
     "tomllib",
@@ -14,8 +18,10 @@ __lazy_modules__ = [
 ]
 
 import base64
+import hmac
 import re
 import stat
+import sys
 import tomllib
 import urllib.parse
 from contextlib import contextmanager
@@ -27,8 +33,16 @@ from typing import TYPE_CHECKING, Final, cast
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
-from pipx.package_specifier import looks_like_requirement, split_path_extras
+from pipx.cache_key import read_or_create_secret
+from pipx.package_specifier import (
+    looks_like_requirement,
+    private_script_options,
+    split_path_extras,
+    validate_private_script_options,
+)
+from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
+from pipx.subprocess_runner import private_installer_staging
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -73,8 +87,13 @@ def installable_script(
         raise PipxError(msg)
 
     script: Final[_Script] = _read_script(package_or_url, expected_apps)
+    try:
+        secret: Final[bytes] = read_or_create_secret(CTX.home / ".script-key")
+    except OSError as error:
+        msg = f"Could not read or create the script version key in {CTX.home}: {error}"
+        raise PipxError(msg) from error
     with TemporaryDirectory(prefix="pipx-script-") as directory:
-        yield str(_write_wheel(Path(directory), package_name, script))
+        yield str(_write_wheel(Path(directory), package_name, script, secret))
 
 
 def script_name_from_spec(package_spec: str, expected_apps: tuple[str, ...]) -> str | None:
@@ -403,11 +422,10 @@ class _Script:
     metadata: ScriptMetadata
 
 
-def _write_wheel(directory: Path, package_name: str, script: _Script) -> Path:
-    import hashlib  # ruff:ignore[import-outside-top-level]  # loads OpenSSL, slows startup
+def _write_wheel(directory: Path, package_name: str, script: _Script, secret: bytes) -> Path:
     from zipfile import ZIP_DEFLATED, ZipFile  # ruff:ignore[import-outside-top-level]  # slows startup
 
-    digest: Final[str] = hashlib.sha256(script.content.encode()).hexdigest()[:12]
+    digest: Final[str] = hmac.digest(secret, script.content.encode(), "sha256").hex()[:12]
     version: Final[str] = f"0+{digest}"
     distribution: Final[str] = _DISTRIBUTION_SEPARATOR.sub("_", package_name)
     module: Final[str] = f"_pipx_script_{distribution}"
@@ -470,6 +488,56 @@ def _digest(data: bytes) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
 
 
+@contextmanager
+def script_installer_args(source: str, root: Path, pip_args: list[str], *, uv: bool) -> Generator[list[str]]:
+    """Protect a local script whose source or containing directory restricts access.
+
+    :param source: the requirement being installed.
+    :param root: the environment receiving it.
+    :param pip_args: the caller's installer options.
+    :param uv: whether uv installs the requirement.
+    :yields: the effective installer options.
+    :raises PipxError: when pipx cannot protect the script.
+    """
+    if not validate_script_install(source, pip_args):
+        yield pip_args
+        return
+    args: Final[list[str]] = private_script_options(pip_args, root, uv=uv)
+    try:
+        root.chmod(stat.S_IMODE(root.stat().st_mode) & ~(stat.S_IRWXG | stat.S_IRWXO))
+    except OSError as error:
+        msg = f"Could not protect the private script environment {root.name}: {error}"
+        raise PipxError(msg) from error
+    with private_installer_staging(root):
+        yield args
+
+
+def validate_script_install(source: str, pip_args: list[str]) -> bool:
+    """Check whether a script requires owner-only storage before running the installer.
+
+    :param source: the requirement being installed.
+    :param pip_args: the requested installer options.
+    :returns: whether the source permissions restrict access.
+    :raises PipxError: when the requested installation would expose the script.
+    """
+    if sys.platform == "win32" or (path := local_script(source)) is None:
+        return False
+    try:
+        public: Final[bool] = bool(path.stat().st_mode & stat.S_IROTH) and all(
+            parent.stat().st_mode & stat.S_IXOTH for parent in path.parents
+        )
+    except OSError as error:
+        msg = f"Could not check permissions for {path}: {error}"
+        raise PipxError(msg) from error
+    if public:
+        return False
+    if CTX.is_global:
+        msg = f"Cannot install private script {path} globally. Install it for your account."
+        raise PipxError(msg)
+    validate_private_script_options(pip_args)
+    return True
+
+
 __all__ = [
     "ScriptMetadata",
     "download_script",
@@ -478,5 +546,7 @@ __all__ = [
     "local_script",
     "read_script_file",
     "read_script_metadata",
+    "script_installer_args",
     "script_name_from_spec",
+    "validate_script_install",
 ]

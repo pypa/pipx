@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -1826,6 +1827,79 @@ def test_install_inline_script(inline_script: Path, backend: str, directory: str
     assert (process.stdout, run_pipx_cli(["uninstall", "hello"]), app.exists()) == ("installed\n", 0, False)
 
 
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("backend", "options"),
+    [
+        pytest.param("pip", "", id="pip"),
+        pytest.param(
+            "uv",
+            "--no-cache-dir --link-mode=symlink",
+            id="uv",
+            marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed"),
+        ),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_private_inline_script_install_and_upgrade(inline_script: Path, backend: str, options: str) -> None:
+    inline_script.chmod(0o600)
+    cache: Final[Path] = inline_script.parent / "cache"
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        backend,
+        f'--pip-args=--cache-dir="{cache}" {options}',
+        str(inline_script),
+    ])
+    environment: Final[Path] = CTX.venvs / "hello"
+    [installed_source] = environment.glob("**/_pipx_script_hello/_script.py")
+    [installed_metadata] = environment.glob("**/hello-*.dist-info/METADATA")
+    assert (
+        stat.S_IMODE(environment.stat().st_mode),
+        installed_source.stat().st_mode & 0o077,
+        installed_metadata.stat().st_mode & 0o077,
+    ) == (0o700, 0, 0)
+    first_version: Final[str | None] = PipxMetadata(environment).main_package.package_version
+    inline_script.write_text(
+        inline_script.read_text(encoding="utf-8").replace("installed", "updated"), encoding="utf-8"
+    )
+    assert not run_pipx_cli(["upgrade", "hello"])
+    assert PipxMetadata(environment).main_package.package_version != first_version
+    assert subprocess.check_output([CTX.bin_dir / app_name("hello")], text=True) == "updated\n"
+    assert not run_pipx_cli(["reinstall", "hello"])
+    assert (stat.S_IMODE(environment.stat().st_mode), cache.exists()) == (0o700, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        pytest.param(["--global"], "globally", id="global"),
+        pytest.param(["--pip-args=--user"], "--user", id="user-base"),
+        pytest.param(["--pip-args=-t elsewhere"], "-t", id="target"),
+        pytest.param(["--pip-args=--prefix=elsewhere"], "--prefix", id="prefix"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_private_inline_script_requires_private_destination(
+    inline_script: Path, options: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inline_script.chmod(0o600)
+    assert (
+        run_pipx_cli([
+            "install",
+            *(option.replace("elsewhere", str(inline_script.parent / "elsewhere")) for option in options),
+            str(inline_script),
+        ])
+        == 1
+    )
+    assert (
+        message in capsys.readouterr().err,
+        (inline_script.parent / "elsewhere").exists(),
+        (CTX.bin_dir / app_name("hello")).exists(),
+    ) == (True, False, False)
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_inline_script_by_bare_relative_name(inline_script: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(inline_script.parent)
@@ -1935,11 +2009,20 @@ def test_install_inline_script_rolls_back_obsolete_metadata(tmp_path: Path, caps
     assert ("obsolete" in failure, (CTX.venvs / "obsolete").exists()) == (True, False)
 
 
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_install_inline_script_from_pylock(inline_script: Path, make_pylock: Callable[[str, str], Path]) -> None:
+def test_install_inline_script_from_pylock(
+    inline_script: Path, make_pylock: Callable[[str, str], Path], backend: str
+) -> None:
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
 
-    assert not run_pipx_cli(["install", "--lock", str(lock_file), str(inline_script)])
+    assert not run_pipx_cli(["install", "--backend", backend, "--lock", str(lock_file), str(inline_script)])
 
     metadata: Final[PackageInfo] = PipxMetadata(CTX.venvs / "hello").main_package
     assert (metadata.lock_file, (CTX.bin_dir / app_name("hello")).is_file()) == (lock_file.resolve(), True)

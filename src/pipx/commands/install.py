@@ -96,7 +96,7 @@ from pipx.result import (
     render_messages,
     render_result,
 )
-from pipx.script import script_name_from_spec
+from pipx.script import script_name_from_spec, validate_script_install
 from pipx.util import PipxError, get_venv_paths
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import escape_control_chars, pipx_wrap
@@ -508,6 +508,8 @@ def _prepare_install(
 
 
 def _validate_install_options(package_specs: Sequence[str], options: InstallOptions) -> Path | None:
+    for spec in package_specs:
+        validate_script_install(spec, options.pip_args)
     if options.existing.upgrade_strategy is not None and not options.existing.upgrade:
         msg = "--upgrade-strategy requires --upgrade"
         raise PipxError(msg)
@@ -778,6 +780,8 @@ class _EnvironmentBuild:
     pinned: bool
 
     def run(self, venv: Venv) -> VenvMetadata:
+        if validate_script_install(self.package_spec, self.pip_args):
+            venv.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         venv.create_venv(self.creation.venv_args, self.pip_args, override_shared=self.creation.override_shared)
         venv.pipx_metadata.exposure_enabled = self.creation.exposure_enabled
         venv.pipx_metadata.environment = venv.root.name

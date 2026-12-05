@@ -57,6 +57,7 @@ def test_create_venv_lists_every_shared_site_packages_path(tmp_path: Path, monke
         pytest.param(["-qr", "requirements.txt"], ["-q"], id="requirement-file-with-short-flag"),
         pytest.param(["--requirement=requirements.txt"], [], id="requirement-file-equals"),
         pytest.param(["--group", "pyproject.toml:dev"], [], id="dependency-group"),
+        pytest.param(["--prefix=/private/venv", "--root=/", "--no-cache-dir"], ["--no-cache-dir"], id="private-script"),
         pytest.param(["-e", "project"], [], id="editable"),
         pytest.param(["--editable=project"], [], id="editable-equals"),
         pytest.param(["corelib"], [], id="bare-requirement"),

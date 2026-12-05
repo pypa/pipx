@@ -48,7 +48,7 @@ from pipx.paths import CTX
 
 from pipx.package_specifier import split_pip_upload_cutoff  # isort: skip
 from pipx.requires_python import unsatisfied_by_interpreter
-from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
+from pipx.subprocess_runner import get_site_packages, private_installer_staging, run_subprocess, subprocess_post_check
 from pipx.util import PipxError, get_venv_paths, read_pth_file
 
 from pipx.package_specifier import without_editable_pip_args  # isort: skip
@@ -434,7 +434,8 @@ class _SharedLibs:
             if self._rebuilds == rebuilds and not self._pip_imports():
                 _LOGGER.warning("pip in the shared libraries at %s does not import, rebuilding them", self.root)
                 self._is_valid = False
-                self._create(without_requirements(pip_args), verbose=verbose)
+                with private_installer_staging(None):
+                    self._create(without_requirements(pip_args), verbose=verbose)
                 self._rebuilds += 1
         return True
 

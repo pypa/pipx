@@ -62,6 +62,7 @@ if not WINDOWS:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _StartedProcess = TypeVar("_StartedProcess", bound="subprocess.Popen[str] | subprocess.Popen[bytes]")
+_PRIVATE_INSTALL_DIR: Final[ContextVar[Path | None]] = ContextVar("private_install_dir", default=None)
 _STREAM_STDOUT_TO_STDERR: Final[ContextVar[bool]] = ContextVar("stream_stdout_to_stderr", default=False)
 _TERMINAL_ESCAPE: Final[re.Pattern[str]] = re.compile(
     r"""
@@ -218,6 +219,7 @@ def run_subprocess(  # ruff:ignore[too-many-arguments]  # thin wrapper over subp
         completed_process = subprocess.run(
             cmd_str_list,
             env=env,
+            umask=0o077 if _PRIVATE_INSTALL_DIR.get() is not None else -1,
             stdout=subprocess.PIPE if capture_stdout else None,
             stderr=subprocess.PIPE if capture_stderr else None,
             encoding="utf-8",
@@ -251,6 +253,11 @@ def _subprocess_env(env_overrides: dict[str, str | None] | None) -> dict[str, st
             env.pop(key, None)
         else:
             env[key] = value
+    if (directory := _PRIVATE_INSTALL_DIR.get()) is not None:
+        env.pop("PYTHONPYCACHEPREFIX", None)
+        env.update(
+            TMPDIR=str(directory), TEMP=str(directory), TMP=str(directory), PIP_LOG=os.devnull, PIP_REPORT=os.devnull
+        )
     return env
 
 
@@ -284,6 +291,7 @@ def _run_streaming_subprocess(
                 lambda: subprocess.Popen(
                     cmd,
                     env=env,
+                    umask=0o077 if _PRIVATE_INSTALL_DIR.get() is not None else -1,
                     stdin=subprocess.DEVNULL,
                     stdout=channels["stdout"].child if capture_stdout else None,
                     stderr=channels["stderr"].child if capture_stderr else None,
@@ -453,6 +461,7 @@ def _run_captured(
         lambda: subprocess.Popen(
             cmd_str_list,
             env=env,
+            umask=0o077 if _PRIVATE_INSTALL_DIR.get() is not None else -1,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if capture_stdout else None,
             stderr=subprocess.PIPE if capture_stderr or hold_stderr else None,
@@ -528,9 +537,24 @@ def subprocess_post_check(completed_process: subprocess.CompletedProcess[str], *
     raise PipxError(msg)
 
 
+@contextmanager
+def private_installer_staging(directory: Path | None) -> Generator[None]:
+    """Place installer temporary files inside an owner-only directory.
+
+    :param directory: the private staging directory, or None to restore ordinary installer permissions.
+    :yields: while installer subprocesses use the directory.
+    """
+    token: Final[Token[Path | None]] = _PRIVATE_INSTALL_DIR.set(directory)
+    try:
+        yield
+    finally:
+        _PRIVATE_INSTALL_DIR.reset(token)
+
+
 __all__ = [
     "exec_app",
     "get_site_packages",
+    "private_installer_staging",
     "run_pypackage_bin",
     "run_subprocess",
     "stream_subprocess_stdout_to_stderr",
