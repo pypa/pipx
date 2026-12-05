@@ -26,7 +26,7 @@ from pipx.constants import MACOS
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
-from pipx.resource_copies import publish_copy
+from pipx.resource_copies import copy_source, publish_copy
 from pipx.util import PipxError
 from pipx.venv import Venv
 
@@ -428,6 +428,34 @@ def test_expose_force_keeps_directory_in_place_of_app(tmp_path: Path) -> None:
         [kept.parent],
         True,
     )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_expose_copies_when_directory_refuses_symlinks(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    mocker.patch.object(Path, "symlink_to", autospec=True, side_effect=PermissionError)
+    (source := tmp_path / "source" / "example").parent.mkdir()
+    source.write_bytes(b"original")
+    directory: Final[Path] = tmp_path / "commands"
+
+    assert not expose_resources_globally("app", directory, [source], force=False)
+
+    destination: Final[Path] = directory / "example"
+    assert (destination.is_symlink(), destination.read_bytes(), copy_source(destination)) == (
+        False,
+        b"original",
+        source.resolve(),
+    )
+
+
+def test_missing_app_source_cannot_claim_existing_link(tmp_path: Path, exposed_symlink: Path) -> None:
+    previous: Final[Path] = exposed_symlink.readlink()
+
+    assert expose_resources_globally("app", exposed_symlink.parent, [tmp_path / exposed_symlink.name], force=False) == [
+        exposed_symlink
+    ]
+
+    assert exposed_symlink.readlink() == previous
 
 
 @pytest.mark.parametrize("operation", ["symlink_to", "replace"])

@@ -80,3 +80,46 @@ def test_copy_receipts_distinguish_case_sensitive_names(case_sensitive_copy_dire
         str(upper_source.resolve()),
         str(lower_source.resolve()),
     )
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [pytest.param("[]", id="unexpected-format"), pytest.param("{", id="incomplete-json")],
+)
+def test_unreadable_receipt_preserves_existing_copy(copy_directory: Path, contents: str) -> None:
+    (source := copy_directory / "source").write_bytes(b"first version")
+    destination: Final[Path] = copy_directory / "installed"
+    assert publish_copy(source, source, destination, replace=False)
+    (receipt,) = (CTX.home / ".exposed-copies").glob("*.json")
+    receipt.write_text(contents, encoding="utf-8")
+    source.write_bytes(b"second version")
+
+    assert not publish_copy(source, source, destination, replace=False)
+
+    assert (copy_source(destination), destination.read_bytes()) == (None, b"first version")
+
+
+def test_directory_replacing_a_copy_survives_publication(copy_directory: Path) -> None:
+    (source := copy_directory / "source").touch()
+    destination: Final[Path] = copy_directory / "installed"
+    assert publish_copy(source, source, destination, replace=False)
+    destination.unlink()
+    destination.mkdir()
+    (kept := destination / "notes").write_text("my notes", encoding="utf-8")
+
+    assert not publish_copy(source, source, destination, replace=True)
+
+    assert (copy_source(destination), kept.read_text(encoding="utf-8")) == (None, "my notes")
+
+
+def test_missing_windows_source_retains_its_copy(copy_directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(resource_copies, "WINDOWS", True)
+    (previous := copy_directory / "old.exe").write_bytes(b"installed")
+    destination: Final[Path] = copy_directory / "launcher.exe"
+    assert publish_copy(previous, previous, destination, replace=False)
+    previous.unlink()
+    (replacement := copy_directory / "new.exe").write_bytes(b"replacement")
+
+    assert not publish_copy(replacement, replacement, destination, replace=False)
+
+    assert (copy_source(destination), destination.read_bytes()) == (previous, b"installed")

@@ -280,6 +280,22 @@ def test_runpip_matches_vcs_packages_by_subdirectory(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_keeps_personal_replacement_for_dropped_app(two_app_project: Path) -> None:
+    assert not run_pipx_cli(["install", str(two_app_project)])
+    extra: Final[Path] = CTX.bin_dir / app_name("empty-project-extra")
+    extra.unlink()
+    extra.write_bytes(b"personal command")
+    drop_extra_app(two_app_project)
+
+    assert not run_pipx_cli(["runpip", "empty-project", "install", "--upgrade", str(two_app_project)])
+
+    assert (PipxMetadata(CTX.venvs / "empty-project").main_package.apps_to_expose, extra.read_bytes()) == (
+        [app_name("empty-project")],
+        b"personal command",
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_runpip_removes_a_dropped_static_launcher_copy(two_app_project: Path, mocker: MockerFixture) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     assert not run_pipx_cli(["install", str(two_app_project)])
