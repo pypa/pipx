@@ -275,10 +275,21 @@ def _served_archive_spec(project: Path) -> Generator[str, None, None]:
 
 @pytest.mark.parametrize("backend", ["pip", "uv"])
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_reinstall_keeps_authenticated_archive_source(backend: str, empty_project: Path) -> None:
+def test_reinstall_keeps_authenticated_archive_source(
+    backend: str, empty_project: Path, package_cache_dir: Path
+) -> None:
     with _served_archive_spec(empty_project) as archive:
         spec: Final[str] = f"empty-project @ {archive}?token=fixture"
-        assert not run_pipx_cli(["install", "--backend", backend, spec])
+        index: Final[str] = f"{archive.rpartition('/')[0]}/simple/?token=fixture"
+        assert not run_pipx_cli([
+            "install",
+            "--backend",
+            backend,
+            "--index-url",
+            index,
+            f"--pip-args=--find-links={package_cache_dir}",
+            spec,
+        ])
         assert not run_pipx_cli(["reinstall", "empty-project"])
 
     record: Final[PackageInfo] = PipxMetadata(CTX.venvs / "empty-project").main_package
