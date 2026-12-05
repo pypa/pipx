@@ -59,12 +59,9 @@ def find_python_interpreter(python_version: str, fetch_python: FetchPythonOption
     if found := _python_command(python_version):
         return found
 
-    if not WINDOWS and (python_unix_command := _find_unix_command_python(python_version)):
-        return python_unix_command
-
     try:
-        if py_executable := find_py_launcher_python(python_version):
-            return py_executable
+        if found := _system_python_version(python_version):
+            return found
     except (subprocess.CalledProcessError, FileNotFoundError) as error:
         if fetch_python != FetchPythonOptions.MISSING:
             raise InterpreterResolutionError(source="py launcher", version=python_version) from error
@@ -97,6 +94,18 @@ def _python_command(python: str) -> str | None:
         # Resolve command names here because uv might treat them as a version and search outside PATH.
         return which_on_path(python)
     return None
+
+
+def _system_python_version(python: str) -> str | None:
+    if not WINDOWS:
+        return _find_unix_command_python(python) or find_py_launcher_python(python)
+    if _LAUNCHER_VERSION.fullmatch(python) and (command := which_on_path(f"python{python}")):
+        # Standalone builds can provide a versioned command without registering it with the Windows launcher.
+        try:
+            return find_py_launcher_python(python) or command
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return command
+    return find_py_launcher_python(python)
 
 
 def _find_unix_command_python(python_version: str) -> str | None:
@@ -236,10 +245,8 @@ def get_default_python() -> str:
         return str(path.resolve())
     if found := _python_command(python):
         return found
-    if not WINDOWS and (found := _find_unix_command_python(python)):
-        return found
     try:
-        if found := find_py_launcher_python(python):
+        if found := _system_python_version(python):
             return found
     except (subprocess.CalledProcessError, FileNotFoundError) as error:
         raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python) from error

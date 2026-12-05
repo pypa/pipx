@@ -211,9 +211,10 @@ installer output.
 pipx prefers a real system Python and only downloads a standalone build as a fallback.
 
 When you pass ``--python``, pipx accepts an explicit file path or searches ``PATH`` for a command name. A numeric version
-goes through interpreter lookup with a ``pythonX.Y`` command on Unix and the ``py`` launcher when available. Outside
-Windows pipx asks the launcher only for an ``X`` or ``X.Y`` version,
-the one form the Python Launcher for Unix reads as a version request. Only if every step fails, and
+selects an installed interpreter. On Windows, pipx asks the ``py`` launcher first. If it cannot supply a major or minor
+version, pipx looks for the corresponding command on ``PATH``, such as ``python3.13.exe``. On Unix, pipx tries the
+versioned command first. The Python Launcher for Unix accepts only ``X`` and ``X.Y`` version selectors.
+Only if every step fails, and
 ``--fetch-python=missing`` is set, does pipx fetch a build from `python-build-standalone
 <https://github.com/astral-sh/python-build-standalone>`_.
 ``--fetch-python=always`` skips these steps and downloads a build. The default, ``--fetch-python=never``, keeps pipx
@@ -231,11 +232,9 @@ system Python, see :doc:`../how-to/standalone-python`.
         A -- yes --> USE["use interpreter"]
         A -- no --> B{"command name<br/>on PATH?"}
         B -- yes --> USE
-        B -- no --> C{"pythonX.Y?<br/>(non-Windows)"}
+        B -- no --> C{"version available?<br/>Windows: py, then pythonX.Y<br/>Unix: pythonX.Y, then py"}
         C -- yes --> USE
-        C -- no --> D{"py launcher?"}
-        D -- yes --> USE
-        D -- no --> E{"--fetch-python<br/>=missing?"}
+        C -- no --> E{"--fetch-python<br/>=missing?"}
         E -- "yes" --> DL
         E -- "no (never, default)" --> ERR["error"]
 
@@ -244,6 +243,6 @@ system Python, see :doc:`../how-to/standalone-python`.
         classDef out fill:#388e3c,stroke:#256128,color:#fff
         classDef err fill:#b3261e,stroke:#7a1a15,color:#fff
         class S input
-        class AL,A,B,C,D,E decision
+        class AL,A,B,C,E decision
         class USE,DL out
         class ERR err
