@@ -17,6 +17,7 @@ from pipx.commands.common import (
     add_suffix,
     expose_resources_globally,
     get_exposed_paths_for_package,
+    get_venv_summary,
     is_venv_resource_path,
     package_name_from_spec,
     remove_stale_venv_resources,
@@ -1099,3 +1100,94 @@ def test_venv_resource_directory_must_belong_to_environment(tmp_path: Path) -> N
     (outside / "resource").touch()
 
     assert not is_venv_resource_path(outside / "resource", outside, venv_root)
+
+
+@pytest.mark.parametrize(
+    ("make_interpreter", "expected"),
+    [
+        pytest.param(lambda: CTX.standalone_python_cachedir / "3.12" / "bin" / "python", True, id="cached-standalone"),
+        pytest.param(
+            lambda: CTX.home / "other" / ".." / "py" / "3.12" / "bin" / "python", True, id="unnormalized-standalone"
+        ),
+        pytest.param(lambda: CTX.home / "pyenv" / "3.12" / "bin" / "python", False, id="sibling-prefix-directory"),
+        pytest.param(lambda: CTX.standalone_python_cachedir, False, id="standalone-cache-root"),
+        pytest.param(lambda: CTX.standalone_python_cachedir / "3.12\x00" / "python", False, id="nul-byte-path"),
+        pytest.param(lambda: Path("py/3.12/bin/python"), False, id="relative-path"),
+        pytest.param(lambda: None, False, id="missing-source-interpreter"),
+    ],
+)
+def test_get_venv_summary_marks_only_standalone_interpreters(
+    monkeypatch: pytest.MonkeyPatch, make_interpreter: Callable[[], Path | None], *, expected: bool
+) -> None:
+    venv_dir: Final[Path] = _write_summary_venv(CTX.venvs / "demo", make_interpreter())
+    monkeypatch.chdir(CTX.home)
+
+    summary, problems = get_venv_summary(venv_dir)
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, expected)
+
+
+def _write_summary_venv(venv_dir: Path, source_interpreter: Path | None) -> Path:
+    venv: Final[Venv] = Venv(venv_dir)
+    venv.python_path.parent.mkdir(parents=True)
+    venv.python_path.touch()
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir, read=False)
+    metadata.main_package = replace(metadata.main_package, package="demo", package_or_url="demo", package_version="1.0")
+    metadata.python_version = "Python 3.12.0"
+    metadata.source_interpreter = source_interpreter
+    metadata.write()
+    return venv_dir
+
+
+@SKIP_IF_WINDOWS
+def test_get_venv_summary_marks_standalone_interpreter_under_symlinked_home(tmp_path: Path) -> None:
+    (real_home := tmp_path / "real-home").mkdir()
+    CTX.home.parent.mkdir(parents=True, exist_ok=True)
+    CTX.home.symlink_to(real_home, target_is_directory=True)
+    source: Final[Path] = CTX.standalone_python_cachedir / "3.12" / "bin" / "python"
+    source.parent.mkdir(parents=True)
+    source.touch()
+
+    summary, problems = get_venv_summary(_write_summary_venv(CTX.venvs / "demo", source))
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, True)
+
+
+@pytest.mark.parametrize("target", [pytest.param("python", id="loop"), pytest.param("../system-python", id="external")])
+@SKIP_IF_WINDOWS
+def test_get_venv_summary_omits_standalone_for_unusable_or_external_link(target: str) -> None:
+    cache: Final[Path] = CTX.standalone_python_cachedir
+    cache.mkdir(parents=True)
+    (cache.parent / "system-python").touch()
+    (source := cache / "python").symlink_to(target)
+
+    summary, problems = get_venv_summary(_write_summary_venv(CTX.venvs / "demo", source))
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "make_failing_path",
+    [
+        pytest.param(lambda interpreter: interpreter, id="source-interpreter"),
+        pytest.param(lambda _: CTX.standalone_python_cachedir, id="standalone-cache-dir"),
+    ],
+)
+def test_get_venv_summary_handles_standalone_resolution_error(
+    mocker: MockerFixture, make_failing_path: Callable[[Path], Path]
+) -> None:
+    interpreter: Final[Path] = CTX.standalone_python_cachedir / "3.12" / "bin" / "python"
+    venv_dir: Final[Path] = _write_summary_venv(CTX.venvs / "demo", interpreter)
+    failing_path: Final[Path] = make_failing_path(interpreter)
+    original_resolve = Path.resolve
+
+    def fail_for_target(path: Path, strict: bool = False) -> Path:
+        if path == failing_path:
+            raise OSError
+        return original_resolve(path, strict=strict)
+
+    mocker.patch.object(Path, "resolve", autospec=True, side_effect=fail_for_target)
+
+    summary, problems = get_venv_summary(venv_dir)
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, False)
