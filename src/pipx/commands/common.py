@@ -1115,11 +1115,8 @@ class VenvProblems:
 def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, include_injected: bool) -> str:
     package_metadata: Final[PackageInfo] = venv.package_metadata[package_name]
     python_version: Final[str | None] = venv.pipx_metadata.python_version
-    source_interpreter: Final[Path | None] = venv.pipx_metadata.source_interpreter
     standalone: Final[str] = (
-        " (standalone)"
-        if source_interpreter and str(source_interpreter).startswith(str(CTX.standalone_python_cachedir.resolve()))
-        else ""
+        " (standalone)" if _is_standalone_interpreter(venv.pipx_metadata.source_interpreter) else ""
     )
     suffix: Final[str] = (
         f" ({BOLD(shlex.quote(escape_control_chars(f'{package_name}{package_metadata.exposure.suffix}')))})"
@@ -1163,6 +1160,15 @@ def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, includ
             for name in injected_packages
         )
     return "\n".join(output)
+
+
+def _is_standalone_interpreter(source_interpreter: Path | None) -> bool:
+    if source_interpreter is None or not source_interpreter.is_absolute():
+        return False
+    try:
+        return CTX.standalone_python_cachedir.resolve() in source_interpreter.resolve().parents
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _get_exposed_resource_names(
