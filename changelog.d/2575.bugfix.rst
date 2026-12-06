@@ -1,1 +1,0 @@
-Keep pinned dependency versions when rebuilding an environment or restoring a snapshot.

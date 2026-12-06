@@ -1,2 +1,0 @@
-On Windows, identify copied launchers by matching their interpreter directory to the pipx environment path.
-This avoids filesystem lookups on paths supplied by exposed files.

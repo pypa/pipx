@@ -1,1 +1,0 @@
-Apply a version specifier passed to ``pipx upgrade`` when the package is already installed.

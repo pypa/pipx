@@ -1,2 +1,0 @@
-``pipx inject`` and ``pipx reinstall`` no longer install a different package because another distribution's
-``direct_url.json`` matches the requested name.

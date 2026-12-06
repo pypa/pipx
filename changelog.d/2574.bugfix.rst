@@ -1,1 +1,0 @@
-Mask credential query parameters and malformed URL passwords in pipx messages and logs.

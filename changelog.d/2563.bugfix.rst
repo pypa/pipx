@@ -1,1 +1,0 @@
-Keep the package path attached to ``--editable`` when an install also uses a cooldown.

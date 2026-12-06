@@ -1,1 +1,0 @@
-Keep a package's recorded URL or local source during ``pipx install --upgrade NAME``.

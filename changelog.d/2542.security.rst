@@ -1,2 +1,0 @@
-Before handing a tool to uv, ``pipx run`` checks that named direct references use absolute URLs. This prevents an
-ambiguous requirement from selecting a directory in the working directory.

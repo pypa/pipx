@@ -1,1 +1,0 @@
-Keep the recorded dependency cooldown when locking an installed environment so it applies again when the lock is removed.

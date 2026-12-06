@@ -1,1 +1,0 @@
-Track ownership of copied apps, man pages, and completions when exposing them so later commands preserve unrelated files.

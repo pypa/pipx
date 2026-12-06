@@ -1,1 +1,0 @@
-Stop installer processes and finish pipx cleanup on SIGQUIT.

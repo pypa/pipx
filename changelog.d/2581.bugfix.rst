@@ -1,1 +1,0 @@
-Keep exposed resources in place when an injected package fails to upgrade and pipx restores the environment.

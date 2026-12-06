@@ -1,1 +1,0 @@
-Check the wheel record's digest before exposing console scripts from a package's entry-point metadata.
