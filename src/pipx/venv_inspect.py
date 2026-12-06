@@ -663,13 +663,11 @@ def not_required_packages(sys_path: list[str], env: dict[str, str]) -> set[str]:
     """
     # mirrors `pip list --not-required` from the installed metadata, so every backend reports the same packages, uv
     # included, which lacks the flag
-    installed: Final[set[str]] = set()
-    required: Final[set[str]] = set()
-    for dist in metadata.distributions(path=sys_path):
-        if (name := _distribution_name(dist)) is not None:
-            installed.add(canonicalize_name(name))
-        required.update(get_required_dependency_names(dist, env))
-    return installed - required
+    distributions: Final[dict[str, metadata.Distribution]] = get_distributions_by_name(sys_path)
+    required: Final[set[str]] = set().union(
+        *(get_required_dependency_names(dist, env) for dist in distributions.values())
+    )
+    return distributions.keys() - required
 
 
 def get_required_dependency_names(dist: metadata.Distribution, env: dict[str, str]) -> set[str]:
@@ -681,9 +679,11 @@ def get_required_dependency_names(dist: metadata.Distribution, env: dict[str, st
     """
     # every declared extra counts, so a dependency only an extra pulls in stays required, and pipx does not report it
     # removable while the package declaring it is installed
+    self_name: Final[str | None] = _distribution_name(dist)
     return {
-        canonicalize_name(req.name)
+        dependency_name
         for req in get_package_dependencies(dist, set(dist.metadata.get_all("Provides-Extra") or []), env)
+        if (dependency_name := canonicalize_name(req.name)) != self_name
     }
 
 
