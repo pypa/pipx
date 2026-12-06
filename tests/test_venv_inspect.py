@@ -182,7 +182,16 @@ def test_list_not_required_packages_treats_extra_dependencies_as_required(
     assert list_not_required_packages(tmp_path / "bin" / "python") == {"top-package"}
 
 
-def test_not_required_packages_ignores_self_referential_extra(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("requirements", "expected"),
+    [
+        pytest.param([], {"top-package", "other"}, id="only-self"),
+        pytest.param(["Top.Package"], {"other"}, id="also-required-by-another-package"),
+    ],
+)
+def test_not_required_packages_ignores_self_referential_extra(
+    tmp_path: Path, requirements: list[str], expected: set[str]
+) -> None:
     write_dist_info(
         tmp_path,
         "Top_Package",
@@ -190,8 +199,9 @@ def test_not_required_packages_ignores_self_referential_extra(tmp_path: Path) ->
         provides_extra=["cli", "all"],
     )
     write_dist_info(tmp_path, "child-package")
+    write_dist_info(tmp_path, "other", requirements)
 
-    assert venv_inspect.not_required_packages([str(tmp_path)], {}) == {"top-package"}
+    assert venv_inspect.not_required_packages([str(tmp_path)], {}) == expected
 
 
 def test_not_required_packages_ignores_shadowed_distribution(tmp_path: Path) -> None:
