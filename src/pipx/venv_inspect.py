@@ -661,15 +661,12 @@ def not_required_packages(sys_path: list[str], env: dict[str, str]) -> set[str]:
     :param env: the environment variables for evaluating requirement markers.
     :returns: the normalized names of the packages.
     """
-    # mirrors `pip list --not-required` from the installed metadata, so every backend reports the same packages, uv
-    # included, which lacks the flag
-    installed: Final[set[str]] = set()
-    required: Final[set[str]] = set()
-    for dist in metadata.distributions(path=sys_path):
-        if (name := _distribution_name(dist)) is not None:
-            installed.add(canonicalize_name(name))
-        required.update(get_required_dependency_names(dist, env))
-    return installed - required
+    # Both backends read installed metadata because uv has no --not-required flag.
+    distributions: Final[dict[str, metadata.Distribution]] = get_distributions_by_name(sys_path)
+    not_required: Final[set[str]] = set(distributions)
+    for name, dist in distributions.items():
+        not_required.difference_update(get_required_dependency_names(dist, env) - {name})
+    return not_required
 
 
 def get_required_dependency_names(dist: metadata.Distribution, env: dict[str, str]) -> set[str]:
