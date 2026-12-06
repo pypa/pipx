@@ -31,11 +31,17 @@ class PipxError(Exception):
     :param message: the message to show.
     :param wrap_message: wrap the message to the width of the terminal.
     :param backend_output: the output of pip or uv, which a result envelope carries when the terminal already showed it.
-    :ivar raw_message: the message as given, without wrapping.
+    :ivar raw_message: the message without wrapping; a message given for wrapping is joined into one line, as the
+        wrapped text joins it.
     """
 
     def __init__(self, message: str, *, wrap_message: bool = True, backend_output: str = "") -> None:
-        self.raw_message: Final[str] = message
+        # a message written as an indented triple-quoted string must not carry its source layout into a JSON envelope
+        self.raw_message: Final[str] = (
+            " ".join(line for raw_line in message.splitlines() if (line := raw_line.strip()))
+            if wrap_message
+            else message
+        )
         # what pip or uv said, for a result envelope to carry when the terminal already showed it live
         self.backend_output: Final[str] = backend_output
         super().__init__(pipx_wrap(message) if wrap_message else message)
