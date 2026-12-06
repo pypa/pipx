@@ -182,6 +182,28 @@ def test_list_not_required_packages_treats_extra_dependencies_as_required(
     assert list_not_required_packages(tmp_path / "bin" / "python") == {"top-package"}
 
 
+def test_not_required_packages_ignores_self_referential_extra(tmp_path: Path) -> None:
+    write_dist_info(
+        tmp_path,
+        "Top_Package",
+        ['child-package>=1; extra == "cli"', 'top-package[cli]; extra == "all"'],
+        provides_extra=["cli", "all"],
+    )
+    write_dist_info(tmp_path, "child-package")
+
+    assert venv_inspect.not_required_packages([str(tmp_path)], {}) == {"top-package"}
+
+
+def test_not_required_packages_ignores_shadowed_distribution(tmp_path: Path) -> None:
+    (primary := tmp_path / "venv-site").mkdir()
+    (shadowed := tmp_path / "system-site").mkdir()
+    write_dist_info(primary, "top-package")
+    write_dist_info(shadowed, "Top_Package", ["old-dep"])
+    write_dist_info(shadowed, "old-dep")
+
+    assert venv_inspect.not_required_packages([str(primary), str(shadowed)], {}) == {"top-package", "old-dep"}
+
+
 def test_inspect_venv_refreshes_distribution_paths(tmp_path: Path, venv_sys_path: list[str]) -> None:
     site_packages: Final[Path] = tmp_path / "site-packages"
     _write_dist_info(site_packages, "root-package")
