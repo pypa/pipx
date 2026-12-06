@@ -1000,6 +1000,26 @@ def test_unrecorded_legacy_copy_is_preserved(mocker: MockerFixture, dotted_app_w
 @pytest.mark.parametrize(
     "command",
     [
+        pytest.param(["uninstall", "pycowsay"], id="uninstall"),
+        pytest.param(["reinstall", "pycowsay"], id="reinstall"),
+        pytest.param(["inject", "pycowsay", "pycowsay"], id="inject"),
+        pytest.param(["uninject", "pycowsay", "pycowsay"], id="uninject"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_command_reports_a_store_entry_that_is_not_a_directory(command: list[str]) -> None:
+    entry: Final[Path] = CTX.venvs / "pycowsay"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text("not a directory\n", encoding="utf-8")
+
+    assert run_pipx_cli(command) == 1
+
+    assert entry.is_file()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         pytest.param(["uninstall", "foo-bar-x@2"], id="uninstall"),
         pytest.param(["reinstall", "foo-bar-x@2"], id="reinstall"),
         pytest.param(["unexpose", "foo-bar-x@2"], id="unexpose"),

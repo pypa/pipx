@@ -193,7 +193,7 @@ def reinstall(
         legacy name whose canonical form names another environment.
     """
     venv_dir = recover_reinstall(venv_dir)
-    if not venv_dir.exists():
+    if not venv_dir.is_dir():
         return _outcome(
             venv_dir.name,
             OutputMessage(text=f"Nothing to reinstall for {venv_dir.name} {SLEEP}"),
