@@ -457,7 +457,7 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
 
 
 def _open_injection_target(venv_dir: Path, package_spec: str, options: InjectOptions) -> Venv:
-    if not venv_dir.exists() or next(venv_dir.iterdir(), None) is None:
+    if not venv_dir.is_dir() or next(venv_dir.iterdir(), None) is None:
         msg = f"""
             Can't inject {redact_url_credentials(package_spec)!r} into nonexistent Virtual Environment
             {venv_dir.name!r}. Be sure to install the package first with 'pipx

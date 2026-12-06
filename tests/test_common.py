@@ -999,6 +999,32 @@ def test_unrecorded_legacy_copy_is_preserved(mocker: MockerFixture, dotted_app_w
 
 
 @pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        pytest.param(["uninstall", "pycowsay"], "Nothing to uninstall for pycowsay", id="uninstall"),
+        pytest.param(["reinstall", "pycowsay"], "Nothing to reinstall for pycowsay", id="reinstall"),
+        pytest.param(
+            ["inject", "pycowsay", "isort"], "Can't inject 'isort' into nonexistent Virtual Environment", id="inject"
+        ),
+        pytest.param(["uninject", "pycowsay", "isort"], "Virtual environment pycowsay does not exist.", id="uninject"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_command_reports_a_store_entry_that_is_not_a_directory(
+    command: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry: Final[Path] = CTX.venvs / "pycowsay"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text("keep me", encoding="utf-8")
+
+    assert run_pipx_cli(command) == 1
+
+    output = capsys.readouterr()
+    assert message in " ".join((output.out + output.err).split())
+    assert entry.read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.parametrize(
     "command",
     [
         pytest.param(["uninstall", "foo-bar-x@2"], id="uninstall"),

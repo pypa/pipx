@@ -68,7 +68,7 @@ def uninject(venv_dir: Path, dependencies: list[str], options: UninjectOptions) 
     :param options: the options of the removal.
     :returns: the result listing the removed packages, and the failures.
     """
-    if not venv_dir.exists() or next(venv_dir.iterdir(), None) is None:
+    if not venv_dir.is_dir() or next(venv_dir.iterdir(), None) is None:
         return _uninject_failure(
             venv_dir.name,
             None,
