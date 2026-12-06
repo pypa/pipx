@@ -99,7 +99,7 @@ def uninstall(
     :returns: the result of the uninstall.
     """
     venv_dir = recover_reinstall(venv_dir)
-    if not venv_dir.exists():
+    if not venv_dir.is_dir():
         messages: Final[list[OutputMessage]] = [OutputMessage(text=f"Nothing to uninstall for {venv_dir.name} {SLEEP}")]
         if app := which(venv_dir.name):
             messages.append(
