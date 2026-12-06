@@ -1166,7 +1166,12 @@ def _is_standalone_interpreter(source_interpreter: Path | None) -> bool:
     if source_interpreter is None or not source_interpreter.is_absolute():
         return False
     try:
-        return CTX.standalone_python_cachedir.resolve() in source_interpreter.resolve().parents
+        try:
+            source = source_interpreter.resolve(strict=True)
+        except FileNotFoundError:
+            # The environment can outlive the Python installation recorded in its metadata.
+            source = source_interpreter.resolve()
+        return CTX.standalone_python_cachedir.resolve() in source.parents
     except (OSError, RuntimeError, ValueError):
         return False
 

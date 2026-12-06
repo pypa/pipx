@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 from harness import SKIP_IF_WINDOWS, run_pipx_cli
-from pipx import paths
 from pipx.commands import common
 from pipx.commands.common import (
     add_suffix,
@@ -1141,24 +1140,30 @@ def _write_summary_venv(venv_dir: Path, source_interpreter: Path | None) -> Path
 
 
 @SKIP_IF_WINDOWS
-def test_get_venv_summary_marks_standalone_interpreter_under_symlinked_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_get_venv_summary_marks_standalone_interpreter_under_symlinked_home(tmp_path: Path) -> None:
     (real_home := tmp_path / "real-home").mkdir()
-    (link_home := tmp_path / "link-home").symlink_to(real_home, target_is_directory=True)
-    monkeypatch.setattr(paths, "OVERRIDE_PIPX_HOME", link_home)
-    CTX.make_local()
-    try:
-        venv_dir: Final[Path] = _write_summary_venv(
-            CTX.venvs / "demo", CTX.standalone_python_cachedir / "3.12" / "bin" / "python"
-        )
+    CTX.home.parent.mkdir(parents=True, exist_ok=True)
+    CTX.home.symlink_to(real_home, target_is_directory=True)
+    source: Final[Path] = CTX.standalone_python_cachedir / "3.12" / "bin" / "python"
+    source.parent.mkdir(parents=True)
+    source.touch()
 
-        summary, problems = get_venv_summary(venv_dir)
-    finally:
-        monkeypatch.undo()
-        CTX.make_local()
+    summary, problems = get_venv_summary(_write_summary_venv(CTX.venvs / "demo", source))
 
     assert (problems.any_(), "(standalone)" in summary) == (False, True)
+
+
+@pytest.mark.parametrize("target", [pytest.param("python", id="loop"), pytest.param("../system-python", id="external")])
+@SKIP_IF_WINDOWS
+def test_get_venv_summary_omits_standalone_for_unusable_or_external_link(target: str) -> None:
+    cache: Final[Path] = CTX.standalone_python_cachedir
+    cache.mkdir(parents=True)
+    (cache.parent / "system-python").touch()
+    (source := cache / "python").symlink_to(target)
+
+    summary, problems = get_venv_summary(_write_summary_venv(CTX.venvs / "demo", source))
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, False)
 
 
 @pytest.mark.parametrize(
