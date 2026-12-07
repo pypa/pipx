@@ -94,7 +94,28 @@ def _installed_standalone_interpreters() -> list[Path]:
 
 
 def _interpreter_users(interpreter: Path, venvs: list[PipxMetadata]) -> list[PipxMetadata]:
-    return [venv for venv in venvs if venv.source_interpreter and venv.source_interpreter.is_relative_to(interpreter)]
+    resolved_interpreter = _resolve_path(interpreter) if venvs else None
+    if resolved_interpreter is None:
+        return []
+    return [venv for venv in venvs if _uses_interpreter(venv.source_interpreter, resolved_interpreter)]
+
+
+def _resolve_path(path: Path) -> Path | None:
+    try:
+        try:
+            return path.resolve(strict=True)
+        except FileNotFoundError:
+            # The environment can outlive the Python installation recorded in its metadata.
+            return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _uses_interpreter(source_interpreter: Path | None, resolved_interpreter: Path) -> bool:
+    if source_interpreter is None or not source_interpreter.is_absolute():
+        return False
+    resolved_source = _resolve_path(source_interpreter)
+    return resolved_source is not None and resolved_interpreter in resolved_source.parents
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -290,10 +311,9 @@ def _record_upgrade_error(
 def _pending_upgrade(
     metadata: PipxMetadata, upgrades: dict[str, _BuildUpgrade]
 ) -> tuple[_BuildUpgrade, version.Version] | None:
-    source = metadata.source_interpreter
-    if source is None or not source.is_relative_to(CTX.standalone_python_cachedir):
+    if (build_name := _standalone_build_name(metadata.source_interpreter)) is None:
         return None
-    if (upgrade := upgrades.get(next(iter(source.relative_to(CTX.standalone_python_cachedir).parts), ""))) is None:
+    if (upgrade := upgrades.get(build_name)) is None:
         return None
     old = upgrade.old_version
     if isinstance(recorded := metadata.python_version, str):
@@ -301,6 +321,17 @@ def _pending_upgrade(
         if parsed is not None and parsed.release[:2] == upgrade.new_version.release[:2]:
             old = parsed
     return (upgrade, old) if old < upgrade.new_version else None
+
+
+def _standalone_build_name(source_interpreter: Path | None) -> str | None:
+    if source_interpreter is None or not source_interpreter.is_absolute():
+        return None
+    cache_root = _resolve_path(CTX.standalone_python_cachedir)
+    resolved_source = _resolve_path(source_interpreter)
+    if cache_root is None or resolved_source is None or not resolved_source.is_relative_to(cache_root):
+        return None
+    relative = resolved_source.relative_to(cache_root)
+    return relative.parts[0] if relative.parent.name else None
 
 
 def _upgrade_venv_interpreter(
