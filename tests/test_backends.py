@@ -569,6 +569,28 @@ def test_uv_list_installed_not_required_uses_distribution_metadata(
     assert (installed, uv_run_subprocess.called) == ({"root-package", "top-package"}, False)
 
 
+@pytest.mark.parametrize("backend_name", [PIP, UV])
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        pytest.param('Panic: a package start-up hook wrote this line\n[{"name": "pip"}]', id="line-before-the-listing"),
+        pytest.param("not json", id="not-json"),
+        pytest.param("null", id="null"),
+        pytest.param('{"name": "pip"}', id="an-object"),
+        pytest.param('[{"version": "26.2.2"}]', id="an-entry-without-a-name"),
+    ],
+)
+def test_list_installed_reports_invalid_json(
+    backend_name: str, stdout: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    run_subprocess: Final[MockType] = request.getfixturevalue(f"{backend_name}_run_subprocess")
+    run_subprocess.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+    backend: Final[PipBackend | UvBackend] = PipBackend() if backend_name == PIP else UvBackend()
+
+    with pytest.raises(PipxError, match="returned invalid JSON for an installed-packages query"):
+        backend.list_installed(venv_root=tmp_path, venv_python=tmp_path / "bin" / "python", not_required=False)
+
+
 @pytest.mark.parametrize(
     ("run_pip", "work_dir"),
     [

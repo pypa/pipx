@@ -3,10 +3,9 @@ from __future__ import annotations
 from pipx.animate import animate
 from pipx.constants import WINDOWS
 
-from ._base import outdated_packages_from_process
+from ._base import installed_packages_from_process, outdated_packages_from_process
 
 __lazy_modules__ = [
-    "json",
     "packaging.version",
     "pipx.package_specifier",
     "pipx.paths",
@@ -17,7 +16,6 @@ __lazy_modules__ = [
     "pipx.util",
 ]
 
-import json
 import logging
 import re
 import sys
@@ -325,7 +323,7 @@ class PipBackend(Backend):
                 f"stderr: {process.stderr}"
             )
             raise PipxError(msg)
-        return {entry["name"] for entry in json.loads(process.stdout.strip())}
+        return installed_packages_from_process(process)
 
     def list_outdated(
         self,
