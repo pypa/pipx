@@ -5,6 +5,7 @@ from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS
 __lazy_modules__ = [
     "contextlib",
     "pipx.commands.common",
+    "pipx.commands.transaction",
     "pipx.commands.uninstall",
     "pipx.paths",
     "pipx.trash",
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from pipx.commands.common import drop_links_taken_over, get_venv_package_infos, get_venv_resource_paths
+from pipx.commands.transaction import missing_reinstall_venvs, reinstall_metadata
 from pipx.commands.uninstall import UninstallData, uninstall_all
 from pipx.paths import CTX
 from pipx.result import OperationData, OperationResult, OutputMessage, OutputStream
@@ -25,6 +27,7 @@ from pipx.venv import Venv
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
     from pipx.venv import VenvContainer
 
 
@@ -60,14 +63,18 @@ def reset(
     if dry_run:
         # the exposed apps, manual pages, and completions live outside the pipx home, so list them too or the dry run
         # understates what a real reset unlinks
+        environments: Final[tuple[PipxMetadata, ...]] = tuple(
+            reinstall_metadata(venv_dir)
+            for venv_dir in sorted({*venv_container.iter_venv_dirs(), *missing_reinstall_venvs()})
+        )
         would_remove: Final[tuple[Path, ...]] = (
-            *_exposed_resource_paths(venv_container, local_bin_dir, local_man_dir),
+            *_exposed_resource_paths(environments, local_bin_dir, local_man_dir),
             *targets,
         )
         return OperationResult(
             command=("reset",),
             data=ResetData(
-                packages=tuple(sorted(venv_dir.name for venv_dir in venv_container.iter_venv_dirs())),
+                packages=tuple(sorted({environment.venv_dir.name for environment in environments})),
                 removed=tuple(str(path) for path in would_remove),
             ),
             messages=tuple(
@@ -95,12 +102,12 @@ def reset(
 
 
 def _exposed_resource_paths(
-    venv_container: VenvContainer, local_bin_dir: Path, local_man_dir: Path
+    environments: tuple[PipxMetadata, ...], local_bin_dir: Path, local_man_dir: Path
 ) -> tuple[Path, ...]:
     exposed: set[Path] = set()
-    for venv_dir in venv_container.iter_venv_dirs():
-        venv = Venv(venv_dir)
-        package_infos = get_venv_package_infos(venv)
+    for environment in environments:
+        venv = Venv(environment.venv_dir)
+        package_infos = _dry_run_package_infos(venv, environment)
         owned = get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
         for man_section in MAN_SECTIONS:
             owned |= get_venv_resource_paths(
@@ -113,8 +120,16 @@ def _exposed_resource_paths(
                 CTX.completion_dir / completion_section,
                 package_infos,
             )
-        exposed |= drop_links_taken_over(owned, venv_dir)
+        exposed |= drop_links_taken_over(owned, environment.venv_dir)
     return tuple(sorted(exposed))
+
+
+def _dry_run_package_infos(venv: Venv, metadata: PipxMetadata) -> tuple[PackageInfo, ...] | None:
+    if (main_package := metadata.main_package).package is not None:
+        packages: Final[dict[str, PackageInfo]] = metadata.injected_packages.copy()
+        packages[main_package.package] = main_package
+        return tuple(packages.values())
+    return get_venv_package_infos(venv)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -1249,7 +1249,7 @@ def get_exposed_paths_for_package(
         return set()
 
     scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)
-    owner: Final[tuple[int, int] | None] = _directory_id_or_none(venv_resource_path) if scan.links else None
+    owner: Final[tuple[int, int] | Path | None] = _directory_key_or_none(venv_resource_path) if scan.links else None
     links: Final[set[Path]] = (
         {
             path
@@ -1282,7 +1282,7 @@ def _scan_resource_dir(local_resource_dir: Path) -> _ResourceDirScan:
 
 
 def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
-    links: Final[dict[tuple[int, int], dict[Path, str]]] = {}
+    links: Final[dict[tuple[int, int] | Path, dict[Path, str]]] = {}
     copies: Final[dict[str, set[Path]]] = {}
     symlinks: Final[bool] = can_symlink(local_resource_dir)
     for destination in local_resource_dir.iterdir():
@@ -1291,28 +1291,35 @@ def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
                 with suppress(OSError, RuntimeError):
                     # Only the first hop identifies the environment when uv links its installed files to a cache.
                     target = _link_target(destination)
-                    links.setdefault(_directory_id(target.parent), {})[destination] = target.name
+                    if (owner := _directory_key_or_none(target.parent)) is not None:
+                        links.setdefault(owner, {})[destination] = target.name
         elif (source := copy_source(destination)) is not None:
             copies.setdefault(str(source.parent), set()).add(destination)
     return _ResourceDirScan(links=links, copies=copies)
 
 
-def _directory_id(path: Path) -> tuple[int, int]:
-    # the identity Path.samefile compares, so a venv reached through a different spelling still matches
-    return (stat := path.stat()).st_dev, stat.st_ino
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _ResourceDirScan:
-    links: dict[tuple[int, int], dict[Path, str]]
+    links: dict[tuple[int, int] | Path, dict[Path, str]]
     copies: dict[str, set[Path]]
 
 
-def _directory_id_or_none(path: Path) -> tuple[int, int] | None:
+def _directory_key_or_none(path: Path) -> tuple[int, int] | Path | None:
     try:
         return _directory_id(path)
+    except FileNotFoundError:
+        # Interrupted reinstalls remove the venv directory before unlinking exposed symlinks.
+        try:
+            return path.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
     except OSError:
         return None
+
+
+def _directory_id(path: Path) -> tuple[int, int]:
+    # the identity Path.samefile compares, so a venv reached through a different spelling still matches
+    return (stat := path.stat()).st_dev, stat.st_ino
 
 
 def group_app_paths(packages: Iterable[PackageInfo]) -> dict[str, list[Path]]:

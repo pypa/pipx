@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from io import StringIO
 from typing import TYPE_CHECKING, Final
 
@@ -9,6 +10,7 @@ import pytest
 from harness import SKIP_IF_WINDOWS, app_name, run_pipx_cli
 from pipx import paths
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -230,3 +232,35 @@ def test_reset_confirmed_json_keeps_prompt_off_stdout(
         "Remove every pipx-installed package" in captured.err,
         CTX.venvs.is_dir(),
     ) == ("success", True, False)
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_dry_run_includes_missing_interrupted_reinstall(capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.trash.mkdir(exist_ok=True)
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+    expected: Final[dict[str, list[str]]] = json.loads(capsys.readouterr().out)["data"]
+
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    venv_dir.rename(CTX.trash / "pycowsay-d9fca04d-pipx-recovery")
+
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["data"] == expected
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_dry_run_reads_backup_metadata_for_partial_reinstall(capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.trash.mkdir(exist_ok=True)
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+    expected: Final[dict[str, list[str]]] = json.loads(capsys.readouterr().out)["data"]
+
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    venv_dir.rename(CTX.trash / "pycowsay-d9fca04d-pipx-recovery")
+    venv_dir.mkdir()
+    partial: Final[PipxMetadata] = PipxMetadata(venv_dir, read=False)
+    partial.main_package = replace(partial.main_package, package="pycowsay", package_or_url="pycowsay")
+    partial.write()
+
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["data"] == expected
