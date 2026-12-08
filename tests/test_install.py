@@ -1755,7 +1755,7 @@ def test_install_json_failure_message_is_not_wrapped(
     assert run_pipx_cli(["install", "--output", "json", "--backend", "pip", str(project)])
 
     message: Final[str] = json.loads(capsys.readouterr().out)["errors"][0]["message"]
-    assert message.partition("\n")[0] == f"Error installing empty-project from spec '{project}'."
+    assert message.partition("\n")[0] == f"Error installing empty-project from spec {str(project)!r}."
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")

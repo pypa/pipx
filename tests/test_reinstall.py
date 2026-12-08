@@ -683,7 +683,7 @@ def test_reinstall_json_failure_reports_unwrapped_message_then_installer_lines(
 
     lines: Final[list[str]] = json.loads(capsys.readouterr().out)["errors"][0]["message"].splitlines()
     assert (lines[0], [line.partition(":")[0] for line in lines[1:]]) == (
-        f"Error installing empty-project from spec '{project}'.",
+        f"Error installing empty-project from spec {str(project)!r}.",
         ["ERROR", "ERROR"],
     )
 
