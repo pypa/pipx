@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from textwrap import dedent
 from typing import TYPE_CHECKING, Final, Literal
 
 import pytest
@@ -569,11 +570,25 @@ def test_uv_list_installed_not_required_uses_distribution_metadata(
     assert (installed, uv_run_subprocess.called) == ({"root-package", "top-package"}, False)
 
 
-@pytest.mark.parametrize("backend_name", [PIP, UV])
+@pytest.mark.parametrize(
+    ("backend_type", "run_subprocess_fixture"),
+    [
+        pytest.param(PipBackend, "pip_run_subprocess", id="pip"),
+        pytest.param(UvBackend, "uv_run_subprocess", id="uv"),
+    ],
+)
 @pytest.mark.parametrize(
     "stdout",
     [
-        pytest.param('Panic: a package start-up hook wrote this line\n[{"name": "pip"}]', id="line-before-the-listing"),
+        pytest.param(
+            dedent(
+                """\
+                a start-up hook wrote this line
+                [{"name": "pip"}]
+                """
+            ),
+            id="line-before-the-listing",
+        ),
         pytest.param("not json", id="not-json"),
         pytest.param("null", id="null"),
         pytest.param('{"name": "pip"}', id="an-object"),
@@ -581,14 +596,17 @@ def test_uv_list_installed_not_required_uses_distribution_metadata(
     ],
 )
 def test_list_installed_reports_invalid_json(
-    backend_name: str, stdout: str, request: pytest.FixtureRequest, tmp_path: Path
+    backend_type: type[PipBackend | UvBackend],
+    run_subprocess_fixture: str,
+    stdout: str,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
 ) -> None:
-    run_subprocess: Final[MockType] = request.getfixturevalue(f"{backend_name}_run_subprocess")
+    run_subprocess: Final[MockType] = request.getfixturevalue(run_subprocess_fixture)
     run_subprocess.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
-    backend: Final[PipBackend | UvBackend] = PipBackend() if backend_name == PIP else UvBackend()
 
-    with pytest.raises(PipxError, match="returned invalid JSON for an installed-packages query"):
-        backend.list_installed(venv_root=tmp_path, venv_python=tmp_path / "bin" / "python", not_required=False)
+    with pytest.raises(PipxError, match=r"^Package backend returned invalid JSON for an installed-packages query\.$"):
+        backend_type().list_installed(venv_root=tmp_path, venv_python=tmp_path / "bin" / "python", not_required=False)
 
 
 @pytest.mark.parametrize(

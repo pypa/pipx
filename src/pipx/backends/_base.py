@@ -206,12 +206,6 @@ class Backend(ABC):
 
 
 def installed_packages_from_process(process: CompletedProcess[str]) -> set[str]:
-    """Return the names of the packages that a backend listed as installed.
-
-    :param process: the completed ``list --format=json`` process.
-    :returns: the names of the packages.
-    :raises PipxError: when the backend printed output that is not a list of package entries.
-    """
     try:
         return {entry["name"] for entry in cast("list[_InstalledEntry]", json.loads(process.stdout.strip()))}
     except (json.JSONDecodeError, KeyError, TypeError) as error:
