@@ -22,7 +22,7 @@ repos:
       - id: yamlfmt
         priority: 3
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: a76b92851fc9eede9f9bc4073eb55202f34eb0df # frozen: 0.39.0
+    rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
     hooks:
       - id: check-github-workflows
         priority: 8
@@ -41,7 +41,7 @@ repos:
           - mdformat-front-matters==2.0.0
         exclude: ^(docs/changelog\.md|testdata)
   - repo: https://github.com/tox-dev/pyproject-fmt
-    rev: 02ef6d1c28994054a843e58604e1a343faa42987 # frozen: v2.31.2
+    rev: 57a6a0179af6096bc1f791cf92d4b0c3aaa84c41 # frozen: v2.31.3
     hooks:
       - id: pyproject-fmt
         priority: 3
@@ -52,7 +52,7 @@ repos:
         priority: 5
         args: ["--fix", "--unsafe-fixes", "--show-fixes", "--exit-non-zero-on-fix"]
   - repo: https://github.com/gaborbernat/simplint-pre-commit
-    rev: "24d134fa7bbda5a6fe57cc56f6cfd7bc1578cece" # frozen: v0.14.7
+    rev: "72393d51e07b61f8d0200a500b0bfee7a28a2367" # frozen: v0.14.8
     hooks:
       - id: simplint
         priority: 6
