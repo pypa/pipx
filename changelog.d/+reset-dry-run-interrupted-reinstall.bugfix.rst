@@ -1,4 +1,3 @@
-``pipx reset --dry-run`` includes environments whose virtual environment directory is missing or partially recreated
-after an interrupted reinstall, along with their exposed apps, manual pages, and completions. ``pipx reset`` and
-``pipx uninstall-all`` now unlink those resources even when another environment is uninstalled first, and a failed
-restore of such an environment stops them before anything is uninstalled.
+``pipx reset --dry-run`` now lists the apps and manual pages of an environment left by an interrupted reinstall; ``pipx
+reset`` and ``pipx uninstall-all`` remove them, and stop before uninstalling anything if restoring that environment
+fails.
