@@ -23,4 +23,4 @@ jobs:
       pull-requests: read # read reviews for the Code-Review check
       security-events: write # upload the SARIF results to code scanning
       statuses: read # read commit statuses for the CI-Tests check
-    uses: tox-dev/github-workflows/.github/workflows/scorecard.yaml@04cbbe29de78a2da481aaeb40231b7ef5ec262c9 # 6.8.8
+    uses: tox-dev/github-workflows/.github/workflows/scorecard.yaml@274e22ea0ef577fc2bd0d4b9a4ac0d96e21e049d # 6.8.9
