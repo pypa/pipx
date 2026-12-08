@@ -92,8 +92,7 @@ def _standalone_interpreter_users(venv_container: VenvContainer) -> dict[str, li
 def _standalone_build_names(source_interpreter: Path | None) -> list[str]:
     if source_interpreter is None or not source_interpreter.is_absolute():
         return []
-    # the path as written still counts, so prune keeps a build that a recorded path names through a link out of the
-    # cache, or that cannot be resolved; resolved, a symlinked PIPX_HOME or a path holding .. still finds its build
+    # the path as written counts too, so prune keeps a build named through a link or one that cannot be resolved
     pairs: Final[list[tuple[Path, Path]]] = [(source_interpreter, CTX.standalone_python_cachedir)]
     source = resolve_recorded_path(source_interpreter)
     if source is not None and (cache := resolve_recorded_path(CTX.standalone_python_cachedir)) is not None:

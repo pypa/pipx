@@ -1,3 +1,2 @@
-``pipx interpreter list``, ``prune`` and ``upgrade`` now find the environments that use a standalone Python build when
-``PIPX_HOME`` is reached through a symlink or the recorded interpreter path holds ``..``, so ``prune`` no longer
-removes a build still in use.
+``pipx interpreter prune`` no longer removes a standalone Python build still in use when ``PIPX_HOME`` is a symlink or
+the recorded interpreter path holds ``..``; ``pipx interpreter list`` and ``upgrade`` now see those environments too.
