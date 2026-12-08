@@ -1361,7 +1361,6 @@ def test_interpreter_upgrade_matches_unnormalized_standalone_interpreter_path(
             id="sibling-prefix",
         ),
         pytest.param(lambda: CTX.standalone_python_cachedir, id="cache-root"),
-        pytest.param(lambda: CTX.standalone_python_cachedir / _TARGET_PYTHON_VERSION, id="build-dir"),
         pytest.param(
             lambda: (Path("py") / _TARGET_PYTHON_VERSION).joinpath(*_STANDALONE_EXECUTABLE),
             id="relative-path",
@@ -1461,26 +1460,41 @@ def test_interpreter_commands_match_standalone_under_symlinked_home(
     )
 
 
+def test_interpreter_prune_keeps_build_recorded_as_its_directory(capsys: pytest.CaptureFixture[str]) -> None:
+    build_dir: Final[Path] = CTX.standalone_python_cachedir / _TARGET_PYTHON_VERSION
+    _write_standalone_venv("pycowsay", build_dir)
+
+    assert not run_pipx_cli(["interpreter", "list"])
+    listed: Final[str] = capsys.readouterr().out
+    assert not run_pipx_cli(["interpreter", "prune"])
+    capsys.readouterr()
+
+    assert ("pycowsay" in listed, build_dir.is_dir()) == (True, True)
+
+
+@SKIP_IF_WINDOWS
+def test_interpreter_prune_keeps_build_linked_out_of_cache(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    build_dir: Final[Path] = CTX.standalone_python_cachedir / _TARGET_PYTHON_VERSION
+    (outside := tmp_path / "outside").mkdir()
+    build_dir.parent.mkdir(parents=True)
+    build_dir.symlink_to(outside, target_is_directory=True)
+    _write_standalone_venv("pycowsay", build_dir.joinpath(*_STANDALONE_EXECUTABLE))
+
+    assert not run_pipx_cli(["interpreter", "list"])
+    listed: Final[str] = capsys.readouterr().out
+    assert not run_pipx_cli(["interpreter", "prune"])
+    capsys.readouterr()
+
+    assert ("pycowsay" in listed, build_dir.is_dir()) == (True, True)
+
+
 @pytest.mark.parametrize("error_type", [OSError, RuntimeError])
-@pytest.mark.usefixtures("mocked_github_api")
-def test_interpreter_commands_handle_standalone_resolution_error(
-    monkeypatch: pytest.MonkeyPatch,
-    mocker: MockerFixture,
-    fake_process: FakeProcess,
-    standalone_python_index: Callable[[str], dict[str, float | list[tuple[str, str]]]],
-    capsys: pytest.CaptureFixture[str],
-    *,
-    error_type: type[Exception],
+def test_interpreter_prune_keeps_build_of_unresolvable_interpreter(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str], *, error_type: type[Exception]
 ) -> None:
-    new_version: Final[str] = f"{_TARGET_PYTHON_VERSION}.{sys.version_info.micro + 1}"
-    failing_path: Final[Path] = (CTX.standalone_python_cachedir / _TARGET_PYTHON_VERSION).joinpath(
-        *_STANDALONE_EXECUTABLE
-    )
+    build_dir: Final[Path] = CTX.standalone_python_cachedir / _TARGET_PYTHON_VERSION
+    failing_path: Final[Path] = build_dir.joinpath(*_STANDALONE_EXECUTABLE)
     _write_standalone_venv("pycowsay", failing_path)
-    newer_index: Final[dict[str, float | list[tuple[str, str]]]] = standalone_python_index(new_version)
-    monkeypatch.setattr(standalone_python, "get_or_update_index", lambda **_: newer_index)
-    fake_process.allow_unregistered(True)
-    fake_process.register([str(failing_path), "--version"], stdout=f"Python {new_version}\n")
     original_resolve = Path.resolve
 
     def fail_for_target(path: Path, strict: bool = False) -> Path:
@@ -1492,7 +1506,7 @@ def test_interpreter_commands_handle_standalone_resolution_error(
 
     assert not run_pipx_cli(["interpreter", "list"])
     listed: Final[str] = capsys.readouterr().out
-    assert not run_pipx_cli(["interpreter", "upgrade", "--output", "json"])
-    upgraded: Final[list[dict[str, str]]] = json.loads(capsys.readouterr().out)["data"]["upgraded"]
+    assert not run_pipx_cli(["interpreter", "prune"])
+    capsys.readouterr()
 
-    assert ("pycowsay" in listed, upgraded) == (False, [])
+    assert ("pycowsay" in listed, build_dir.is_dir()) == (True, True)

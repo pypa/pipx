@@ -4,8 +4,10 @@ from pipx.animate import animate
 from pipx.constants import ExitCode
 
 __lazy_modules__ = [
+    "collections",
     "packaging",
     "pipx",
+    "pipx.commands.common",
     "pipx.commands.reinstall",
     "pipx.commands.transaction",
     "pipx.options",
@@ -19,12 +21,14 @@ __lazy_modules__ = [
 
 import logging
 import subprocess
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from packaging import version
 
 from pipx import constants
+from pipx.commands.common import resolve_recorded_path
 from pipx.commands.reinstall import reinstall
 from pipx.commands.transaction import missing_reinstall_venvs, reinstall_metadata
 from pipx.options import ReinstallOptions
@@ -51,12 +55,12 @@ def list_interpreters(
     :param venv_container: the container of the environments, to find which ones use each interpreter.
     :returns: the result listing the interpreters and the environments that use them.
     """
-    venvs: Final[list[PipxMetadata]] = _venvs_using_standalone_interpreter(venv_container)
+    users: Final[dict[str, list[PipxMetadata]]] = _standalone_interpreter_users(venv_container)
     output: Final[list[str]] = [f"Standalone interpreters are in {CTX.standalone_python_cachedir}"]
     listed: Final[list[_Interpreter]] = []
     for interpreter in _installed_standalone_interpreters():
         output.append(f"Python {interpreter.name}")
-        if used_in := _interpreter_users(interpreter, venvs):
+        if used_in := users.get(interpreter.name, []):
             output.append("    Used in:")
             output.extend(f"     - {p.main_package.package} {p.main_package.package_version}" for p in used_in)
         else:
@@ -75,13 +79,26 @@ def list_interpreters(
     )
 
 
-def _venvs_using_standalone_interpreter(venv_container: VenvContainer) -> list[PipxMetadata]:
-    venvs: Final[list[PipxMetadata]] = []
+def _standalone_interpreter_users(venv_container: VenvContainer) -> dict[str, list[PipxMetadata]]:
+    users: Final[defaultdict[str, list[PipxMetadata]]] = defaultdict(list)
     for venv_dir in sorted(set(venv_container.iter_venv_dirs()) | missing_reinstall_venvs()):
         with venv_container.venv_lock(venv_dir):
-            if (venv := reinstall_metadata(venv_dir)).source_interpreter:
-                venvs.append(venv)
-    return venvs
+            venv = reinstall_metadata(venv_dir)
+        for build_name in _standalone_build_names(venv.source_interpreter):
+            users[build_name].append(venv)
+    return users
+
+
+def _standalone_build_names(source_interpreter: Path | None) -> list[str]:
+    if source_interpreter is None or not source_interpreter.is_absolute():
+        return []
+    # the path as written still counts, so prune keeps a build that a recorded path names through a link out of the
+    # cache, or that cannot be resolved; resolved, a symlinked PIPX_HOME or a path holding .. still finds its build
+    pairs: Final[list[tuple[Path, Path]]] = [(source_interpreter, CTX.standalone_python_cachedir)]
+    source = resolve_recorded_path(source_interpreter)
+    if source is not None and (cache := resolve_recorded_path(CTX.standalone_python_cachedir)) is not None:
+        pairs.insert(0, (source, cache))
+    return list(dict.fromkeys(path.relative_to(root).parts[0] for path, root in pairs if root in path.parents))
 
 
 def _installed_standalone_interpreters() -> list[Path]:
@@ -91,31 +108,6 @@ def _installed_standalone_interpreters() -> list[Path]:
         for python_dir in CTX.standalone_python_cachedir.iterdir()
         if python_dir.is_dir() and not python_dir.name.startswith(".")
     ]
-
-
-def _interpreter_users(interpreter: Path, venvs: list[PipxMetadata]) -> list[PipxMetadata]:
-    resolved_interpreter = _resolve_path(interpreter) if venvs else None
-    if resolved_interpreter is None:
-        return []
-    return [venv for venv in venvs if _uses_interpreter(venv.source_interpreter, resolved_interpreter)]
-
-
-def _resolve_path(path: Path) -> Path | None:
-    try:
-        try:
-            return path.resolve(strict=True)
-        except FileNotFoundError:
-            # The environment can outlive the Python installation recorded in its metadata.
-            return path.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
-def _uses_interpreter(source_interpreter: Path | None, resolved_interpreter: Path) -> bool:
-    if source_interpreter is None or not source_interpreter.is_absolute():
-        return False
-    resolved_source = _resolve_path(source_interpreter)
-    return resolved_source is not None and resolved_interpreter in resolved_source.parents
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -146,10 +138,10 @@ def prune_interpreters(
     :param venv_container: the container of the environments, to find which interpreters are in use.
     :returns: the result listing the removed interpreters.
     """
-    venvs: Final[list[PipxMetadata]] = _venvs_using_standalone_interpreter(venv_container)
+    users: Final[dict[str, list[PipxMetadata]]] = _standalone_interpreter_users(venv_container)
     removed: Final[list[str]] = []
     for interpreter in _installed_standalone_interpreters():
-        if _interpreter_users(interpreter, venvs):
+        if interpreter.name in users:
             continue
         rmdir(interpreter, safe_rm=True)
         removed.append(interpreter.name)
@@ -311,9 +303,8 @@ def _record_upgrade_error(
 def _pending_upgrade(
     metadata: PipxMetadata, upgrades: dict[str, _BuildUpgrade]
 ) -> tuple[_BuildUpgrade, version.Version] | None:
-    if (build_name := _standalone_build_name(metadata.source_interpreter)) is None:
-        return None
-    if (upgrade := upgrades.get(build_name)) is None:
+    names: Final[list[str]] = _standalone_build_names(metadata.source_interpreter)
+    if (upgrade := next((upgrades[name] for name in names if name in upgrades), None)) is None:
         return None
     old = upgrade.old_version
     if isinstance(recorded := metadata.python_version, str):
@@ -321,17 +312,6 @@ def _pending_upgrade(
         if parsed is not None and parsed.release[:2] == upgrade.new_version.release[:2]:
             old = parsed
     return (upgrade, old) if old < upgrade.new_version else None
-
-
-def _standalone_build_name(source_interpreter: Path | None) -> str | None:
-    if source_interpreter is None or not source_interpreter.is_absolute():
-        return None
-    cache_root = _resolve_path(CTX.standalone_python_cachedir)
-    resolved_source = _resolve_path(source_interpreter)
-    if cache_root is None or resolved_source is None or not resolved_source.is_relative_to(cache_root):
-        return None
-    relative = resolved_source.relative_to(cache_root)
-    return relative.parts[0] if relative.parent.name else None
 
 
 def _upgrade_venv_interpreter(
