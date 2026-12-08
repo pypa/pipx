@@ -1007,6 +1007,8 @@ def test_unrecorded_legacy_copy_is_preserved(mocker: MockerFixture, dotted_app_w
             ["inject", "pycowsay", "isort"], "Can't inject 'isort' into nonexistent Virtual Environment", id="inject"
         ),
         pytest.param(["uninject", "pycowsay", "isort"], "Virtual environment pycowsay does not exist.", id="uninject"),
+        pytest.param(["install", "pycowsay"], "Cannot install pycowsay:", id="install"),
+        pytest.param(["runpip", "pycowsay", "list"], "pipx has no venv for 'pycowsay'", id="runpip"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
