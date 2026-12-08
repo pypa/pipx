@@ -666,6 +666,18 @@ def test_subprocess_post_check_reports_failed_command_without_credentials(args: 
     assert error.value.raw_message == expected
 
 
+def test_subprocess_post_check_keeps_what_the_terminal_showed() -> None:
+    with pytest.raises(PipxError) as error:
+        subprocess_post_check(
+            subprocess.CompletedProcess(["pip"], 1, "", "Downloading 10%\rDownloading 100%\nERROR: no space")
+        )
+
+    assert (error.value.raw_message, error.value.backend_output) == (
+        "'pip' failed",
+        "Downloading 100%\nERROR: no space",
+    )
+
+
 def test_pip_loads_private_arguments_inside_the_installer(tmp_path: Path) -> None:
     # A local stand-in records what the installer receives without contacting a package index.
     (tmp_path / "pip.py").write_text(

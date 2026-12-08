@@ -60,12 +60,6 @@ class PipxError(Exception):
         # wrapping an indented line would split a command a user copies, or redo the layout pip or uv chose
         return line if line[:1].isspace() else pipx_wrap(line)
 
-    @property
-    def report(self) -> str:
-        """The unwrapped message for a result envelope, followed by what pip or uv said, if anything."""
-        # a JSON consumer reads only the envelope, which needs the installer's reason the terminal showed beside it
-        return f"{self.raw_message}\n{self.backend_output}" if self.backend_output else self.raw_message
-
 
 class InstalledNameMismatchError(PipxError):
     """Error raised when an installed package has a name other than the one that was requested.

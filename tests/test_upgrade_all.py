@@ -352,6 +352,31 @@ def test_upgrade_all_json_failure(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_json_failure_reports_unwrapped_message_and_installer_output(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capsys.readouterr()
+    monkeypatch.setenv("COLUMNS", "40")
+
+    def outdated_then_failed_install(cmd: Sequence[str | Path], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "--outdated" in cmd:
+            outdated: Final[str] = '[{"name": "pycowsay", "version": "0.0.0.2", "latest_version": "0.0.0.3"}]'
+            return subprocess.CompletedProcess(cmd, 0, outdated, "")
+        return subprocess.CompletedProcess(cmd, 1, "", "ERROR: the package index is down")
+
+    mocker.patch("pipx.backends.pip.run_subprocess", autospec=True, side_effect=outdated_then_failed_install)
+
+    assert run_pipx_cli(["upgrade-all", "--output", "json"])
+
+    first, *rest = json.loads(capsys.readouterr().out)["errors"][0]["message"].split("\n")
+    assert (first.endswith(" -m pip --no-input install --upgrade pycowsay' failed"), rest) == (
+        True,
+        ["ERROR: the package index is down"],
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_all_json_requested_skip(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     capsys.readouterr()

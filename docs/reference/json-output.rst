@@ -33,8 +33,8 @@ The envelope is a JSON object with these keys (serialized with sorted keys):
       - Command-specific payload object. Its fields depend on the command.
     - - ``errors``
       - List of error objects. Each has ``code``, ``message``, and the optional identity fields ``environment`` and
-        ``package``. When ``pip`` or ``uv`` fails an ``install``, ``inject``, ``reinstall`` or ``interpreter upgrade``,
-        its ``message`` ends with the installer's error output.
+        ``package``. When ``pip``, ``uv`` or another command pipx runs fails, the ``message`` ends with its error
+        output.
 
 .. code-block:: json
 

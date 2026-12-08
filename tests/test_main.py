@@ -685,6 +685,20 @@ def test_package_is_path_hides_url_credentials(capsys: pytest.CaptureFixture[str
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_package_is_path_json_message_is_not_wrapped(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["upgrade", "--output", "json", "a-long-namespace/with-a-long-package-name"])
+
+    assert json.loads(capsys.readouterr().out)["errors"][0]["message"] == (
+        "Error: 'a-long-namespace/with-a-long-package-name' looks like a path. "
+        "Expected the name of an installed package."
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_log_masks_command_line_password_with_space() -> None:
     run_pipx_cli(["upgrade", "--index-url", "https://alice:correct horse@host/simple", "nosuchpackage"])
 

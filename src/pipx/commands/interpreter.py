@@ -276,11 +276,16 @@ def _record_upgrade_error(
     error: PipxError | OSError, *, subject: str, environment: str | None, state: _UpgradeState
 ) -> None:
     prefix: Final[str] = f"Could not upgrade {subject}."
+    if isinstance(error, PipxError):
+        reason, backend_output = error.raw_message, error.backend_output
+    else:
+        reason, backend_output = str(error), ""
     state.errors.append(
         OperationError(
             code="interpreter_upgrade_failed",
-            message=f"{prefix} {error.report if isinstance(error, PipxError) else error}",
+            message=f"{prefix} {reason}",
             environment=environment,
+            backend_output=backend_output,
         )
     )
     state.messages.append(OutputMessage(text=f"{prefix} {error}", stream=OutputStream.STDERR, level=OutputLevel.ERROR))

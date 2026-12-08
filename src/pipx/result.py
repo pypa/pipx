@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-__lazy_modules__ = ["json"]
+__lazy_modules__ = ["json", "pipx.util"]
 
 import enum
 import json
@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from typing import Final, Generic, TypeAlias, TypeVar
 
 from pipx.constants import EXIT_CODE_OK, ExitCode
+from pipx.util import PipxError
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -69,12 +70,21 @@ class OperationError:
     :param message: the description of the error for people.
     :param environment: the environment the error relates to, or None.
     :param package: the package the error relates to, or None.
+    :param backend_output: the output of the failed pip, uv or other command, which the envelope appends to the message.
     """
 
     code: str
     message: str
     environment: str | None = None
     package: str | None = None
+    backend_output: str = ""
+
+    def to_error(self) -> PipxError:
+        """Return the error to raise for a result that failed.
+
+        :returns: the error, wrapping the message line by line for a terminal and keeping the backend output apart.
+        """
+        return PipxError(self.message, keep_newlines=True, backend_output=self.backend_output)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -170,11 +180,19 @@ def _render_envelope(
             "status": status,
             "exit_code": int(exit_code),
             "data": data,
-            "errors": [asdict(error) for error in errors],
+            "errors": [_error_payload(error) for error in errors],
         },
         indent=2,
         sort_keys=True,
     )
+
+
+def _error_payload(error: OperationError) -> dict[str, JsonValue]:
+    payload: Final[dict[str, JsonValue]] = asdict(error)
+    # the terminal already showed the output, but a script reads only the envelope
+    if backend_output := payload.pop("backend_output"):
+        payload["message"] = f"{error.message}\n{backend_output}"
+    return payload
 
 
 def render_messages(messages: tuple[OutputMessage, ...], *, quiet: int) -> None:

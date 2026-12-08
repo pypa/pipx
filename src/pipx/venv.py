@@ -87,7 +87,7 @@ from pipx.shared_libs import (
     SHARED_LIBS,
     shared_libs_auto_upgrade_disabled,
 )
-from pipx.subprocess_runner import exec_app, get_site_packages, subprocess_post_check
+from pipx.subprocess_runner import as_displayed, exec_app, get_site_packages, subprocess_post_check
 from pipx.trash import rmdir
 from pipx.util import (
     InstalledNameMismatchError,
@@ -637,17 +637,12 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                     raise IncompatiblePythonError(constraint)
                 subprocess_post_check_handle_pip_error(process, tool_name=self.backend_name, streamed=self.verbose)
                 msg = f"Error installing {package_descr}."
-                raise PipxError(msg, backend_output=self._as_displayed(process.stderr or process.stdout or ""))
+                raise PipxError(msg, backend_output=as_displayed(process.stderr or process.stdout or ""))
 
     @property
     def backend_name(self) -> str:
         """The name of the backend that installs the packages of the environment."""
         return self._backend.name
-
-    @staticmethod
-    def _as_displayed(output: str) -> str:
-        # a progress bar redraws its line after each carriage return, so a terminal keeps only the text after the last
-        return "\n".join(line.rpartition("\r")[2].rstrip() for line in output.split("\n")).strip()
 
     def _install_locked_package(
         self, package_name: str, package_or_url: str, lock_file: Path, pip_args: list[str]
@@ -1004,7 +999,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 Error determining package name from spec {redact_url_credentials(package_or_url)!r}.
                 See installer output for details.
                 """
-            raise PipxError(msg, backend_output=self._as_displayed(error_output))
+            raise PipxError(msg, backend_output=as_displayed(error_output))
 
         installed_packages: Final[set[str]] = self.list_installed_packages() - old_package_set
         if len(installed_packages) == 1:

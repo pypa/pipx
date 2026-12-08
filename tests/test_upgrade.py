@@ -1155,6 +1155,56 @@ def test_upgrade_install_json_stays_pure(capsys: pytest.CaptureFixture[str]) -> 
     assert (document["command"], document["status"], captured.err) == (["upgrade"], "success", "")
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_install_failure_shows_installer_output_once(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["upgrade", "--install", "no-such-package-for-pipx"])
+
+    err: Final[str] = capsys.readouterr().err
+    assert (err.count("ERROR: No matching distribution"), err.splitlines()[-2:]) == (
+        1,
+        ["Error installing", "no-such-package-for-pipx."],
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_install_json_failure_keeps_installer_stdout_out_of_the_envelope(
+    capsys: pytest.CaptureFixture[str], mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(
+            ["pip"], 1, "Collecting pycowsay\n", "ERROR: the package index is down"
+        ),
+    )
+
+    assert run_pipx_cli(["upgrade", "--install", "--output", "json", "pycowsay"])
+
+    captured = capsys.readouterr()
+    assert (json.loads(captured.out)["status"], "Collecting pycowsay" in captured.err) == ("error", True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_install_json_failure_keeps_installer_output_apart(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+    mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(["pip"], 1, "", "ERROR: the package index is down"),
+    )
+
+    assert run_pipx_cli(["upgrade", "--install", "--output", "json", "pycowsay"])
+
+    message: Final[str] = json.loads(capsys.readouterr().out)["errors"][0]["message"]
+    assert message == "'pip' failed\nERROR: the package index is down"
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_suffix_removes_link_named_before_the_last_dot(make_wheel: Callable[[dict[str, str]], Path]) -> None:
