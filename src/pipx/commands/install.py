@@ -719,12 +719,6 @@ class _InstallRun:
     failures: list[_FailedInstall]
 
 
-def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
-    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
-        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
-        raise PipxError(msg)
-
-
 def _install_into_venv(
     run: _InstallRun,
     venv_dir: Path,
@@ -809,6 +803,12 @@ def _install_into_venv(
             return False
         run.packages.append(_installed_package(built, package_name))
         return True
+
+
+def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
+    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
+        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
+        raise PipxError(msg)
 
 
 # holds everything needed to fill a venv, letting pipx repeat it when the first interpreter turns out unsupported
