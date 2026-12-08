@@ -61,8 +61,13 @@ def uninstall_all(
     errors: Final[list[OperationError]] = []
     messages: Final[list[OutputMessage]] = []
     packages: Final[list[_UninstalledPackage]] = []
+    # restoring an interrupted reinstall changes the directories the shared scan reads, so restore all before it starts
+    venv_dirs: Final[list[Path]] = []
+    for venv_dir in [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]:
+        with venv_container.venv_lock(venv_dir):
+            venv_dirs.append(recover_reinstall(venv_dir))
     with reuse_resource_dir_scans():
-        for venv_dir in [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]:
+        for venv_dir in venv_dirs:
             with venv_container.venv_lock(venv_dir):
                 result: Final[OperationResult[UninstallData]] = uninstall(
                     venv_dir, local_bin_dir, local_man_dir, verbose=verbose

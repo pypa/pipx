@@ -27,7 +27,7 @@ from pipx.venv import Venv
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
+    from pipx.pipx_metadata_file import PipxMetadata
     from pipx.venv import VenvContainer
 
 
@@ -107,7 +107,12 @@ def _exposed_resource_paths(
     exposed: set[Path] = set()
     for environment in environments:
         venv = Venv(environment.venv_dir)
-        package_infos = _dry_run_package_infos(venv, environment)
+        # the metadata of an interrupted reinstall comes from its backup, as the environment may have lost it
+        package_infos = (
+            (environment.main_package, *environment.injected_packages.values())
+            if environment.main_package.package is not None
+            else get_venv_package_infos(venv)
+        )
         owned = get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
         for man_section in MAN_SECTIONS:
             owned |= get_venv_resource_paths(
@@ -122,14 +127,6 @@ def _exposed_resource_paths(
             )
         exposed |= drop_links_taken_over(owned, environment.venv_dir)
     return tuple(sorted(exposed))
-
-
-def _dry_run_package_infos(venv: Venv, metadata: PipxMetadata) -> tuple[PackageInfo, ...] | None:
-    if (main_package := metadata.main_package).package is not None:
-        packages: Final[dict[str, PackageInfo]] = metadata.injected_packages.copy()
-        packages[main_package.package] = main_package
-        return tuple(packages.values())
-    return get_venv_package_infos(venv)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

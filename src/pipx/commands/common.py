@@ -1308,11 +1308,8 @@ def _directory_key_or_none(path: Path) -> tuple[int, int] | Path | None:
     try:
         return _directory_id(path)
     except FileNotFoundError:
-        # Interrupted reinstalls remove the venv directory before unlinking exposed symlinks.
-        try:
-            return path.resolve()
-        except (OSError, RuntimeError, ValueError):
-            return None
+        # an interrupted reinstall leaves links into an environment directory that is gone, so match those by path
+        return path.resolve()
     except OSError:
         return None
 
