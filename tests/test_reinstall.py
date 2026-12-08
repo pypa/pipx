@@ -640,6 +640,54 @@ def test_reinstall_pylock_restores_source_after_build_failure(
     ) == (True, False, "0.1.0", lock_file.resolve(), True)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_failure_wraps_its_message_and_keeps_installer_lines_apart(
+    make_project_with_dependency: Callable[[str], Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project: Final[Path] = make_project_with_dependency("pycowsay==0.0.0.2")
+    assert not run_pipx_cli(["install", str(project)])
+    pyproject: Final[Path] = project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("pycowsay==0.0.0.2", "no-such-dependency-for-pipx"),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["reinstall", "empty-project"])
+
+    err: Final[str] = capsys.readouterr().err
+    # pipx's own line wraps at the terminal width, and pip's lines follow it unjoined
+    assert ("Error installing empty-project from\nspec '" in err, "'.\nERROR: Could not find" in err) == (True, True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_json_failure_reports_unwrapped_message_then_installer_lines(
+    make_project_with_dependency: Callable[[str], Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project: Final[Path] = make_project_with_dependency("pycowsay==0.0.0.2")
+    assert not run_pipx_cli(["install", str(project)])
+    pyproject: Final[Path] = project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("pycowsay==0.0.0.2", "no-such-dependency-for-pipx"),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["reinstall", "--output", "json", "empty-project"])
+
+    lines: Final[list[str]] = json.loads(capsys.readouterr().out)["errors"][0]["message"].splitlines()
+    assert (lines[0], [line.partition(":")[0] for line in lines[1:]]) == (
+        f"Error installing empty-project from spec '{project}'.",
+        ["ERROR", "ERROR"],
+    )
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_global() -> None:

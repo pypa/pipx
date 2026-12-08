@@ -1342,7 +1342,6 @@ _CREDENTIALED_SPEC: Final[str] = "plugin @ http://u:s3cr3ttok@127.0.0.1:9/plugin
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_json_reports_missing_environment_on_one_line(capsys: pytest.CaptureFixture[str]) -> None:
     assert run_pipx_cli(["inject", "--output", "json", "missing-venv", "black"])
 
@@ -1376,6 +1375,7 @@ def test_inject_json_failure_carries_the_installer_error(
     assert "no-such-dependency-for-pipx" in json.loads(capsys.readouterr().out)["errors"][0]["message"]
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_logs_packages_without_url_credentials(caplog: pytest.LogCaptureFixture) -> None:
     run_pipx_cli(["inject", "missing-venv", _CREDENTIALED_SPEC])
 

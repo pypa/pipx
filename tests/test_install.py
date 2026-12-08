@@ -1729,6 +1729,35 @@ def test_install_json_failure_carries_the_installer_error(
     assert "no-such-dependency-for-pipx" in json.loads(capsys.readouterr().out)["errors"][0]["message"]
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_json_rejected_suffix_message_is_not_wrapped(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["install", "--output", "json", "--suffix", "nested/name", "pycowsay"])
+
+    assert json.loads(capsys.readouterr().out)["errors"][0]["message"] == (
+        "Invalid suffix 'nested/name'. Use only letters, digits, and the characters . _ - + @ so exposed file names "
+        "stay inside pipx's directories."
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_json_failure_message_is_not_wrapped(
+    make_project_with_dependency: Callable[[str], Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+    project: Final[Path] = make_project_with_dependency("no-such-dependency-for-pipx")
+
+    assert run_pipx_cli(["install", "--output", "json", "--backend", "pip", str(project)])
+
+    message: Final[str] = json.loads(capsys.readouterr().out)["errors"][0]["message"]
+    assert message.partition("\n")[0] == f"Error installing empty-project from spec '{project}'."
+
+
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_json_failure_keeps_what_the_terminal_showed(
@@ -2567,7 +2596,7 @@ def test_install_json_reports_missing_app(capsys: pytest.CaptureFixture[str]) ->
                 {
                     "code": "package_install_failed",
                     "environment": "pycowsay",
-                    "message": "Package pycowsay does not provide expected app missing. Available apps:\npycowsay.",
+                    "message": "Package pycowsay does not provide expected app missing. Available apps: pycowsay.",
                     "package": None,
                 }
             ],
@@ -2593,7 +2622,7 @@ def test_install_json_reports_existing_upgrade_failure(capsys: pytest.CaptureFix
             {
                 "code": "package_install_failed",
                 "environment": "pycowsay-x",
-                "message": "Package pycowsay does not provide expected app missing. Available apps:\npycowsay.",
+                "message": "Package pycowsay does not provide expected app missing. Available apps: pycowsay.",
                 "package": None,
             }
         ],

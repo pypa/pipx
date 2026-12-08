@@ -164,7 +164,7 @@ def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay con
                 errors.append(
                     OperationError(
                         code="package_inject_failed",
-                        message=_error_report(error),
+                        message=error.report,
                         environment=venv_dir.name,
                         package=redact_url_credentials(failed),
                     )
@@ -676,11 +676,6 @@ class InjectionStatus(StrEnum):
     INJECTED = "injected"
     UNINJECTED = "uninjected"
     UPDATED = "updated"
-
-
-def _error_report(error: PipxError) -> str:
-    # a JSON consumer reads only the envelope, which needs the installer's reason the terminal showed beside it
-    return f"{error.raw_message}\n{error.backend_output}" if error.backend_output else error.raw_message
 
 
 _REQUIREMENT_COMMENT: Final[re.Pattern[str]] = re.compile(r"(^|\s+)#.*$")

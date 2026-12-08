@@ -481,7 +481,7 @@ def install(
                 errors=(
                     OperationError(
                         code="package_install_failed",
-                        message=_error_report(prepare_error),
+                        message=prepare_error.report,
                         environment=redact_url_credentials(package_spec),
                     ),
                 ),
@@ -700,11 +700,6 @@ class InstallData(OperationData):
 
     packages: tuple[_InstalledPackage, ...]
     skipped: tuple[_SkippedInstall, ...]
-
-
-def _error_report(error: PipxError) -> str:
-    # a JSON consumer reads only the envelope, which needs the installer's reason the terminal showed beside it
-    return f"{error}\n{error.backend_output}" if error.backend_output else str(error)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1048,7 +1043,7 @@ def _record_install_failure(
     environment: str,
     error: PipxError,
 ) -> None:
-    failures.append(_FailedInstall(environment=environment, error=_error_report(error)))
+    failures.append(_FailedInstall(environment=environment, error=error.report))
     messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
 
 

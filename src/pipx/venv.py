@@ -295,15 +295,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 SHARED_LIBS.create(verbose=verbose, pip_args=pip_args)
 
             if not SHARED_LIBS.is_valid:
-                message: Final[str] = pipx_wrap(
-                    f"""
-                    Error: pipx's shared venv {SHARED_LIBS.root} is invalid
-                    and needs re-installation. To fix this, install or
-                    reinstall a package. For example:
-                    """
+                msg: Final[str] = (
+                    f"Error: pipx's shared venv {SHARED_LIBS.root} is invalid and needs re-installation. To fix this, "
+                    f"install or reinstall a package. For example:\n  pipx install {self.root.name} --force"
                 )
-                msg: Final[str] = f"{message}\n  pipx install {self.root.name} --force"
-                raise PipxError(msg, wrap_message=False)
+                raise PipxError(msg, keep_newlines=True)
 
     @property
     def uses_shared_libs(self) -> bool:
