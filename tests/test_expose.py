@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import app_name, mock_legacy_venv, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, app_name, mock_legacy_venv, run_pipx_cli
 from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
@@ -309,7 +309,6 @@ def test_exposure_commands_report_metadata_write_failure(
     expected_enabled: bool,
 ) -> None:
     venv_dir: Final[Path] = request.getfixturevalue(fixture_name)
-    capsys.readouterr()
     mocker.patch("pipx.pipx_metadata_file.NamedTemporaryFile", autospec=True, side_effect=PermissionError("read-only"))
 
     exit_code: Final[int] = run_pipx_cli([command, "pycowsay", "--output", "json"])
@@ -325,10 +324,21 @@ def test_exposure_commands_report_metadata_write_failure(
     ) == (1, "error", True, expected_enabled, expected_enabled, expected_enabled)
 
 
-def test_expose_rolls_back_metadata_when_resource_linking_fails(
-    unexposed_pycowsay: Path,
+@pytest.mark.parametrize(
+    ("fixture_name", "expected_enabled"),
+    [
+        pytest.param("unexposed_pycowsay", False, id="unexposed"),
+        pytest.param("installed_pycowsay", True, id="already-exposed"),
+    ],
+)
+def test_expose_keeps_recorded_exposure_when_resource_linking_fails(
+    request: pytest.FixtureRequest,
     mocker: MockerFixture,
+    fixture_name: str,
+    *,
+    expected_enabled: bool,
 ) -> None:
+    venv_dir: Final[Path] = request.getfixturevalue(fixture_name)
     mocker.patch.object(
         importlib.import_module("pipx.commands.expose"),
         "expose_package_resources",
@@ -338,7 +348,7 @@ def test_expose_rolls_back_metadata_when_resource_linking_fails(
 
     assert run_pipx_cli(["expose", "pycowsay"]) == 1
 
-    assert PipxMetadata(unexposed_pycowsay).exposure_enabled is False
+    assert PipxMetadata(venv_dir).exposure_enabled is expected_enabled
 
 
 def test_unexpose_rolls_back_metadata_when_unlink_fails(
@@ -369,3 +379,20 @@ def test_expose_skips_metadata_write_when_already_exposed(
     assert run_pipx_cli(["expose", "pycowsay"]) == 0
 
     assert (app.exists(), PipxMetadata(installed_pycowsay).exposure_enabled) == (True, True)
+
+
+@SKIP_IF_WINDOWS
+def test_expose_keeps_recorded_exposure_when_linking_fails_after_a_link(unexposed_pycowsay: Path) -> None:
+    man_section: Final[Path] = CTX.man_dir / "man6"
+    man_section.mkdir(parents=True, exist_ok=True)
+    man_section.chmod(0o500)
+    try:
+        with pytest.raises(PermissionError):
+            run_pipx_cli(["expose", "pycowsay"])
+    finally:
+        man_section.chmod(0o700)
+
+    assert (
+        (CTX.bin_dir / app_name("pycowsay")).exists(),
+        PipxMetadata(unexposed_pycowsay).exposure_enabled,
+    ) == (True, True)

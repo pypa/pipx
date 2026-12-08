@@ -146,6 +146,7 @@ def _enable_exposure(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> Op
             for collision in expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=False)
         ]
     except (OSError, PipxError):
+        # links made before the failure stay on PATH, so only a failure that exposed nothing undoes the record
         if not was_exposed and not _exposed_resources(venv, local_bin_dir, local_man_dir):
             venv.pipx_metadata.exposure_enabled = False
             venv.pipx_metadata.write(raise_on_error=False)
