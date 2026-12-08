@@ -1026,6 +1026,19 @@ def test_command_reports_a_store_entry_that_is_not_a_directory(
     assert entry.read_text(encoding="utf-8") == "keep me"
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_reports_a_dangling_store_link(capsys: pytest.CaptureFixture[str]) -> None:
+    entry: Final[Path] = CTX.venvs / "pycowsay"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.symlink_to(entry.with_name("gone"), target_is_directory=True)
+
+    assert run_pipx_cli(["install", "pycowsay"]) == 1
+
+    output = capsys.readouterr()
+    assert "Cannot install pycowsay:" in " ".join((output.out + output.err).split())
+    assert entry.is_symlink()
+
+
 @pytest.mark.parametrize(
     "command",
     [

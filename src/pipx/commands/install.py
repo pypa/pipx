@@ -731,7 +731,7 @@ def _install_into_venv(
         try:  # ruff:ignore[too-many-statements-in-try-clause]  # one PipxError handler must cover the whole existing-venv resolution
             venv_dir = recover_reinstall(venv_dir, enabled=not options.existing.reinstall)
             _reject_non_directory_store_entry(venv_dir, package_name)
-            exists: Final[bool] = venv_dir.is_dir() and any(venv_dir.iterdir())
+            exists: Final[bool] = venv_dir.exists() and any(venv_dir.iterdir())
             installs_pip: Final[bool] = canonicalize_name(package_name) == "pip"
             venv = Venv(
                 venv_dir,
