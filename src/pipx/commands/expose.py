@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS, ExitCode
 
-__lazy_modules__ = ["pipx.commands.common", "pipx.paths", "pipx.trash", "pipx.venv"]
+__lazy_modules__ = ["pipx.commands.common", "pipx.paths", "pipx.trash", "pipx.util", "pipx.venv"]
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,6 +17,7 @@ from pipx.commands.common import (
 from pipx.paths import CTX
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import safe_unlink
+from pipx.util import PipxError
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
@@ -65,53 +66,8 @@ def _set_exposure(
         return _success(command, venv.name, _ExposureStatus.UNEXPOSED, f"{venv.name}: already unexposed")
 
     if enabled:
-        linked_before: Final[set[Path] | None] = (
-            _exposed_resources(venv, local_bin_dir, local_man_dir) if venv.pipx_metadata.exposure_enabled else None
-        )
-        attempted: Final[int] = sum(
-            len(package_metadata.app_paths_to_expose)
-            + len(package_metadata.man_paths_to_expose)
-            + len(package_metadata.completion_paths_to_expose)
-            for package_metadata in venv.package_metadata.values()
-        )
-        collisions: Final[list[Path]] = [
-            collision
-            for package_metadata in venv.package_metadata.values()
-            for collision in expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=False)
-        ]
-        venv.pipx_metadata.exposure_enabled = True
-        venv.pipx_metadata.write()
-        if collisions:
-            summary: Final[str] = (
-                f"{venv.name}: skipped {len(collisions)} resource(s) already present in the target directory"
-            )
-            return OperationResult(
-                command=command,
-                data=ExposureData(
-                    environments=(_EnvironmentExposure(environment=venv.name, status=_ExposureStatus.EXPOSED),)
-                ),
-                messages=(OutputMessage(text=summary, stream=OutputStream.STDERR, level=OutputLevel.ERROR),),
-                exit_code=ExitCode(1),
-                errors=tuple(
-                    OperationError(
-                        code="environment_expose_conflict",
-                        message=f"{path} already exists and does not belong to {venv.name}",
-                        environment=venv.name,
-                    )
-                    for path in collisions
-                ),
-                succeeded=len(collisions) < attempted,
-            )
-        prefix: Final[str] = (
-            "already " if _exposed_resources(venv, local_bin_dir, local_man_dir) == linked_before else ""
-        )
-        return _success(command, venv.name, _ExposureStatus.EXPOSED, f"{venv.name}: {prefix}exposed")
-
-    for resource_path in drop_links_taken_over(_exposed_resources(venv, local_bin_dir, local_man_dir), venv.root):
-        safe_unlink(resource_path)
-    venv.pipx_metadata.exposure_enabled = False
-    venv.pipx_metadata.write()
-    return _success(command, venv.name, _ExposureStatus.UNEXPOSED, f"{venv.name}: unexposed")
+        return _enable_exposure(venv, local_bin_dir, local_man_dir)
+    return _disable_exposure(venv, local_bin_dir, local_man_dir)
 
 
 def _failure(command: tuple[str, ...], environment: str, error: str) -> OperationResult[ExposureData]:
@@ -122,6 +78,16 @@ def _failure(command: tuple[str, ...], environment: str, error: str) -> Operatio
         exit_code=ExitCode(1),
         errors=(OperationError(code="environment_expose_failed", message=error, environment=environment),),
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ExposureData(OperationData):
+    """Result data of the expose and unexpose commands.
+
+    :ivar environments: the exposure status of each environment.
+    """
+
+    environments: tuple[_EnvironmentExposure, ...]
 
 
 def _outside_resource(venv: Venv) -> Path | None:
@@ -148,9 +114,65 @@ def _success(
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _EnvironmentExposure:
+    environment: str
+    status: _ExposureStatus
+
+
 class _ExposureStatus(StrEnum):
     EXPOSED = "exposed"
     UNEXPOSED = "unexposed"
+
+
+def _enable_exposure(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> OperationResult[ExposureData]:
+    was_exposed: Final[bool] = venv.pipx_metadata.exposure_enabled
+    linked_before: Final[set[Path] | None] = (
+        _exposed_resources(venv, local_bin_dir, local_man_dir) if was_exposed else None
+    )
+    attempted: Final[int] = sum(
+        len(package_metadata.app_paths_to_expose)
+        + len(package_metadata.man_paths_to_expose)
+        + len(package_metadata.completion_paths_to_expose)
+        for package_metadata in venv.package_metadata.values()
+    )
+    if not was_exposed:
+        venv.pipx_metadata.exposure_enabled = True
+        venv.pipx_metadata.write(raise_on_error=True)
+    try:
+        collisions: Final[list[Path]] = [
+            collision
+            for package_metadata in venv.package_metadata.values()
+            for collision in expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=False)
+        ]
+    except (OSError, PipxError):
+        if not was_exposed and not _exposed_resources(venv, local_bin_dir, local_man_dir):
+            venv.pipx_metadata.exposure_enabled = False
+            venv.pipx_metadata.write(raise_on_error=False)
+        raise
+    if collisions:
+        summary: Final[str] = (
+            f"{venv.name}: skipped {len(collisions)} resource(s) already present in the target directory"
+        )
+        return OperationResult(
+            command=("expose",),
+            data=ExposureData(
+                environments=(_EnvironmentExposure(environment=venv.name, status=_ExposureStatus.EXPOSED),)
+            ),
+            messages=(OutputMessage(text=summary, stream=OutputStream.STDERR, level=OutputLevel.ERROR),),
+            exit_code=ExitCode(1),
+            errors=tuple(
+                OperationError(
+                    code="environment_expose_conflict",
+                    message=f"{path} already exists and does not belong to {venv.name}",
+                    environment=venv.name,
+                )
+                for path in collisions
+            ),
+            succeeded=len(collisions) < attempted,
+        )
+    prefix: Final[str] = "already " if _exposed_resources(venv, local_bin_dir, local_man_dir) == linked_before else ""
+    return _success(("expose",), venv.name, _ExposureStatus.EXPOSED, f"{venv.name}: {prefix}exposed")
 
 
 def _exposed_resources(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
@@ -173,20 +195,17 @@ def _exposed_resources(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> 
     return resource_paths
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ExposureData(OperationData):
-    """Result data of the expose and unexpose commands.
-
-    :ivar environments: the exposure status of each environment.
-    """
-
-    environments: tuple[_EnvironmentExposure, ...]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _EnvironmentExposure:
-    environment: str
-    status: _ExposureStatus
+def _disable_exposure(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> OperationResult[ExposureData]:
+    venv.pipx_metadata.exposure_enabled = False
+    venv.pipx_metadata.write(raise_on_error=True)
+    try:
+        for resource_path in drop_links_taken_over(_exposed_resources(venv, local_bin_dir, local_man_dir), venv.root):
+            safe_unlink(resource_path)
+    except OSError:
+        venv.pipx_metadata.exposure_enabled = True
+        venv.pipx_metadata.write(raise_on_error=False)
+        raise
+    return _success(("unexpose",), venv.name, _ExposureStatus.UNEXPOSED, f"{venv.name}: unexposed")
 
 
 def unexpose(

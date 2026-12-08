@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 import sys
 from typing import TYPE_CHECKING, Final
@@ -10,9 +11,12 @@ from harness import app_name, mock_legacy_venv, run_pipx_cli
 from package_info import PKG
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
+from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pytest_mock import MockerFixture
 
 
 def test_unexpose_hides_resources(installed_pycowsay: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -286,3 +290,82 @@ def test_exposure_command_reports_missing_environment(
     assert run_pipx_cli([command, "missing"]) == 1
 
     assert capsys.readouterr().err == "pipx does not manage package missing\n"
+
+
+@pytest.mark.parametrize(
+    ("command", "fixture_name", "expected_enabled"),
+    [
+        pytest.param("expose", "unexposed_pycowsay", False, id="expose"),
+        pytest.param("unexpose", "installed_pycowsay", True, id="unexpose"),
+    ],
+)
+def test_exposure_commands_report_metadata_write_failure(
+    request: pytest.FixtureRequest,
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+    command: str,
+    fixture_name: str,
+    *,
+    expected_enabled: bool,
+) -> None:
+    venv_dir: Final[Path] = request.getfixturevalue(fixture_name)
+    capsys.readouterr()
+    mocker.patch("pipx.pipx_metadata_file.NamedTemporaryFile", autospec=True, side_effect=PermissionError("read-only"))
+
+    exit_code: Final[int] = run_pipx_cli([command, "pycowsay", "--output", "json"])
+
+    document = json.loads(capsys.readouterr().out)
+    assert (
+        exit_code,
+        document["status"],
+        "Unable to write pipx_metadata.json for pycowsay" in document["errors"][0]["message"],
+        PipxMetadata(venv_dir).exposure_enabled,
+        (CTX.bin_dir / app_name("pycowsay")).exists(),
+        (CTX.man_dir / "man6" / "pycowsay.6").exists(),
+    ) == (1, "error", True, expected_enabled, expected_enabled, expected_enabled)
+
+
+def test_expose_rolls_back_metadata_when_resource_linking_fails(
+    unexposed_pycowsay: Path,
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.object(
+        importlib.import_module("pipx.commands.expose"),
+        "expose_package_resources",
+        autospec=True,
+        side_effect=PipxError("cannot link"),
+    )
+
+    assert run_pipx_cli(["expose", "pycowsay"]) == 1
+
+    assert PipxMetadata(unexposed_pycowsay).exposure_enabled is False
+
+
+def test_unexpose_rolls_back_metadata_when_unlink_fails(
+    installed_pycowsay: Path,
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.object(
+        importlib.import_module("pipx.commands.expose"),
+        "safe_unlink",
+        autospec=True,
+        side_effect=OSError("read-only bin"),
+    )
+
+    with pytest.raises(OSError, match="read-only bin"):
+        run_pipx_cli(["unexpose", "pycowsay"])
+
+    assert PipxMetadata(installed_pycowsay).exposure_enabled is True
+
+
+def test_expose_skips_metadata_write_when_already_exposed(
+    installed_pycowsay: Path,
+    mocker: MockerFixture,
+) -> None:
+    app: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    app.unlink()
+    mocker.patch("pipx.pipx_metadata_file.NamedTemporaryFile", autospec=True, side_effect=PermissionError("read-only"))
+
+    assert run_pipx_cli(["expose", "pycowsay"]) == 0
+
+    assert (app.exists(), PipxMetadata(installed_pycowsay).exposure_enabled) == (True, True)
