@@ -496,23 +496,39 @@ def test_read_only_command_runs_without_writable_home(locked_home: Path, flags: 
 
 @_SKIP_WITHOUT_PERMISSIONS
 @pytest.mark.parametrize(
-    ("locked_home", "flags", "fix"),
+    ("locked_home", "flags", "environment", "fix"),
     [
         pytest.param(
-            *_LOCAL.values, "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories", id="local"
+            *_LOCAL.values, {}, "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories", id="local"
         ),
         pytest.param(
             *_GLOBAL.values,
+            {},
             "run pipx with sudo, or point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable"
             " directories",
             id="global",
+        ),
+        pytest.param(
+            *_GLOBAL.values,
+            {"PIPX_GLOBAL_HOME": "/srv/pipx", "PIPX_GLOBAL_MAN_DIR": "/srv/man"},
+            "run pipx with sudo --preserve-env=PIPX_GLOBAL_HOME,PIPX_GLOBAL_MAN_DIR, or point PIPX_GLOBAL_HOME,"
+            " PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable directories",
+            id="global-custom-folders",
         ),
     ],
     indirect=["locked_home"],
 )
 def test_unwritable_home_reports_error(
-    locked_home: Path, capsys: pytest.CaptureFixture[str], flags: list[str], fix: str
+    locked_home: Path,
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+    *,
+    flags: list[str],
+    environment: dict[str, str],
+    fix: str,
 ) -> None:
+    mocker.patch.dict(os.environ, environment)
+
     assert (run_pipx_cli(["install", *flags, "pycowsay"]), capsys.readouterr().err) == (
         1,
         f"Cannot create {locked_home}: permission denied; {fix}.\n",

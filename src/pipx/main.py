@@ -1978,13 +1978,7 @@ def _setup(args: argparse.Namespace) -> None:
             mkdir(CTX.venv_cache)
             mkdir(CTX.standalone_python_cachedir)
         except PermissionError as error:
-            fix: Final[str] = (
-                "run pipx with sudo, or point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable"
-                " directories"
-                if is_global
-                else "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories"
-            )
-            msg = f"Cannot create {error.filename}: permission denied; {fix}."
+            msg = f"Cannot create {error.filename}: permission denied; {_unwritable_home_fix(is_global=is_global)}."
             # wrapping would split a long path across lines
             raise PipxError(msg, wrap_message=False) from error
 
@@ -2017,6 +2011,22 @@ def _setup(args: argparse.Namespace) -> None:
                 subsequent_indent=" " * 4,
             )
         )
+
+
+def _unwritable_home_fix(*, is_global: bool) -> str:
+    if not is_global:
+        return "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories"
+    # sudo resets the environment, so the global folders a user picked have to be carried over for pipx to create them
+    kept: Final[str] = ",".join(
+        name
+        for name in ("PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR", "PIPX_GLOBAL_MAN_DIR", "PIPX_GLOBAL_COMPLETION_DIR")
+        if os.environ.get(name)
+    )
+    sudo: Final[str] = f"sudo --preserve-env={kept}" if kept else "sudo"
+    return (
+        f"run pipx with {sudo}, or point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable"
+        " directories"
+    )
 
 
 def _validate_environment_variables() -> None:
