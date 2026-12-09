@@ -307,8 +307,8 @@ def _run_streaming_subprocess(
     env: dict[str, str],
 ) -> subprocess.CompletedProcess[str]:
     stdout_destination: Final[TextIO] = sys.stderr if _STREAM_STDOUT_TO_STDERR.get() else sys.stdout
-    # Windows has no pseudo-terminal to hand the child, so it reads a pipe and rich, which pip draws its bar with,
-    # takes TTY_COMPATIBLE for the terminal we forward the output to and COLUMNS for a width it cannot measure.
+    # rich, which pip draws its bar with, takes TTY_COMPATIBLE and COLUMNS for the terminal we forward the output to;
+    # on Windows the child reads a pipe and cannot measure that terminal itself
     if stdout_destination.isatty():
         env.setdefault("TTY_COMPATIBLE", "1")
         env.setdefault("COLUMNS", str(terminal_size(stdout_destination, fallback=(80, 24)).columns))
