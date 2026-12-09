@@ -14,6 +14,55 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-19-4:
+
+`1.19.4 <https://github.com/pypa/pipx/tree/1.19.4>`_ - 2026-12-09
+=================================================================
+
+.. _release-1-19-4-changes:
+
+Changes
+-------
+
+- With ``--output json``, ``pipx upgrade``, ``pipx upgrade-all``, ``pipx reinstall-all``, ``pipx repair`` and ``pipx
+  manifest sync`` report unwrapped error messages that end with the failed installer's output, which now goes to stderr
+  so stdout holds only the JSON document. On the terminal, the errors of ``pipx upgrade --install``, ``pipx reinstall``
+  and ``pipx manifest sync`` read like those of ``pipx install`` (:pr:`2719`) by :user:`gaborbernat` and
+  :user:`vinilpolepalli`.
+- With ``--output json``, error messages from ``pipx install``, ``pipx inject``, ``pipx interpreter upgrade`` and
+  uncaught errors are no longer wrapped or indented, and a failed ``pipx inject`` ends its message with the installer's
+  output. On the terminal, ``pipx reinstall``, ``pipx upgrade-all`` and ``pipx interpreter upgrade`` print that output
+  on its own lines (:pr:`2710`) by :user:`vinilpolepalli` and :user:`gaborbernat`.
+
+.. _release-1-19-4-fixed:
+
+Fixed
+-----
+
+- On Linux, pipx again works in a ``PIPX_HOME`` that umask ``0002`` makes group-writable when the group holds only you,
+  as the per-user groups of Debian and Ubuntu do. When you own a folder that another account can change, the error names
+  it and the ``chmod g-w,o-w`` command that fixes it (:pr:`2723`) by :user:`gaborbernat`. (:issue:`2714`)
+- ``pipx expose`` and ``pipx unexpose`` leave the links unchanged when they cannot write ``pipx_metadata.json``, and
+  ``pipx expose`` on an already exposed environment no longer rewrites it (:pr:`2717`) by :user:`TranHoaiPhu` and
+  :user:`gaborbernat`.
+- ``pipx install`` and ``pipx runpip`` now exit with an error instead of a traceback when ``$PIPX_HOME/venvs/<package>``
+  is a file or a broken symlink, and leave it in place (:pr:`2715`) by :user:`Doooo4love` and :user:`gaborbernat`.
+- ``pipx install`` and other commands that expose resources no longer crash with ``FileExistsError`` when another task
+  or pipx run creates the same link after pipx found the name free; pipx treats the name as taken (:pr:`2722`) by
+  :user:`gaborbernat`.
+- ``pipx interpreter prune`` no longer removes a standalone Python build still in use when ``PIPX_HOME`` is a symlink or
+  the recorded interpreter path holds ``..``; ``pipx interpreter list`` and ``upgrade`` now see those environments too
+  (:pr:`2712`) by :user:`TranHoaiPhu` and :user:`gaborbernat`.
+- ``pipx reinstall-all`` and other commands that expose resources no longer crash when another task or pipx run changes
+  an exposed link while pipx checks it; pipx warns and skips it (:pr:`2721`) by :user:`gaborbernat`.
+- ``pipx reset --dry-run`` now lists the apps and manual pages of an environment left by an interrupted reinstall;
+  ``pipx reset`` and ``pipx uninstall-all`` remove them, and stop before uninstalling anything if restoring that
+  environment fails (:pr:`2713`) by :user:`TranHoaiPhu` and :user:`gaborbernat`.
+- ``pipx upgrade --install``, ``pipx reinstall`` and ``pipx manifest sync`` no longer print pip's or uv's errors twice
+  on the terminal (:pr:`2719`) by :user:`gaborbernat` and :user:`vinilpolepalli`.
+- ``pipx`` reports a package listing it cannot read, for example one a start-up hook prefixed with a line, as an error
+  instead of a ``JSONDecodeError`` traceback (:pr:`2711`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+
 .. _release-1-19-3:
 
 `1.19.3 <https://github.com/pypa/pipx/tree/1.19.3>`_ - 2026-12-06
