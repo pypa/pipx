@@ -1,0 +1,1 @@
+Quote the ``pipx[uv]`` extra in the uv backend guide and the ``uv tool`` comparison install examples, so the command can be pasted into zsh without ``[uv]`` being expanded as a glob (:issue:`2490`).
