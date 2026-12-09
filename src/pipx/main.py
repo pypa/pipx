@@ -156,6 +156,7 @@ _LOG_NAME: Final[re.Pattern[str]] = re.compile(
     re.VERBOSE,
 )
 _BACKSLASHES_BEFORE_QUOTE: Final[re.Pattern[str]] = re.compile(r'(\\*)"')
+_SINGLE_QUOTED: Final[re.Pattern[str]] = re.compile(r"'(.*?)'(?=\s|$)", re.DOTALL)
 
 _VenvCompleter = Callable[[str], list[str]]
 
@@ -1683,25 +1684,19 @@ def _split_shell_words(value: str) -> list[str]:
 
 
 def _split_windows_words(value: str) -> list[str]:
-    # a single quote opens a quote only at the start of a word, which keeps the apostrophe in C:\Users\O'Brien literal
     words: Final[list[str]] = []
     index = 0
     while (index := len(value) - len(value[index:].lstrip())) < len(value):
-        prefix = ""
-        if value[index] == "'":
-            if (closing := value.find("'", index + 1)) == -1:
-                msg = "No closing quotation"
-                raise ValueError(msg)
-            prefix = value[index + 1 : closing]
-            index = closing + 1
         word, index = _read_windows_word(value, index)
-        words.append(prefix + word)
+        words.append(word)
     return words
 
 
-def _read_windows_word(value: str, index: int) -> tuple[str, int]:
-    # each pair of backslashes before a double quote is one backslash, and an odd one left over makes the quote literal
+def _read_windows_word(value: str, start: int) -> tuple[str, int]:
+    # each pair of backslashes before a double quote is one backslash, and an odd one left over makes the quote literal;
+    # a single quote opens a quote only where a word or option value starts, so C:\Users\O'Brien keeps its apostrophe
     parts: Final[list[str]] = []
+    index = start
     in_quote = False
     while index < len(value) and (in_quote or not value[index].isspace()):
         if backslash_quote := _BACKSLASHES_BEFORE_QUOTE.match(value, index):
@@ -1709,6 +1704,12 @@ def _read_windows_word(value: str, index: int) -> tuple[str, int]:
             parts.append("\\" * (backslashes // 2) + ('"' if backslashes % 2 else ""))
             in_quote ^= not backslashes % 2
             index = backslash_quote.end()
+        elif not in_quote and value[index] == "'" and (index == start or value[index - 1] == "="):
+            if not (single_quoted := _SINGLE_QUOTED.match(value, index)):
+                msg = "No closing quotation"
+                raise ValueError(msg)
+            parts.append(single_quoted[1])
+            index = single_quoted.end()
         else:
             parts.append(value[index])
             index += 1

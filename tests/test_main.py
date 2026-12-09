@@ -416,6 +416,11 @@ def test_get_pip_args_quoting(mocker: MockerFixture, windows: bool, pip_args: st
         pytest.param(
             r"--find-links=C:\Users\O'Brien\wheels", [r"--find-links=C:\Users\O'Brien\wheels"], id="apostrophe"
         ),
+        pytest.param(
+            r"--find-links='C:\Users\O'Brien\wheels' --pre",
+            [r"--find-links=C:\Users\O'Brien\wheels", "--pre"],
+            id="quoted-option-value-with-apostrophe",
+        ),
     ],
 )
 def test_get_pip_args_keeps_windows_path_separator(mocker: MockerFixture, pip_args: str, expected: list[str]) -> None:
