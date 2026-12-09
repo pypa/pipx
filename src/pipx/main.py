@@ -39,6 +39,7 @@ __lazy_modules__ = [
 
 import argparse
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -1978,7 +1979,8 @@ def _setup(args: argparse.Namespace) -> None:
             mkdir(CTX.venv_cache)
             mkdir(CTX.standalone_python_cachedir)
         except PermissionError as error:
-            msg = f"Cannot create {error.filename}: permission denied; {_unwritable_home_fix(is_global=is_global)}."
+            fix = _unwritable_home_fix(error, is_global=is_global)
+            msg = f"Cannot create {error.filename}: permission denied; {fix}."
             # wrapping would split a long path across lines
             raise PipxError(msg, wrap_message=False) from error
 
@@ -2013,9 +2015,13 @@ def _setup(args: argparse.Namespace) -> None:
         )
 
 
-def _unwritable_home_fix(*, is_global: bool) -> str:
+def _unwritable_home_fix(error: PermissionError, *, is_global: bool) -> str:
     if not is_global:
         return "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories"
+    folders: Final[str] = "point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable directories"
+    # root can fix a refused access, but not a folder the system forbids changing (EPERM), such as an immutable one
+    if error.errno != errno.EACCES:
+        return folders
     # sudo resets the environment, so the global folders a user picked have to be carried over for pipx to create them
     kept: Final[str] = ",".join(
         name
@@ -2023,10 +2029,7 @@ def _unwritable_home_fix(*, is_global: bool) -> str:
         if os.environ.get(name)
     )
     sudo: Final[str] = f"sudo --preserve-env={kept}" if kept else "sudo"
-    return (
-        f"run pipx with {sudo}, or point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable"
-        " directories"
-    )
+    return f"run pipx with {sudo}, or {folders}"
 
 
 def _validate_environment_variables() -> None:
