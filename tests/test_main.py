@@ -665,7 +665,9 @@ def test_cli_uv_missing_fails(mocker: MockerFixture, capsys: pytest.CaptureFixtu
     mocker.patch("pipx.backends.uv.find_uv_binary", return_value=(None, "missing"), autospec=True)
     assert run_pipx_cli(["install", "--backend", "uv", "pycowsay"]) == 1
 
-    assert "uv' executable could not be found" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "uv' executable could not be found" in err
+    assert '`pipx install "pipx[uv]"`' in err
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

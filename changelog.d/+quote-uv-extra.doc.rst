@@ -1,1 +1,1 @@
-Quote ``pipx[uv]`` in installation examples so they work in shells such as zsh.
+Quote ``pipx[uv]`` in the install examples and in the error shown when ``uv`` is missing, so the commands work when pasted into shells such as zsh.
