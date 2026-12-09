@@ -114,7 +114,10 @@ class _Spinner:
 
 def _clear_line() -> None:
     sys.stderr.write(f"\r{CLEAR_LINE}")
-    sys.stdout.write(f"\r{CLEAR_LINE}")
+    # a redirected standard output is a file or a pipe, where the escape sequence would only be written into the
+    # content the caller reads; the spinner writes to standard error alone
+    if sys.stdout and sys.stdout.isatty():
+        sys.stdout.write(f"\r{CLEAR_LINE}")
 
 
 def hide_cursor() -> None:
