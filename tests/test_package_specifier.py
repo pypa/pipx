@@ -1142,6 +1142,23 @@ def test_parse_specifier_rejects_unparsable_spec(
 
 
 @pytest.mark.parametrize(
+    "parse",
+    [
+        pytest.param(parse_specifier_for_metadata, id="metadata"),
+        pytest.param(parse_specifier_for_upgrade, id="upgrade"),
+    ],
+)
+@pytest.mark.parametrize("package_spec", [pytest.param("", id="empty"), pytest.param("   ", id="blank")])
+def test_parse_specifier_rejects_blank_spec_in_project_directory(
+    parse: Callable[[str], str], package_spec: str, monkeypatch: pytest.MonkeyPatch, root: Path
+) -> None:
+    monkeypatch.chdir(root)
+
+    with pytest.raises(PipxError, match=rf"^Unable to parse package spec: {re.escape(repr(package_spec))}$"):
+        parse(package_spec)
+
+
+@pytest.mark.parametrize(
     ("package_spec", "expected"),
     [
         pytest.param(
