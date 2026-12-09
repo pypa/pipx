@@ -895,6 +895,31 @@ def test_run_rejects_invalid_python_args(
         ),
         pytest.param(
             True,
+            r'-X "pycache_prefix=C:\a\" -X "foo=C:\b\"',
+            ["-X", "pycache_prefix=C:\\a\\", "-X", "foo=C:\\b\\"],
+            id="windows-trailing-backslash-twice",
+        ),
+        pytest.param(True, r'"a\" b" "c\"', ["a\\", 'b c"'], id="windows-escaped-quote-before-space-closes"),
+        pytest.param(
+            True,
+            r"-X 'pycache_prefix=C:\a b'\sub",
+            ["-X", r"pycache_prefix=C:\a b\sub"],
+            id="windows-single-quote-then-path",
+        ),
+        pytest.param(
+            True,
+            r'-X pycache_prefix=\\"my server"\share',
+            ["-X", r"pycache_prefix=\my server\share"],
+            id="windows-backslash-pairs",
+        ),
+        pytest.param(
+            True,
+            "-X pycache_prefix=C:\\my\u3000dir\t-X\u00a0utf8",
+            ["-X", "pycache_prefix=C:\\my\u3000dir", "-X\u00a0utf8"],
+            id="windows-only-space-and-tab-separate",
+        ),
+        pytest.param(
+            True,
             "-W 'ignore:a b':DeprecationWarning -X 'utf8'",
             ["-W", "ignore:a b:DeprecationWarning", "-X", "utf8"],
             id="windows-single-quote-continues-word",

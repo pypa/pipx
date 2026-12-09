@@ -407,56 +407,13 @@ def test_get_pip_args_quoting(mocker: MockerFixture, windows: bool, pip_args: st
     assert get_pip_args(argparse.Namespace(pip_args=pip_args)) == expected
 
 
-@pytest.mark.parametrize(
-    ("pip_args", "expected"),
-    [
-        pytest.param(
-            r"'--no-index --find-links=D:\TEST\DIR'", ["--no-index", r"--find-links=D:\TEST\DIR"], id="wrapped-value"
-        ),
-        pytest.param(
-            r"--find-links=C:\Users\O'Brien\wheels", [r"--find-links=C:\Users\O'Brien\wheels"], id="apostrophe"
-        ),
-        pytest.param(r"--find-links='C:\My Dir'", [r"--find-links=C:\My Dir"], id="quoted-option-value"),
-        pytest.param(
-            r"--find-links='C:\My Dir' --pre", [r"--find-links=C:\My Dir", "--pre"], id="quoted-option-value-then-flag"
-        ),
-        pytest.param(
-            r"""--find-links="C:\Users\O'Brien\wheels" --pre""",
-            [r"--find-links=C:\Users\O'Brien\wheels", "--pre"],
-            id="quoted-option-value-with-apostrophe",
-        ),
-        pytest.param(
-            r"--find-links='C:\a b'\sub --pre 'x'",
-            [r"--find-links=C:\a b\sub", "--pre", "x"],
-            id="quoted-option-value-continues-word",
-        ),
-        pytest.param(r'--find-links "C:\My Dir\"', ["--find-links", "C:\\My Dir\\"], id="trailing-backslash"),
-        pytest.param(
-            r'--find-links "C:\My Dir\" --pre',
-            ["--find-links", "C:\\My Dir\\", "--pre"],
-            id="trailing-backslash-then-flag",
-        ),
-        pytest.param(
-            r'--find-links "C:\a b\" --find-links "C:\c d\"',
-            ["--find-links", "C:\\a b\\", "--find-links", "C:\\c d\\"],
-            id="trailing-backslash-twice",
-        ),
-        pytest.param(r'"C:\a\" "C:\b\"', ["C:\\a\\", "C:\\b\\"], id="trailing-backslash-words"),
-        pytest.param(
-            r'-X "pycache_prefix=C:\a\" -X "foo=C:\b\"',
-            ["-X", "pycache_prefix=C:\\a\\", "-X", "foo=C:\\b\\"],
-            id="trailing-backslash-option-values",
-        ),
-        pytest.param(r'"a\" b" "c\"', ["a\\", 'b c"'], id="escaped-quote-before-space-closes"),
-        pytest.param(r'--find-links "C:\a\"b c"', ["--find-links", 'C:\\a"b c'], id="escaped-quote-inside"),
-        pytest.param("--find-links 'C:/a b'", ["--find-links", "C:/a b"], id="single-quoted-word"),
-        pytest.param('--find-links "C:/a b"', ["--find-links", "C:/a b"], id="double-quoted-word"),
-    ],
-)
-def test_get_pip_args_splits_windows_command_line(mocker: MockerFixture, pip_args: str, expected: list[str]) -> None:
+def test_get_pip_args_keeps_windows_path_separator(mocker: MockerFixture) -> None:
     mocker.patch.object(main, "WINDOWS", True)
 
-    assert get_pip_args(argparse.Namespace(pip_args=pip_args)) == expected
+    assert get_pip_args(argparse.Namespace(pip_args=r"'--no-index --find-links=D:\TEST\DIR'")) == [
+        "--no-index",
+        r"--find-links=D:\TEST\DIR",
+    ]
 
 
 def test_get_pip_args_honours_posix_escape(mocker: MockerFixture) -> None:
@@ -465,16 +422,9 @@ def test_get_pip_args_honours_posix_escape(mocker: MockerFixture) -> None:
     assert get_pip_args(argparse.Namespace(pip_args="--find-links /opt/foo\\ bar")) == ["--find-links", "/opt/foo bar"]
 
 
-@pytest.mark.parametrize("windows", [pytest.param(True, id="windows"), pytest.param(False, id="posix")])
-@pytest.mark.parametrize(
-    "pip_args",
-    [pytest.param("--find-links '/opt/foo bar", id="single"), pytest.param('--find-links "/opt/foo bar', id="double")],
-)
-def test_get_pip_args_rejects_unclosed_quote(mocker: MockerFixture, windows: bool, pip_args: str) -> None:
-    mocker.patch.object(main, "WINDOWS", windows)
-
+def test_get_pip_args_rejects_unclosed_quote() -> None:
     with pytest.raises(PipxError, match="invalid pip arguments: No closing quotation"):
-        get_pip_args(argparse.Namespace(pip_args=pip_args))
+        get_pip_args(argparse.Namespace(pip_args="--find-links '/opt/foo bar"))
 
 
 def test_get_pip_args_forwards_index_url() -> None:

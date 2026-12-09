@@ -157,6 +157,8 @@ _LOG_NAME: Final[re.Pattern[str]] = re.compile(
 )
 _BACKSLASHES_BEFORE_QUOTE: Final[re.Pattern[str]] = re.compile(r'(\\*)"')
 _SINGLE_QUOTED: Final[re.Pattern[str]] = re.compile(r"'([^']*)'")
+# CommandLineToArgvW separates arguments only on spaces and tabs, so C:\my\u3000dir stays one argument
+_WINDOWS_WORD_SEPARATORS: Final[str] = " \t"
 
 _VenvCompleter = Callable[[str], list[str]]
 
@@ -1686,7 +1688,7 @@ def _split_shell_words(value: str) -> list[str]:
 def _split_windows_words(value: str) -> list[str]:
     words: Final[list[str]] = []
     index = 0
-    while (index := len(value) - len(value[index:].lstrip())) < len(value):
+    while (index := len(value) - len(value[index:].lstrip(_WINDOWS_WORD_SEPARATORS))) < len(value):
         word, index = _read_windows_word(value, index)
         words.append(word)
     return words
@@ -1697,13 +1699,13 @@ def _read_windows_word(value: str, start: int) -> tuple[str, int]:
     parts: Final[list[str]] = []
     index = start
     in_quote = False
-    while index < len(value) and (in_quote or not value[index].isspace()):
+    while index < len(value) and (in_quote or value[index] not in _WINDOWS_WORD_SEPARATORS):
         if backslash_quote := _BACKSLASHES_BEFORE_QUOTE.match(value, index):
             index = backslash_quote.end()
             text, in_quote = _windows_quote(
                 len(backslash_quote[1]),
                 in_quote=in_quote,
-                closes_word=in_quote and not value[index : index + 1].strip(),
+                closes_word=in_quote and not value[index : index + 1].strip(_WINDOWS_WORD_SEPARATORS),
             )
             parts.append(text)
         elif not in_quote and value[index] == "'" and (index == start or value[index - 1] == "="):
@@ -1817,12 +1819,20 @@ def _cmd_runpip(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode:
         from pipx.commands.run_pip import run_pip
 
         pip_args: Final[list[str]] = (
-            (_split_pip_args if WINDOWS else _split_pip_words)(args.pipargs[0]) or args.pipargs
+            _split_runpip_args(args.pipargs[0]) or args.pipargs
             # a lone argument holding whitespace is a quoted command line, as in pipx runpip black "install black"
             if len(args.pipargs) == 1 and any(char.isspace() for char in args.pipargs[0])
             else args.pipargs
         )
         return run_pip(args.package, venv_dir, pip_args, verbose=ctx.verbose)
+
+
+def _split_runpip_args(value: str) -> list[str]:
+    try:
+        return _split_shell_words(value)
+    except ValueError as exc:
+        msg = f"invalid pip arguments: {exc}"
+        raise PipxError(msg) from exc
 
 
 def _add_ensurepath(subparsers: argparse._SubParsersAction, shared_parser: argparse.ArgumentParser) -> None:
@@ -2358,12 +2368,15 @@ def _split_pip_args(value: str) -> list[str]:
     # belongs to one argument, as in --find-links '/tmp/foo bar'
     if len(value) > 1 and value[0] == "'" and value.find("'", 1) == len(value) - 1:
         value = value[1:-1]
-    return _split_pip_words(value)
-
-
-def _split_pip_words(value: str) -> list[str]:
+    lexer: Final[shlex.shlex] = shlex.shlex(value, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if WINDOWS:
+        # posix=False leaves the quotes inside each token and pip then reads them as part of the path; posix quoting
+        # without escapes keeps the backslash a path separator instead
+        lexer.escape = ""
     try:
-        return _split_shell_words(value)
+        return list(lexer)
     except ValueError as exc:
         msg = f"invalid pip arguments: {exc}"
         raise PipxError(msg) from exc
