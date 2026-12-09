@@ -421,9 +421,14 @@ def test_get_pip_args_quoting(mocker: MockerFixture, windows: bool, pip_args: st
             r"--find-links='C:\My Dir' --pre", [r"--find-links=C:\My Dir", "--pre"], id="quoted-option-value-then-flag"
         ),
         pytest.param(
-            r"--find-links='C:\Users\O'Brien\wheels' --pre",
+            r"""--find-links="C:\Users\O'Brien\wheels" --pre""",
             [r"--find-links=C:\Users\O'Brien\wheels", "--pre"],
             id="quoted-option-value-with-apostrophe",
+        ),
+        pytest.param(
+            r"--find-links='C:\a b'\sub --pre 'x'",
+            [r"--find-links=C:\a b\sub", "--pre", "x"],
+            id="quoted-option-value-continues-word",
         ),
         pytest.param(r'--find-links "C:\My Dir\"', ["--find-links", "C:\\My Dir\\"], id="trailing-backslash"),
         pytest.param(r'--find-links "C:\a\"b c"', ["--find-links", 'C:\\a"b c'], id="escaped-quote-inside"),

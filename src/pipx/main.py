@@ -39,6 +39,7 @@ __lazy_modules__ = [
 
 import argparse
 import contextlib
+import functools
 import logging
 import os
 import re
@@ -156,7 +157,7 @@ _LOG_NAME: Final[re.Pattern[str]] = re.compile(
     re.VERBOSE,
 )
 _BACKSLASHES_BEFORE_QUOTE: Final[re.Pattern[str]] = re.compile(r'(\\*)"')
-_SINGLE_QUOTED: Final[re.Pattern[str]] = re.compile(r"'(.*?)'(?=\s|$)", re.DOTALL)
+_SINGLE_QUOTED: Final[re.Pattern[str]] = re.compile(r"'([^']*)'")
 
 _VenvCompleter = Callable[[str], list[str]]
 
@@ -1700,8 +1701,13 @@ def _read_windows_word(value: str, start: int) -> tuple[str, int]:
     while index < len(value) and (in_quote or not value[index].isspace()):
         if backslash_quote := _BACKSLASHES_BEFORE_QUOTE.match(value, index):
             index = backslash_quote.end()
+            backslashes = len(backslash_quote[1])
             text, in_quote = _windows_quote(
-                len(backslash_quote[1]), in_quote=in_quote, ends_word=not value[index : index + 1].strip()
+                backslashes,
+                in_quote=in_quote,
+                closes_word=in_quote
+                and not value[index : index + 1].strip()
+                and not (backslashes % 2 and _quote_closes_later(value[index:])),
             )
             parts.append(text)
         elif not in_quote and value[index] == "'" and (index == start or value[index - 1] == "="):
@@ -1719,12 +1725,22 @@ def _read_windows_word(value: str, start: int) -> tuple[str, int]:
     return "".join(parts), index
 
 
-def _windows_quote(backslashes: int, *, in_quote: bool, ends_word: bool) -> tuple[str, bool]:
-    if in_quote and ends_word:
+def _windows_quote(backslashes: int, *, in_quote: bool, closes_word: bool) -> tuple[str, bool]:
+    if closes_word:
         # a quote that ends the word closes it, so "C:\My Dir\" keeps its trailing backslash
         return "\\" * backslashes, False
     # elsewhere each pair of backslashes is one backslash, and an odd one left over makes the quote literal
     return "\\" * (backslashes // 2) + ('"' if backslashes % 2 else ""), in_quote ^ (not backslashes % 2)
+
+
+@functools.cache
+def _quote_closes_later(rest: str) -> bool:
+    # \" before whitespace is an escaped quote when a later quote still closes the value, as in -c "print(\" \")"
+    try:
+        _split_windows_words(f'"{rest}')
+    except ValueError:
+        return False
+    return True
 
 
 def _cmd_run(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:
@@ -1815,7 +1831,7 @@ def _cmd_runpip(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode:
         from pipx.commands.run_pip import run_pip
 
         pip_args: Final[list[str]] = (
-            _split_pip_args(args.pipargs[0]) or args.pipargs
+            (_split_pip_args if WINDOWS else _split_pip_words)(args.pipargs[0]) or args.pipargs
             # a lone argument holding whitespace is a quoted command line, as in pipx runpip black "install black"
             if len(args.pipargs) == 1 and any(char.isspace() for char in args.pipargs[0])
             else args.pipargs
@@ -2356,6 +2372,10 @@ def _split_pip_args(value: str) -> list[str]:
     # belongs to one argument, as in --find-links '/tmp/foo bar'
     if len(value) > 1 and value[0] == "'" and value.find("'", 1) == len(value) - 1:
         value = value[1:-1]
+    return _split_pip_words(value)
+
+
+def _split_pip_words(value: str) -> list[str]:
     try:
         return _split_shell_words(value)
     except ValueError as exc:

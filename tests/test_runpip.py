@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from pytest_mock import MockerFixture
+    from pytest_mock import MockerFixture, MockType
 
     from pipx.pipx_metadata_file import PackageInfo
 
@@ -62,6 +62,17 @@ def test_runpip_splits_windows_command_line(
     assert not run_pipx_cli(["runpip", "pycowsay", pip_command])
 
     assert expected in capfd.readouterr().out
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_keeps_posix_quoted_word(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    run_pip: Final[MockType] = mocker.patch("pipx.commands.run_pip.run_pip", return_value=0, autospec=True)
+
+    assert not run_pipx_cli(["runpip", "pycowsay", "'a b'"])
+
+    assert run_pip.call_args.args[2] == ["a b"]
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
