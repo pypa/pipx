@@ -196,7 +196,9 @@ def test_recover_interrupted_in_place_rollback(venv_dir: Path) -> None:
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("interrupted_rollback")
 def test_recover_refuses_a_backup_another_account_can_change(venv_dir: Path) -> None:
-    backup: Final[Path] = next(CTX.trash.iterdir())
+    pending: Final[tuple[Path, Path] | None] = transaction.find_reinstall_backup(venv_dir)
+    assert pending is not None
+    _, backup = pending
     backup.chmod(0o770)
 
     with pytest.raises(PipxError) as error:
