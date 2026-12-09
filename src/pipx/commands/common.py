@@ -742,12 +742,8 @@ def _symlink_package_resource(
         _warn_kept_link(symlink_path, path, exists=exists)
         return symlink_path
     existing_executable_on_path: Final[str | None] = which(name_suffixed) if executable else None
-    if exists or is_symlink:
-        with TemporaryDirectory(dir=dest_dir) as directory:
-            (staged := Path(directory) / "link").symlink_to(path)
-            staged.replace(symlink_path)
-    else:
-        symlink_path.symlink_to(path)
+    if not _link(symlink_path, path, occupied=exists or is_symlink):
+        return _symlink_package_resource(dest_dir, path, force=force, suffix=suffix, executable=executable)
 
     if existing_executable_on_path and Path(existing_executable_on_path).absolute() != symlink_path.absolute():
         _LOGGER.warning(
@@ -853,6 +849,23 @@ def _warn_kept_link(symlink_path: Path, path: Path, *, exists: bool) -> None:
             subsequent_indent=" " * 4,
         )
     )
+
+
+def _link(symlink_path: Path, path: Path, *, occupied: bool) -> bool:
+    if occupied:
+        with TemporaryDirectory(dir=symlink_path.parent) as directory:
+            (staged := Path(directory) / "link").symlink_to(path)
+            staged.replace(symlink_path)
+        return True
+    try:
+        symlink_path.symlink_to(path)
+    except FileExistsError:
+        # another task or pipx run took the name after the caller checked it; if the name still looks free, checking
+        # again would loop, so let the error through
+        if symlink_path.is_symlink() or symlink_path.exists():
+            return False
+        raise
+    return True
 
 
 def _copy_package_resource(source: Path, resolved: Path, destination: Path, *, force: bool) -> Path | None:

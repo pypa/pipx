@@ -1403,6 +1403,47 @@ def test_existing_symlink_points_to_existing_wrong_location_warning(
 
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_symlink_created_elsewhere_after_check_warning(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pipx.commands import common  # ruff:ignore[import-outside-top-level]  # patch only the PATH lookup between check and link
+
+    app: Final[Path] = CTX.bin_dir / "pycowsay"
+
+    def link_elsewhere_meanwhile(name: str) -> None:
+        if name == app.name and not app.is_symlink():
+            app.symlink_to(os.devnull)
+
+    mocker.patch.object(common, "which", autospec=True, side_effect=link_elsewhere_meanwhile)
+
+    assert not run_pipx_cli(["install", "pycowsay"])
+
+    assert (
+        "File exists at" in unwrap_log_text(caplog.text),
+        "symlink missing or pointing to unexpected location" in capsys.readouterr().out,
+        app.readlink(),
+    ) == (True, True, Path(os.devnull))
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_symlink_that_keeps_failing_as_taken_raises(mocker: MockerFixture) -> None:
+    app: Final[Path] = CTX.bin_dir / "pycowsay"
+    symlink_to = Path.symlink_to
+
+    def name_never_free(link: Path, target: Path) -> None:
+        if link == app:
+            raise FileExistsError(link)
+        symlink_to(link, target)
+
+    mocker.patch.object(Path, "symlink_to", autospec=True, side_effect=name_never_free)
+
+    with pytest.raises(FileExistsError):
+        run_pipx_cli(["install", "pycowsay"])
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_existing_man_page_symlink_points_to_existing_wrong_location_warning(
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
