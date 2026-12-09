@@ -431,6 +431,23 @@ def test_get_pip_args_quoting(mocker: MockerFixture, windows: bool, pip_args: st
             id="quoted-option-value-continues-word",
         ),
         pytest.param(r'--find-links "C:\My Dir\"', ["--find-links", "C:\\My Dir\\"], id="trailing-backslash"),
+        pytest.param(
+            r'--find-links "C:\My Dir\" --pre',
+            ["--find-links", "C:\\My Dir\\", "--pre"],
+            id="trailing-backslash-then-flag",
+        ),
+        pytest.param(
+            r'--find-links "C:\a b\" --find-links "C:\c d\"',
+            ["--find-links", "C:\\a b\\", "--find-links", "C:\\c d\\"],
+            id="trailing-backslash-twice",
+        ),
+        pytest.param(r'"C:\a\" "C:\b\"', ["C:\\a\\", "C:\\b\\"], id="trailing-backslash-words"),
+        pytest.param(
+            r'-X "pycache_prefix=C:\a\" -X "foo=C:\b\"',
+            ["-X", "pycache_prefix=C:\\a\\", "-X", "foo=C:\\b\\"],
+            id="trailing-backslash-option-values",
+        ),
+        pytest.param(r'"a\" b" "c\"', ["a\\", 'b c"'], id="escaped-quote-before-space-closes"),
         pytest.param(r'--find-links "C:\a\"b c"', ["--find-links", 'C:\\a"b c'], id="escaped-quote-inside"),
         pytest.param("--find-links 'C:/a b'", ["--find-links", "C:/a b"], id="single-quoted-word"),
         pytest.param('--find-links "C:/a b"', ["--find-links", "C:/a b"], id="double-quoted-word"),

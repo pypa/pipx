@@ -64,6 +64,17 @@ def test_runpip_splits_windows_command_line(
     assert expected in capfd.readouterr().out
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_unwraps_windows_quoted_command_line(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    mocker.patch.object(pipx.main, "WINDOWS", True)
+    run_pip: Final[MockType] = mocker.patch("pipx.commands.run_pip.run_pip", return_value=0, autospec=True)
+
+    assert not run_pipx_cli(["runpip", "pycowsay", "'a b'"])
+
+    assert run_pip.call_args.args[2] == ["a", "b"]
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_runpip_keeps_posix_quoted_word(mocker: MockerFixture) -> None:

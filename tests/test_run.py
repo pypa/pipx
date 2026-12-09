@@ -843,8 +843,16 @@ def test_run_passes_python_args_to_script(tmp_path: Path) -> None:
     assert output.read_text(encoding="utf-8") == "2"
 
 
-@pytest.mark.parametrize("windows", [pytest.param(True, id="windows"), pytest.param(False, id="posix")])
-@pytest.mark.parametrize("python_args", [pytest.param('"', id="double"), pytest.param("-X 'dev", id="single")])
+@pytest.mark.parametrize(
+    ("windows", "python_args"),
+    [
+        pytest.param(True, '"', id="windows-double"),
+        pytest.param(False, '"', id="posix-double"),
+        pytest.param(True, "-X 'dev", id="windows-single"),
+        pytest.param(False, "-X 'dev", id="posix-single"),
+        pytest.param(True, r'-c "print(\" \")"', id="windows-escaped-quote-before-space"),
+    ],
+)
 def test_run_rejects_invalid_python_args(
     mocker: MockerFixture, capsys: pytest.CaptureFixture[str], windows: bool, python_args: str
 ) -> None:
@@ -895,13 +903,7 @@ def test_run_rejects_invalid_python_args(
         pytest.param(True, "'a'b", ["ab"], id="windows-single-quote-then-text-at-end"),
         pytest.param(True, 'a="b c"', ["a=b c"], id="windows-double-quoted-value"),
         pytest.param(True, '"a"b', ["ab"], id="windows-double-quote-then-text"),
-        pytest.param(True, r'-c "print(\" \")"', ["-c", 'print(" ")'], id="windows-escaped-quote-before-space"),
-        pytest.param(
-            True,
-            r'-c "print(\" \")" -X "pycache_prefix=C:\My Cache\"',
-            ["-c", 'print(" ")', "-X", "pycache_prefix=C:\\My Cache\\"],
-            id="windows-escaped-quote-then-trailing-backslash",
-        ),
+        pytest.param(True, """-c 'print(" ")'""", ["-c", 'print(" ")'], id="windows-double-quote-in-single-quotes"),
         pytest.param(False, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="posix-double"),
         pytest.param(False, r"-c print\(1\)", ["-c", "print(1)"], id="posix-backslash-escape"),
         pytest.param(False, r'-c "print(\"x\")"', ["-c", 'print("x")'], id="posix-escaped-double-quote"),

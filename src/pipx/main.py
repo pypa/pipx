@@ -39,7 +39,6 @@ __lazy_modules__ = [
 
 import argparse
 import contextlib
-import functools
 import logging
 import os
 import re
@@ -1701,13 +1700,10 @@ def _read_windows_word(value: str, start: int) -> tuple[str, int]:
     while index < len(value) and (in_quote or not value[index].isspace()):
         if backslash_quote := _BACKSLASHES_BEFORE_QUOTE.match(value, index):
             index = backslash_quote.end()
-            backslashes = len(backslash_quote[1])
             text, in_quote = _windows_quote(
-                backslashes,
+                len(backslash_quote[1]),
                 in_quote=in_quote,
-                closes_word=in_quote
-                and not value[index : index + 1].strip()
-                and not (backslashes % 2 and _quote_closes_later(value[index:])),
+                closes_word=in_quote and not value[index : index + 1].strip(),
             )
             parts.append(text)
         elif not in_quote and value[index] == "'" and (index == start or value[index - 1] == "="):
@@ -1731,16 +1727,6 @@ def _windows_quote(backslashes: int, *, in_quote: bool, closes_word: bool) -> tu
         return "\\" * backslashes, False
     # elsewhere each pair of backslashes is one backslash, and an odd one left over makes the quote literal
     return "\\" * (backslashes // 2) + ('"' if backslashes % 2 else ""), in_quote ^ (not backslashes % 2)
-
-
-@functools.cache
-def _quote_closes_later(rest: str) -> bool:
-    # \" before whitespace is an escaped quote when a later quote still closes the value, as in -c "print(\" \")"
-    try:
-        _split_windows_words(f'"{rest}')
-    except ValueError:
-        return False
-    return True
 
 
 def _cmd_run(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:
