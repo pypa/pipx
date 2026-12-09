@@ -18,7 +18,10 @@ _LONG_TEXT: Final[str] = " ".join(f"word{index}" for index in range(30))
 @SKIP_IF_WINDOWS
 @pytest.mark.parametrize(
     ("stream", "redirected"),
-    [pytest.param(OutputStream.STDOUT, "stderr", id="stdout"), pytest.param(OutputStream.STDERR, "stdout", id="stderr")],
+    [
+        pytest.param(OutputStream.STDOUT, "stderr", id="stdout"),
+        pytest.param(OutputStream.STDERR, "stdout", id="stderr"),
+    ],
 )
 def test_render_messages_wraps_to_the_terminal_of_the_stream_written_to(
     monkeypatch: pytest.MonkeyPatch, stream: OutputStream, redirected: str
@@ -29,7 +32,10 @@ def test_render_messages_wraps_to_the_terminal_of_the_stream_written_to(
 
     controller, terminal = pty.openpty()
     fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
-    with os.fdopen(terminal, "w", encoding="utf-8") as screen_writer, os.fdopen(controller, "rb", buffering=0) as screen:
+    with (
+        os.fdopen(terminal, "w", encoding="utf-8") as screen_writer,
+        os.fdopen(controller, "rb", buffering=0) as screen,
+    ):
         monkeypatch.setattr(sys, stream.value, screen_writer)
         monkeypatch.setattr(sys, redirected, io.StringIO())
         monkeypatch.setattr(sys, "__stdout__", io.StringIO())
@@ -48,4 +54,3 @@ def test_render_messages_wraps_to_the_terminal_of_the_stream_written_to(
         "  word17 word18 word19 word20 word21 word22 word23 word24",
         "  word25 word26 word27 word28 word29",
     ]
-
