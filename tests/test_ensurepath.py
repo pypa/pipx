@@ -309,22 +309,25 @@ def test_ensurepath_cli_global_writes_system_configuration(mocker: MockerFixture
     assert (run_pipx_cli(["ensurepath", "--global"]), config_file.exists()) == (EXIT_CODE_OK, True)
 
 
-@pytest.mark.parametrize(
-    "config_file",
-    [
-        pytest.param("profile.d/pipx.sh", id="missing-parent"),
-        pytest.param("pipx.sh", id="path-is-a-directory"),
-    ],
-)
 @_SKIP_GLOBAL_ON_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_ensurepath_cli_global_reports_unwritable_configuration(
-    mocker: MockerFixture, tmp_path: Path, capsys: pytest.CaptureFixture[str], config_file: str
+def test_ensurepath_cli_global_reports_missing_configuration_parent(
+    mocker: MockerFixture, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    path: Final[Path] = tmp_path / config_file
-    if config_file == "pipx.sh":
-        path.mkdir()
-    mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", path)
+    mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", tmp_path / "profile.d" / "pipx.sh")
+
+    assert run_pipx_cli(["ensurepath", "--global"]) == 1
+    assert "Cannot write the system PATH configuration" in " ".join(capsys.readouterr().err.split())
+
+
+@_SKIP_GLOBAL_ON_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_ensurepath_cli_global_reports_configuration_directory(
+    mocker: MockerFixture, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_file: Final[Path] = tmp_path / "pipx.sh"
+    config_file.mkdir()
+    mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", config_file)
 
     assert run_pipx_cli(["ensurepath", "--global"]) == 1
     assert "Cannot write the system PATH configuration" in " ".join(capsys.readouterr().err.split())
