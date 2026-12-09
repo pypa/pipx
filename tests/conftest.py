@@ -32,7 +32,7 @@ from flit_core.wheel import make_wheel_in
 
 import pipx
 from harness import PACKAGE_CACHE_DIR_NAME, WIN, MakePylock, app_name, run_pipx_cli, write_import_probe
-from pipx import paths, shared_libs, standalone_python, venv
+from pipx import package_specifier, paths, shared_libs, standalone_python, venv
 from pipx.backends import pip, uv
 from pipx.backends.registry import get_backend
 from pipx.backends.uv import find_uv_binary, uv_meets_minimum_version
@@ -357,6 +357,7 @@ def _backend_test_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
 def _shared_primary_group(monkeypatch: pytest.MonkeyPatch) -> None:
     # tests make a folder group-writable to mean another account can change it, which a developer's own per-user group
     # would otherwise contradict; tests of that group opt out by patching pwd.getpwall again
+    package_specifier._another_login_gets.cache_clear()  # ruff:ignore[private-member-access]  # simplint: ignore[module-attribute-import]  # cache reset
     if WIN:
         return
     import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX

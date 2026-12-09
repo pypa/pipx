@@ -30,7 +30,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
 
-from functools import partial  # isort: skip
+from functools import cache, partial  # isort: skip
 
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, InvalidWheelFilename, canonicalize_name, parse_wheel_filename
@@ -1857,17 +1857,25 @@ def _local_account_databases() -> bool:
     )
 
 
+@cache
 def _another_login_gets(gid: int, uid: int) -> bool:
     import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     # getgrouplist takes glibc's initgroups path, which also sees members that nss-systemd adds from userdb drop-ins
-    # and systemd-homed records, where getgrgid stops at the files source
-    try:
-        return any(
-            gid in os.getgrouplist(other.pw_name, other.pw_gid) for other in pwd.getpwall() if other.pw_uid != uid
-        )
-    except OSError:
-        return True
+    # and systemd-homed records, where getgrgid stops at the files source; an unreachable systemd source still reports
+    # success, so those members go unseen during such an outage
+    for other in pwd.getpwall():
+        if other.pw_uid == uid:
+            continue
+        # CPython passes the name to getgrouplist as UTF-8, so under another locale encoding it asks about another name
+        if os.fsencode(other.pw_name) != other.pw_name.encode("utf-8", "surrogateescape"):
+            return True
+        try:
+            if gid in os.getgrouplist(other.pw_name, other.pw_gid):
+                return True
+        except ValueError:
+            return True
+    return False
 
 
 def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:

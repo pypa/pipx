@@ -353,7 +353,8 @@ def own_primary_group(  # one keyword per way a group stops being private
     members: tuple[str, ...] = (),
     shared: bool = False,
     supplementary: bool = False,
-    grouplist_error: OSError | None = None,
+    other_name: str = "alice",
+    grouplist_error: UnicodeEncodeError | ValueError | None = None,
     nsswitch: str | None = "passwd: files systemd\ngroup: files systemd\n",
 ) -> None:
     import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
@@ -361,16 +362,26 @@ def own_primary_group(  # one keyword per way a group stops being private
 
     account: Final[pwd.struct_passwd] = pwd.struct_passwd(("me", "x", os.geteuid(), gid, "", "/", "/bin/sh"))
     other_gid: Final[int] = gid if shared else gid + 1
-    other: Final[pwd.struct_passwd] = pwd.struct_passwd(("other", "x", os.geteuid() + 1, other_gid, "", "/", "/bin/sh"))
+    other: Final[pwd.struct_passwd] = pwd.struct_passwd((
+        other_name,
+        "x",
+        os.geteuid() + 1,
+        other_gid,
+        "",
+        "/",
+        "/bin/sh",
+    ))
     mocker.patch("pwd.getpwuid", return_value=account, autospec=True)
     mocker.patch("pwd.getpwall", return_value=[account, other], autospec=True)
     mocker.patch("grp.getgrgid", return_value=grp.struct_group((name, "x", gid, list(members))), autospec=True)
-    mocker.patch(
-        "os.getgrouplist",
-        autospec=True,
-        return_value=[other_gid, gid] if supplementary else [other_gid],
-        side_effect=grouplist_error,
-    )
+
+    def login_groups(user: str, base: int) -> list[int]:
+        if grouplist_error is not None:
+            raise grouplist_error
+        # the current account is always in its own group, so a lookup that does not skip it refuses every group
+        return [base, gid] if user == "me" or (user == other_name and supplementary) else [base]
+
+    mocker.patch("os.getgrouplist", autospec=True, side_effect=login_groups)
 
     def read_nsswitch(path: Path, encoding: str | None = None) -> str:
         if path != Path("/etc/nsswitch.conf"):

@@ -183,19 +183,40 @@ def test_changeable_by_others_refuses_a_shared_group(
 
 
 @ONLY_LINUX
+def test_changeable_by_others_refuses_a_group_another_login_gets(tmp_path: Path, mocker: MockerFixture) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, supplementary=True)
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
 @pytest.mark.parametrize(
-    ("supplementary", "grouplist_error"),
+    "grouplist_error",
     [
-        pytest.param(True, None, id="initgroups-adds-member"),
-        pytest.param(False, OSError(22, "Invalid argument"), id="initgroups-fails"),
+        pytest.param(UnicodeEncodeError("utf-8", "jos\udce9", 3, 4, "surrogates not allowed"), id="undecodable-name"),
+        pytest.param(ValueError("embedded null character"), id="embedded-nul"),
     ],
 )
-def test_changeable_by_others_refuses_a_group_another_login_gets(
-    tmp_path: Path, mocker: MockerFixture, *, supplementary: bool, grouplist_error: OSError | None
+def test_changeable_by_others_refuses_a_group_when_a_login_lookup_fails(
+    tmp_path: Path, mocker: MockerFixture, grouplist_error: UnicodeEncodeError | ValueError
 ) -> None:
     (directory := tmp_path / "pipx").mkdir()
     directory.chmod(0o775)
-    own_primary_group(mocker, directory.stat().st_gid, supplementary=supplementary, grouplist_error=grouplist_error)
+    own_primary_group(mocker, directory.stat().st_gid, grouplist_error=grouplist_error)
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
+def test_changeable_by_others_refuses_a_group_when_the_locale_spells_a_name_differently(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, other_name="jos\u00e9")
+    mocker.patch("os.fsencode", autospec=True, side_effect=lambda name: name.encode("latin-1"))
 
     assert changeable_by_others(directory) == directory
 
