@@ -193,6 +193,24 @@ def test_run_preserves_explicit_app_name(
     assert "'bLaCk.app' executable script not found in package 'black'." in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("windows", "quoted_spec"),
+    [
+        pytest.param(False, "'pycowsay>=0.0.0.1'", id="posix"),
+        pytest.param(True, '"pycowsay>=0.0.0.1"', id="windows"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_run_missing_app_hint_quotes_the_spec(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str], windows: bool, quoted_spec: str
+) -> None:
+    mocker.patch("pipx.commands.run.WINDOWS", windows)
+
+    assert run_pipx_cli(["run", "--spec", "pycowsay>=0.0.0.1", "cowsayy"]) == 1
+
+    assert f" - usage: pipx run --spec {quoted_spec} pycowsay" in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_cache_reuses_venv(caplog: pytest.LogCaptureFixture) -> None:
     run_pipx_cli_exit(["run", "pycowsay", "cowsay", "args"])
@@ -843,11 +861,116 @@ def test_run_passes_python_args_to_script(tmp_path: Path) -> None:
     assert output.read_text(encoding="utf-8") == "2"
 
 
-def test_run_rejects_invalid_python_args(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    ("windows", "python_args"),
+    [
+        pytest.param(True, '"', id="windows-double"),
+        pytest.param(False, '"', id="posix-double"),
+        pytest.param(True, "-X 'dev", id="windows-single"),
+        pytest.param(False, "-X 'dev", id="posix-single"),
+        pytest.param(True, r'-c "print(\" \")"', id="windows-escaped-quote-before-space"),
+    ],
+)
+def test_run_rejects_invalid_python_args(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str], windows: bool, python_args: str
+) -> None:
+    mocker.patch.object(pipx.main, "WINDOWS", windows)
+
     with pytest.raises(SystemExit, match="2"):
-        run_pipx_cli(["run", '--python-args="', "demo"])
+        run_pipx_cli(["run", f"--python-args={python_args}", "demo"])
 
     assert "invalid Python arguments: No closing quotation" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("windows", "python_args", "expected"),
+    [
+        pytest.param(True, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="windows-double"),
+        pytest.param(True, "-c 'a b'", ["-c", "a b"], id="windows-single"),
+        pytest.param(True, '-c ""', ["-c", ""], id="windows-empty-double"),
+        pytest.param(True, "-c ''", ["-c", ""], id="windows-empty-single"),
+        pytest.param(
+            True, r"-X 'pycache_prefix=C:\My Cache'", ["-X", r"pycache_prefix=C:\My Cache"], id="windows-single-path"
+        ),
+        pytest.param(
+            True,
+            r"-X pycache_prefix=C:\Users\O'Brien\cache",
+            ["-X", r"pycache_prefix=C:\Users\O'Brien\cache"],
+            id="windows-apostrophe-in-path",
+        ),
+        pytest.param(
+            True,
+            r"-X pycache_prefix='C:\My Cache'",
+            ["-X", r"pycache_prefix=C:\My Cache"],
+            id="windows-single-quoted-option-value",
+        ),
+        pytest.param(True, r'-c "print(\"x\")"', ["-c", 'print("x")'], id="windows-escaped-double-quote"),
+        pytest.param(
+            True,
+            r'-X "pycache_prefix=C:\My Cache\"',
+            ["-X", "pycache_prefix=C:\\My Cache\\"],
+            id="windows-trailing-backslash",
+        ),
+        pytest.param(
+            True,
+            r'-X "pycache_prefix=C:\a\" -X "foo=C:\b\"',
+            ["-X", "pycache_prefix=C:\\a\\", "-X", "foo=C:\\b\\"],
+            id="windows-trailing-backslash-twice",
+        ),
+        pytest.param(True, r'"a\" b" "c\"', ["a\\", 'b c"'], id="windows-escaped-quote-before-space-closes"),
+        pytest.param(
+            True,
+            r"-X 'pycache_prefix=C:\a b'\sub",
+            ["-X", r"pycache_prefix=C:\a b\sub"],
+            id="windows-single-quote-then-path",
+        ),
+        pytest.param(
+            True,
+            r'-X pycache_prefix=\\"my server"\share',
+            ["-X", r"pycache_prefix=\my server\share"],
+            id="windows-backslash-pairs",
+        ),
+        pytest.param(
+            True,
+            "-X pycache_prefix=C:\\my\u3000dir\t-X\u00a0utf8",
+            ["-X", "pycache_prefix=C:\\my\u3000dir", "-X\u00a0utf8"],
+            id="windows-unicode-space-joins",
+        ),
+        pytest.param(True, "-X dev\r\n", ["-X", "dev"], id="windows-trailing-line-break"),
+        pytest.param(True, "-X dev\n-W error", ["-X", "dev", "-W", "error"], id="windows-newline-separates"),
+        pytest.param(True, "-c print(1=='1')", ["-c", "print(1=='1')"], id="windows-quote-after-equality"),
+        pytest.param(True, "-c print(1!='1')", ["-c", "print(1!='1')"], id="windows-quote-after-inequality"),
+        pytest.param(True, "-c print('b'>='a')", ["-c", "print('b'>='a')"], id="windows-quote-after-comparison"),
+        pytest.param(True, """-c 'print("hi")'""", ["-c", 'print("hi")'], id="windows-double-quotes-in-code"),
+        pytest.param(
+            True,
+            "-W 'ignore:a b':DeprecationWarning -X 'utf8'",
+            ["-W", "ignore:a b:DeprecationWarning", "-X", "utf8"],
+            id="windows-single-quote-continues-word",
+        ),
+        pytest.param(True, "'a'b 'c'", ["ab", "c"], id="windows-single-quote-then-text"),
+        pytest.param(True, "'a'b", ["ab"], id="windows-single-quote-then-text-at-end"),
+        pytest.param(True, 'a="b c"', ["a=b c"], id="windows-double-quoted-value"),
+        pytest.param(True, '"a"b', ["ab"], id="windows-double-quote-then-text"),
+        pytest.param(True, """-c 'print(" ")'""", ["-c", 'print(" ")'], id="windows-double-quote-in-single-quotes"),
+        pytest.param(False, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="posix-double"),
+        pytest.param(False, r"-c print\(1\)", ["-c", "print(1)"], id="posix-backslash-escape"),
+        pytest.param(False, r'-c "print(\"x\")"', ["-c", 'print("x")'], id="posix-escaped-double-quote"),
+        pytest.param(
+            False, r"-X pycache_prefix='/my cache'", ["-X", "pycache_prefix=/my cache"], id="posix-option-value"
+        ),
+    ],
+)
+def test_run_python_args_drop_quotes(
+    mocker: MockerFixture, windows: bool, python_args: str, expected: list[str]
+) -> None:
+    mocker.patch.object(pipx.main, "WINDOWS", windows)
+
+    args: Final[Namespace] = pipx.main.parse_pipx_args(
+        pipx.main.get_command_parser(), ["run", "--python-args", python_args, "demo"]
+    )
+
+    assert args.python_args == expected
 
 
 @pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
@@ -2353,6 +2476,19 @@ def test_run_with_uv_rejects_more_than_one_requirement_per_argument(capsys: pyte
     assert run_pipx_cli(["run", "--backend", "uv", "--with", "helper==1.0,other", "pycowsay"])
 
     assert "Unable to parse package spec: helper==1.0,other" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize("dependency", [pytest.param("", id="empty"), pytest.param("   ", id="blank")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_with_rejects_a_blank_dependency(
+    backend: str, dependency: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, root: Path
+) -> None:
+    monkeypatch.chdir(root)
+
+    assert run_pipx_cli(["run", "--backend", backend, "--with", dependency, "pycowsay"]) == 1
+
+    assert f"Unable to parse package spec: {dependency!r}" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")

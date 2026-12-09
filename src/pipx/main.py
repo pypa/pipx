@@ -39,6 +39,7 @@ __lazy_modules__ = [
 
 import argparse
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -155,6 +156,12 @@ _LOG_NAME: Final[re.Pattern[str]] = re.compile(
     """,
     re.VERBOSE,
 )
+_BACKSLASHES_BEFORE_QUOTE: Final[re.Pattern[str]] = re.compile(r'(\\*)"')
+_SINGLE_QUOTED: Final[re.Pattern[str]] = re.compile(r"'([^']*)'")
+# an option value starts after a lone =, not after a comparison, so -c print(1=='1') keeps its quotes
+_OPTION_VALUE_QUOTE: Final[re.Pattern[str]] = re.compile(r"(?<![=!<>])='")
+# only these separate arguments, so C:\my\u3000dir stays one argument
+_WINDOWS_WORD_SEPARATORS: Final[str] = " \t\r\n"
 
 _VenvCompleter = Callable[[str], list[str]]
 
@@ -1671,10 +1678,60 @@ def _add_run(subparsers: argparse._SubParsersAction, shared_parser: argparse.Arg
 
 def _split_python_args(python_args: str) -> list[str]:
     try:
-        return shlex.split(python_args, posix=not WINDOWS)
+        return _split_shell_words(python_args)
     except ValueError as exc:
         msg = f"invalid Python arguments: {exc}"
         raise argparse.ArgumentTypeError(msg) from exc
+
+
+def _split_shell_words(value: str) -> list[str]:
+    return _split_windows_words(value) if WINDOWS else shlex.split(value)
+
+
+def _split_windows_words(value: str) -> list[str]:
+    words: Final[list[str]] = []
+    index = 0
+    while (index := len(value) - len(value[index:].lstrip(_WINDOWS_WORD_SEPARATORS))) < len(value):
+        word, index = _read_windows_word(value, index)
+        words.append(word)
+    return words
+
+
+def _read_windows_word(value: str, start: int) -> tuple[str, int]:
+    # a single quote opens a quote only where a word or option value starts, so C:\Users\O'Brien keeps its apostrophe
+    parts: Final[list[str]] = []
+    index = start
+    in_quote = False
+    while index < len(value) and (in_quote or value[index] not in _WINDOWS_WORD_SEPARATORS):
+        if backslash_quote := _BACKSLASHES_BEFORE_QUOTE.match(value, index):
+            index = backslash_quote.end()
+            text, in_quote = _windows_quote(
+                len(backslash_quote[1]),
+                in_quote=in_quote,
+                closes_word=in_quote and not value[index : index + 1].strip(_WINDOWS_WORD_SEPARATORS),
+            )
+            parts.append(text)
+        elif not in_quote and value[index] == "'" and (index == start or _OPTION_VALUE_QUOTE.match(value, index - 1)):
+            if not (single_quoted := _SINGLE_QUOTED.match(value, index)):
+                msg = "No closing quotation"
+                raise ValueError(msg)
+            parts.append(single_quoted[1])
+            index = single_quoted.end()
+        else:
+            parts.append(value[index])
+            index += 1
+    if in_quote:
+        msg = "No closing quotation"
+        raise ValueError(msg)
+    return "".join(parts), index
+
+
+def _windows_quote(backslashes: int, *, in_quote: bool, closes_word: bool) -> tuple[str, bool]:
+    if closes_word:
+        # a quote that ends the word closes it, so "C:\My Dir\" keeps its trailing backslash
+        return "\\" * backslashes, False
+    # elsewhere each pair of backslashes is one backslash, and an odd one left over makes the quote literal
+    return "\\" * (backslashes // 2) + ('"' if backslashes % 2 else ""), in_quote ^ (not backslashes % 2)
 
 
 def _cmd_run(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:
@@ -1765,12 +1822,20 @@ def _cmd_runpip(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode:
         from pipx.commands.run_pip import run_pip
 
         pip_args: Final[list[str]] = (
-            shlex.split(args.pipargs[0], posix=not WINDOWS) or args.pipargs
+            _split_runpip_args(args.pipargs[0]) or args.pipargs
             # a lone argument holding whitespace is a quoted command line, as in pipx runpip black "install black"
             if len(args.pipargs) == 1 and any(char.isspace() for char in args.pipargs[0])
             else args.pipargs
         )
         return run_pip(args.package, venv_dir, pip_args, verbose=ctx.verbose)
+
+
+def _split_runpip_args(value: str) -> list[str]:
+    try:
+        return _split_shell_words(value)
+    except ValueError as exc:
+        msg = f"invalid pip arguments: {exc}"
+        raise PipxError(msg) from exc
 
 
 def _add_ensurepath(subparsers: argparse._SubParsersAction, shared_parser: argparse.ArgumentParser) -> None:
@@ -1978,13 +2043,8 @@ def _setup(args: argparse.Namespace) -> None:
             mkdir(CTX.venv_cache)
             mkdir(CTX.standalone_python_cachedir)
         except PermissionError as error:
-            fix: Final[str] = (
-                "run pipx with sudo, or point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable"
-                " directories"
-                if is_global
-                else "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories"
-            )
-            msg = f"Cannot create {error.filename}: permission denied; {fix}."
+            fix = _unwritable_home_fix(error, is_global=is_global)
+            msg = f"Cannot create {error.filename}: {error.strerror or error}; {fix}."
             # wrapping would split a long path across lines
             raise PipxError(msg, wrap_message=False) from error
 
@@ -2017,6 +2077,23 @@ def _setup(args: argparse.Namespace) -> None:
                 subsequent_indent=" " * 4,
             )
         )
+
+
+def _unwritable_home_fix(error: PermissionError, *, is_global: bool) -> str:
+    if not is_global:
+        return "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories"
+    folders: Final[str] = "point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable directories"
+    # root can fix a refused access, but not a folder the system forbids changing (EPERM), such as an immutable one
+    if error.errno != errno.EACCES:
+        return folders
+    # sudo resets the environment, so the global folders a user picked have to be carried over for pipx to create them
+    kept: Final[str] = ",".join(
+        name
+        for name in ("PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR", "PIPX_GLOBAL_MAN_DIR", "PIPX_GLOBAL_COMPLETION_DIR")
+        if os.environ.get(name)
+    )
+    sudo: Final[str] = f"sudo --preserve-env={kept}" if kept else "sudo"
+    return f"run pipx with {sudo}, or {folders}"
 
 
 def _validate_environment_variables() -> None:

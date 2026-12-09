@@ -275,3 +275,17 @@ def test_cursor_control_targets_the_stderr_console(
     cursor_control()
 
     get_std_handle.assert_called_once_with(-12)
+
+
+def test_animate_leaves_a_redirected_stdout_alone(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipx.animate, "STDERR_IS_TTY", True)
+    monkeypatch.setenv("COLUMNS", "80")
+
+    with pipx.animate.animate("message", do_animation=True):
+        pass
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err.endswith(f"\r{CLEAR_LINE}")) == ("", True)
