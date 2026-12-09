@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
+import pipx.main
 from harness import (
     SKIP_IF_WINDOWS,
     app_name,
@@ -41,6 +42,27 @@ if TYPE_CHECKING:
 def test_runpip(scope_args: list[str], pip_command: str) -> None:
     assert not run_pipx_cli(["install", *scope_args, "pycowsay"])
     assert not run_pipx_cli(["runpip", *scope_args, "pycowsay", pip_command])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_drops_quotes_on_windows(mocker: MockerFixture, capfd: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capfd.readouterr()
+    mocker.patch.object(pipx.main, "WINDOWS", True)
+
+    assert not run_pipx_cli(["runpip", "pycowsay", "list --format 'freeze'"])
+
+    assert "pycowsay==" in capfd.readouterr().out
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_rejects_unclosed_quote(capfd: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capfd.readouterr()
+
+    assert run_pipx_cli(["runpip", "pycowsay", "list --format 'freeze"]) == 1
+
+    assert "invalid pip arguments: No closing quotation" in capfd.readouterr().err
 
 
 @pytest.mark.parametrize(

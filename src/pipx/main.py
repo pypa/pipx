@@ -1670,18 +1670,22 @@ def _add_run(subparsers: argparse._SubParsersAction, shared_parser: argparse.Arg
 
 
 def _split_python_args(python_args: str) -> list[str]:
-    lexer: Final[shlex.shlex] = shlex.shlex(python_args, posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    if WINDOWS:
-        # as for --pip-args, posix=False would hand Python the quotes inside each token; dropping escapes instead keeps
-        # the backslash a path separator
-        lexer.escape = ""
     try:
-        return list(lexer)
+        return _split_shell_words(python_args)
     except ValueError as exc:
         msg = f"invalid Python arguments: {exc}"
         raise argparse.ArgumentTypeError(msg) from exc
+
+
+def _split_shell_words(value: str) -> list[str]:
+    lexer: Final[shlex.shlex] = shlex.shlex(value, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if WINDOWS:
+        # posix=False leaves the quotes inside each token, and pip or Python then reads them as part of the value; posix
+        # quoting without escapes keeps the backslash a path separator instead
+        lexer.escape = ""
+    return list(lexer)
 
 
 def _cmd_run(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:
@@ -1772,7 +1776,7 @@ def _cmd_runpip(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode:
         from pipx.commands.run_pip import run_pip
 
         pip_args: Final[list[str]] = (
-            shlex.split(args.pipargs[0], posix=not WINDOWS) or args.pipargs
+            _split_pip_args(args.pipargs[0]) or args.pipargs
             # a lone argument holding whitespace is a quoted command line, as in pipx runpip black "install black"
             if len(args.pipargs) == 1 and any(char.isspace() for char in args.pipargs[0])
             else args.pipargs
@@ -2313,15 +2317,8 @@ def _split_pip_args(value: str) -> list[str]:
     # belongs to one argument, as in --find-links '/tmp/foo bar'
     if len(value) > 1 and value[0] == "'" and value.find("'", 1) == len(value) - 1:
         value = value[1:-1]
-    lexer: Final[shlex.shlex] = shlex.shlex(value, posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    if WINDOWS:
-        # posix=False leaves the quotes inside each token and pip then reads them as part of the path; posix quoting
-        # without escapes keeps the backslash a path separator instead
-        lexer.escape = ""
     try:
-        return list(lexer)
+        return _split_shell_words(value)
     except ValueError as exc:
         msg = f"invalid pip arguments: {exc}"
         raise PipxError(msg) from exc
