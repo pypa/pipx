@@ -114,7 +114,6 @@ class _Spinner:
 
 def _clear_line() -> None:
     sys.stderr.write(f"\r{CLEAR_LINE}")
-    sys.stdout.write(f"\r{CLEAR_LINE}")
 
 
 def hide_cursor() -> None:
