@@ -416,14 +416,22 @@ def test_get_pip_args_quoting(mocker: MockerFixture, windows: bool, pip_args: st
         pytest.param(
             r"--find-links=C:\Users\O'Brien\wheels", [r"--find-links=C:\Users\O'Brien\wheels"], id="apostrophe"
         ),
+        pytest.param(r"--find-links='C:\My Dir'", [r"--find-links=C:\My Dir"], id="quoted-option-value"),
+        pytest.param(
+            r"--find-links='C:\My Dir' --pre", [r"--find-links=C:\My Dir", "--pre"], id="quoted-option-value-then-flag"
+        ),
         pytest.param(
             r"--find-links='C:\Users\O'Brien\wheels' --pre",
             [r"--find-links=C:\Users\O'Brien\wheels", "--pre"],
             id="quoted-option-value-with-apostrophe",
         ),
+        pytest.param(r'--find-links "C:\My Dir\"', ["--find-links", "C:\\My Dir\\"], id="trailing-backslash"),
+        pytest.param(r'--find-links "C:\a\"b c"', ["--find-links", 'C:\\a"b c'], id="escaped-quote-inside"),
+        pytest.param("--find-links 'C:/a b'", ["--find-links", "C:/a b"], id="single-quoted-word"),
+        pytest.param('--find-links "C:/a b"', ["--find-links", "C:/a b"], id="double-quoted-word"),
     ],
 )
-def test_get_pip_args_keeps_windows_path_separator(mocker: MockerFixture, pip_args: str, expected: list[str]) -> None:
+def test_get_pip_args_splits_windows_command_line(mocker: MockerFixture, pip_args: str, expected: list[str]) -> None:
     mocker.patch.object(main, "WINDOWS", True)
 
     assert get_pip_args(argparse.Namespace(pip_args=pip_args)) == expected
@@ -435,9 +443,16 @@ def test_get_pip_args_honours_posix_escape(mocker: MockerFixture) -> None:
     assert get_pip_args(argparse.Namespace(pip_args="--find-links /opt/foo\\ bar")) == ["--find-links", "/opt/foo bar"]
 
 
-def test_get_pip_args_rejects_unclosed_quote() -> None:
+@pytest.mark.parametrize("windows", [pytest.param(True, id="windows"), pytest.param(False, id="posix")])
+@pytest.mark.parametrize(
+    "pip_args",
+    [pytest.param("--find-links '/opt/foo bar", id="single"), pytest.param('--find-links "/opt/foo bar', id="double")],
+)
+def test_get_pip_args_rejects_unclosed_quote(mocker: MockerFixture, windows: bool, pip_args: str) -> None:
+    mocker.patch.object(main, "WINDOWS", windows)
+
     with pytest.raises(PipxError, match="invalid pip arguments: No closing quotation"):
-        get_pip_args(argparse.Namespace(pip_args="--find-links '/opt/foo bar"))
+        get_pip_args(argparse.Namespace(pip_args=pip_args))
 
 
 def test_get_pip_args_forwards_index_url() -> None:

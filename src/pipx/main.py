@@ -1693,17 +1693,17 @@ def _split_windows_words(value: str) -> list[str]:
 
 
 def _read_windows_word(value: str, start: int) -> tuple[str, int]:
-    # each pair of backslashes before a double quote is one backslash, and an odd one left over makes the quote literal;
     # a single quote opens a quote only where a word or option value starts, so C:\Users\O'Brien keeps its apostrophe
     parts: Final[list[str]] = []
     index = start
     in_quote = False
     while index < len(value) and (in_quote or not value[index].isspace()):
         if backslash_quote := _BACKSLASHES_BEFORE_QUOTE.match(value, index):
-            backslashes = len(backslash_quote[1])
-            parts.append("\\" * (backslashes // 2) + ('"' if backslashes % 2 else ""))
-            in_quote ^= not backslashes % 2
             index = backslash_quote.end()
+            text, in_quote = _windows_quote(
+                len(backslash_quote[1]), in_quote=in_quote, ends_word=not value[index : index + 1].strip()
+            )
+            parts.append(text)
         elif not in_quote and value[index] == "'" and (index == start or value[index - 1] == "="):
             if not (single_quoted := _SINGLE_QUOTED.match(value, index)):
                 msg = "No closing quotation"
@@ -1717,6 +1717,14 @@ def _read_windows_word(value: str, start: int) -> tuple[str, int]:
         msg = "No closing quotation"
         raise ValueError(msg)
     return "".join(parts), index
+
+
+def _windows_quote(backslashes: int, *, in_quote: bool, ends_word: bool) -> tuple[str, bool]:
+    if in_quote and ends_word:
+        # a quote that ends the word closes it, so "C:\My Dir\" keeps its trailing backslash
+        return "\\" * backslashes, False
+    # elsewhere each pair of backslashes is one backslash, and an odd one left over makes the quote literal
+    return "\\" * (backslashes // 2) + ('"' if backslashes % 2 else ""), in_quote ^ (not backslashes % 2)
 
 
 def _cmd_run(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:

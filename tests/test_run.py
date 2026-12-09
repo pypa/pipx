@@ -843,9 +843,15 @@ def test_run_passes_python_args_to_script(tmp_path: Path) -> None:
     assert output.read_text(encoding="utf-8") == "2"
 
 
-def test_run_rejects_invalid_python_args(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("windows", [pytest.param(True, id="windows"), pytest.param(False, id="posix")])
+@pytest.mark.parametrize("python_args", [pytest.param('"', id="double"), pytest.param("-X 'dev", id="single")])
+def test_run_rejects_invalid_python_args(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str], windows: bool, python_args: str
+) -> None:
+    mocker.patch.object(pipx.main, "WINDOWS", windows)
+
     with pytest.raises(SystemExit, match="2"):
-        run_pipx_cli(["run", '--python-args="', "demo"])
+        run_pipx_cli(["run", f"--python-args={python_args}", "demo"])
 
     assert "invalid Python arguments: No closing quotation" in capsys.readouterr().err
 
@@ -854,6 +860,9 @@ def test_run_rejects_invalid_python_args(capsys: pytest.CaptureFixture[str]) -> 
     ("windows", "python_args", "expected"),
     [
         pytest.param(True, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="windows-double"),
+        pytest.param(True, "-c 'a b'", ["-c", "a b"], id="windows-single"),
+        pytest.param(True, '-c ""', ["-c", ""], id="windows-empty-double"),
+        pytest.param(True, "-c ''", ["-c", ""], id="windows-empty-single"),
         pytest.param(
             True, r"-X 'pycache_prefix=C:\My Cache'", ["-X", r"pycache_prefix=C:\My Cache"], id="windows-single-path"
         ),
@@ -863,14 +872,25 @@ def test_run_rejects_invalid_python_args(capsys: pytest.CaptureFixture[str]) -> 
             ["-X", r"pycache_prefix=C:\Users\O'Brien\cache"],
             id="windows-apostrophe-in-path",
         ),
+        pytest.param(
+            True,
+            r"-X pycache_prefix='C:\My Cache'",
+            ["-X", r"pycache_prefix=C:\My Cache"],
+            id="windows-single-quoted-option-value",
+        ),
         pytest.param(True, r'-c "print(\"x\")"', ["-c", 'print("x")'], id="windows-escaped-double-quote"),
         pytest.param(
             True,
-            r'-X "pycache_prefix=C:\cache\\"',
-            ["-X", "pycache_prefix=C:\\cache\\"],
+            r'-X "pycache_prefix=C:\My Cache\"',
+            ["-X", "pycache_prefix=C:\\My Cache\\"],
             id="windows-trailing-backslash",
         ),
         pytest.param(False, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="posix-double"),
+        pytest.param(False, r"-c print\(1\)", ["-c", "print(1)"], id="posix-backslash-escape"),
+        pytest.param(False, r'-c "print(\"x\")"', ["-c", 'print("x")'], id="posix-escaped-double-quote"),
+        pytest.param(
+            False, r"-X pycache_prefix='/my cache'", ["-X", "pycache_prefix=/my cache"], id="posix-option-value"
+        ),
     ],
 )
 def test_run_python_args_drop_quotes(
