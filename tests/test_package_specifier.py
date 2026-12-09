@@ -135,19 +135,12 @@ def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: Moc
         pytest.param((), "passwd: files\ngroup: files\nhosts: files dns", id="unterminated-other-line"),
     ],
 )
-@pytest.mark.parametrize(
-    "memberships",
-    [
-        pytest.param((), id="no-userdb-drop-in"),
-        pytest.param(("me:me.membership", "other:wheel.membership", "other:me.user"), id="userdb-unrelated"),
-    ],
-)
 def test_changeable_by_others_trusts_a_per_user_group(
-    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...], nsswitch: str, memberships: tuple[str, ...]
+    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...], nsswitch: str
 ) -> None:
     (directory := tmp_path / "pipx").mkdir()
     directory.chmod(0o775)
-    own_primary_group(mocker, directory.stat().st_gid, members=members, nsswitch=nsswitch, memberships=memberships)
+    own_primary_group(mocker, directory.stat().st_gid, members=members, nsswitch=nsswitch)
 
     assert changeable_by_others(directory) is None
 
@@ -191,18 +184,18 @@ def test_changeable_by_others_refuses_a_shared_group(
 
 @ONLY_LINUX
 @pytest.mark.parametrize(
-    "memberships",
+    ("supplementary", "grouplist_error"),
     [
-        pytest.param(("other:me.membership",), id="userdb-adds-member"),
-        pytest.param(PermissionError(13, "Permission denied"), id="userdb-unreadable"),
+        pytest.param(True, None, id="initgroups-adds-member"),
+        pytest.param(False, OSError(22, "Invalid argument"), id="initgroups-fails"),
     ],
 )
-def test_changeable_by_others_refuses_a_group_userdb_can_widen(
-    tmp_path: Path, mocker: MockerFixture, memberships: tuple[str, ...] | OSError
+def test_changeable_by_others_refuses_a_group_another_login_gets(
+    tmp_path: Path, mocker: MockerFixture, *, supplementary: bool, grouplist_error: OSError | None
 ) -> None:
     (directory := tmp_path / "pipx").mkdir()
     directory.chmod(0o775)
-    own_primary_group(mocker, directory.stat().st_gid, memberships=memberships)
+    own_primary_group(mocker, directory.stat().st_gid, supplementary=supplementary, grouplist_error=grouplist_error)
 
     assert changeable_by_others(directory) == directory
 

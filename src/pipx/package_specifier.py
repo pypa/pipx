@@ -874,6 +874,18 @@ def validate_private_script_options(pip_args: list[str]) -> None:
         raise PipxError(msg)
 
 
+def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
+    argument: _PipArgument, options: frozenset[str]
+) -> bool:
+    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
+    return argument.name in options or (
+        argument.value is not None
+        and argument.name.startswith("--")
+        and _long_option_name(argument.name) is None
+        and bool(_prefixed_options(argument.name, options))
+    )
+
+
 def preserve_editable_install(
     pip_args: list[str],
     recorded_pip_args: list[str],
@@ -946,18 +958,6 @@ def recordable_pip_args(pip_args: list[str]) -> list[str]:
 
 def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
     return [argument for argument in arguments if not _may_name(argument, _PIP_ONE_SHOT_OPTIONS)]
-
-
-def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
-    argument: _PipArgument, options: frozenset[str]
-) -> bool:
-    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
-    )
 
 
 def without_requirements(pip_args: list[str]) -> list[str]:
@@ -1826,8 +1826,7 @@ def private_group(location: Path, gid: int) -> bool:
         and account.pw_gid == gid
         and set(group.gr_mem) <= {account.pw_name}
         and _local_account_databases()
-        and all(other.pw_gid != gid or other.pw_uid == account.pw_uid for other in pwd.getpwall())
-        and not _userdb_adds_member(group.gr_name, account.pw_name)
+        and not _another_login_gets(gid, account.pw_uid)
     ):
         return False
     try:
@@ -1858,21 +1857,17 @@ def _local_account_databases() -> bool:
     )
 
 
-def _userdb_adds_member(group: str, user: str) -> bool:
-    # nss-systemd makes every <user>:<group>.membership drop-in a member (nss-systemd(8)); systemd-homed and userdb
-    # user records can also list groups in memberOf, which pipx cannot read, so that gap needs an administrator
-    for directory in ("/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/local/lib/userdb", "/usr/lib/userdb"):
-        try:
-            names = [entry.name for entry in Path(directory).iterdir()]
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return True
-        for name in names:
-            member, separator, member_group = name.removesuffix(".membership").partition(":")
-            if name.endswith(".membership") and separator and member_group == group and member != user:
-                return True
-    return False
+def _another_login_gets(gid: int, uid: int) -> bool:
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    # getgrouplist takes glibc's initgroups path, which also sees members that nss-systemd adds from userdb drop-ins
+    # and systemd-homed records, where getgrgid stops at the files source
+    try:
+        return any(
+            gid in os.getgrouplist(other.pw_name, other.pw_gid) for other in pwd.getpwall() if other.pw_uid != uid
+        )
+    except OSError:
+        return True
 
 
 def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:

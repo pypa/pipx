@@ -26,7 +26,7 @@ from pipx.util import get_venv_paths
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
 
     from pytest_mock import MockerFixture
 
@@ -345,24 +345,32 @@ class _SetOnLogMatch(logging.Handler):
             self._logged.set()
 
 
-def own_primary_group(
+def own_primary_group(  # one keyword per way a group stops being private
     mocker: MockerFixture,
     gid: int,
     *,
     name: str = "me",
     members: tuple[str, ...] = (),
     shared: bool = False,
+    supplementary: bool = False,
+    grouplist_error: OSError | None = None,
     nsswitch: str | None = "passwd: files systemd\ngroup: files systemd\n",
-    memberships: tuple[str, ...] | OSError = (),
 ) -> None:
     import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
     import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     account: Final[pwd.struct_passwd] = pwd.struct_passwd(("me", "x", os.geteuid(), gid, "", "/", "/bin/sh"))
-    other: Final[pwd.struct_passwd] = pwd.struct_passwd(("other", "x", os.geteuid() + 1, gid, "", "/", "/bin/sh"))
+    other_gid: Final[int] = gid if shared else gid + 1
+    other: Final[pwd.struct_passwd] = pwd.struct_passwd(("other", "x", os.geteuid() + 1, other_gid, "", "/", "/bin/sh"))
     mocker.patch("pwd.getpwuid", return_value=account, autospec=True)
-    mocker.patch("pwd.getpwall", return_value=[account, other] if shared else [account], autospec=True)
+    mocker.patch("pwd.getpwall", return_value=[account, other], autospec=True)
     mocker.patch("grp.getgrgid", return_value=grp.struct_group((name, "x", gid, list(members))), autospec=True)
+    mocker.patch(
+        "os.getgrouplist",
+        autospec=True,
+        return_value=[other_gid, gid] if supplementary else [other_gid],
+        side_effect=grouplist_error,
+    )
 
     def read_nsswitch(path: Path, encoding: str | None = None) -> str:
         if path != Path("/etc/nsswitch.conf"):
@@ -373,18 +381,6 @@ def own_primary_group(
         return nsswitch
 
     mocker.patch.object(Path, "read_text", autospec=True, side_effect=read_nsswitch)
-
-    def list_userdb(path: Path) -> Iterator[Path]:
-        if path.name != "userdb":
-            with os.scandir(path) as entries:
-                return iter([Path(entry.path) for entry in entries])
-        if path != Path("/etc/userdb"):
-            raise FileNotFoundError(path)
-        if isinstance(memberships, OSError):
-            raise memberships
-        return iter([path / name for name in memberships])
-
-    mocker.patch.object(Path, "iterdir", autospec=True, side_effect=list_userdb)
 
 
 ONLY_LINUX: Final[pytest.MarkDecorator] = pytest.mark.skipif(
