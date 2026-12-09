@@ -157,8 +157,10 @@ _LOG_NAME: Final[re.Pattern[str]] = re.compile(
 )
 _BACKSLASHES_BEFORE_QUOTE: Final[re.Pattern[str]] = re.compile(r'(\\*)"')
 _SINGLE_QUOTED: Final[re.Pattern[str]] = re.compile(r"'([^']*)'")
-# CommandLineToArgvW separates arguments only on spaces and tabs, so C:\my\u3000dir stays one argument
-_WINDOWS_WORD_SEPARATORS: Final[str] = " \t"
+# an option value starts after a lone =, not after a comparison, so -c print(1=='1') keeps its quotes
+_OPTION_VALUE_QUOTE: Final[re.Pattern[str]] = re.compile(r"(?<![=!<>])='")
+# only these separate arguments, so C:\my\u3000dir stays one argument
+_WINDOWS_WORD_SEPARATORS: Final[str] = " \t\r\n"
 
 _VenvCompleter = Callable[[str], list[str]]
 
@@ -1708,7 +1710,7 @@ def _read_windows_word(value: str, start: int) -> tuple[str, int]:
                 closes_word=in_quote and not value[index : index + 1].strip(_WINDOWS_WORD_SEPARATORS),
             )
             parts.append(text)
-        elif not in_quote and value[index] == "'" and (index == start or value[index - 1] == "="):
+        elif not in_quote and value[index] == "'" and (index == start or _OPTION_VALUE_QUOTE.match(value, index - 1)):
             if not (single_quoted := _SINGLE_QUOTED.match(value, index)):
                 msg = "No closing quotation"
                 raise ValueError(msg)
