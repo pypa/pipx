@@ -346,9 +346,9 @@ def test_ensurepath_cli_global_reports_unusable_configuration(
     [pytest.param(0, False, "read", id="unreadable"), pytest.param(0o444, True, "write", id="read-only")],
 )
 @pytest.mark.parametrize(
-    ("bin_dir", "sudo"),
+    ("custom_bin_dir", "sudo"),
     [
-        pytest.param("/usr/local/bin", "sudo", id="default-bin-dir"),
+        pytest.param("", "sudo", id="default-bin-dir"),
         pytest.param("/opt/pipx/bin", "sudo --preserve-env=PIPX_GLOBAL_BIN_DIR", id="custom-bin-dir"),
     ],
 )
@@ -362,13 +362,14 @@ def test_ensure_pipx_paths_global_suggests_sudo_when_refused(
     file_mode: int,
     force: bool,
     action: str,
-    bin_dir: str,
+    custom_bin_dir: str,
     sudo: str,
 ) -> None:
     (config_file := tmp_path / "pipx.sh").write_text("", encoding="utf-8")
     config_file.chmod(file_mode)
     mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", config_file)
-    monkeypatch.setattr(type(CTX), "bin_dir", property(lambda _self: Path(bin_dir)))
+    monkeypatch.setattr(type(CTX), "bin_dir", property(lambda _self: Path("/opt/pipx/bin")))
+    monkeypatch.setenv("PIPX_GLOBAL_BIN_DIR", custom_bin_dir)
 
     with pytest.raises(PipxError) as error:
         ensure_path_module.ensure_pipx_paths(
@@ -377,19 +378,20 @@ def test_ensure_pipx_paths_global_suggests_sudo_when_refused(
 
     assert str(error.value) == (
         f"Cannot {action} the system PATH configuration at {config_file}: Permission denied. Run pipx with {sudo}, or "
-        f"add {bin_dir} to PATH yourself."
+        "add /opt/pipx/bin to PATH yourself."
     )
 
 
 @_SKIP_GLOBAL_ON_WINDOWS
-def test_ensure_pipx_paths_global_reports_mode_change_refused(
+def test_ensure_pipx_paths_global_skips_sudo_for_an_immutable_file(
     monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
     config_file: Final[Path] = tmp_path / "pipx.sh"
     mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", config_file)
     monkeypatch.setattr(type(CTX), "bin_dir", property(lambda _self: Path("/opt/pipx/bin")))
+    # chattr +i refuses the write with EPERM even for root
     mocker.patch.object(
-        Path, "chmod", autospec=True, side_effect=PermissionError(errno.EPERM, "Operation not permitted")
+        Path, "write_text", autospec=True, side_effect=PermissionError(errno.EPERM, "Operation not permitted")
     )
 
     with pytest.raises(PipxError) as error:
@@ -397,10 +399,48 @@ def test_ensure_pipx_paths_global_reports_mode_change_refused(
             force=False, prepend=False, all_shells=False, dry_run=False, is_global=True
         )
 
-    assert (str(error.value), config_file.exists()) == (
+    assert str(error.value) == (
+        f"Cannot write the system PATH configuration at {config_file}: Operation not permitted. Add /opt/pipx/bin to "
+        "PATH yourself."
+    )
+
+
+@pytest.fixture
+def refused_mode_change(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+) -> Path:
+    (config_file := tmp_path / "pipx.sh").write_text("", encoding="utf-8")
+    config_file.chmod(request.param)
+    mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", config_file)
+    monkeypatch.setattr(type(CTX), "bin_dir", property(lambda _self: Path("/opt/pipx/bin")))
+    # a file another account owns takes the write but not the mode change
+    mocker.patch.object(
+        Path, "chmod", autospec=True, side_effect=PermissionError(errno.EPERM, "Operation not permitted")
+    )
+    return config_file
+
+
+@_SKIP_GLOBAL_ON_WINDOWS
+@pytest.mark.parametrize("refused_mode_change", [pytest.param(0o600, id="owner-only")], indirect=True)
+def test_ensure_pipx_paths_global_reports_file_others_cannot_read(refused_mode_change: Path) -> None:
+    with pytest.raises(PipxError) as error:
+        ensure_path_module.ensure_pipx_paths(force=True, prepend=False, all_shells=False, dry_run=False, is_global=True)
+
+    assert (str(error.value), "/opt/pipx/bin" in refused_mode_change.read_text(encoding="utf-8")) == (
         (
-            f"Wrote /opt/pipx/bin to the system PATH configuration at {config_file}, but cannot make it readable by "
-            f"every user: Operation not permitted. Run chmod 644 {config_file} as its owner."
+            f"Wrote /opt/pipx/bin to the system PATH configuration at {refused_mode_change}, but cannot let other "
+            f"users read it: Operation not permitted. Run chmod 644 {refused_mode_change} as its owner."
         ),
         True,
     )
+
+
+@_SKIP_GLOBAL_ON_WINDOWS
+@pytest.mark.parametrize("refused_mode_change", [pytest.param(0o666, id="world-writable")], indirect=True)
+def test_ensure_pipx_paths_global_accepts_file_everyone_can_read(refused_mode_change: Path) -> None:
+    assert (
+        ensure_path_module.ensure_pipx_paths(
+            force=True, prepend=False, all_shells=False, dry_run=False, is_global=True
+        ),
+        "/opt/pipx/bin" in refused_mode_change.read_text(encoding="utf-8"),
+    ) == (EXIT_CODE_OK, True)
