@@ -125,13 +125,22 @@ def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: Moc
 
 
 @ONLY_LINUX
-@pytest.mark.parametrize("members", [pytest.param((), id="unlisted"), pytest.param(("me",), id="listed-self")])
+@pytest.mark.parametrize(
+    ("members", "nsswitch"),
+    [
+        pytest.param((), "passwd: files systemd\ngroup: files systemd\n", id="unlisted"),
+        pytest.param(("me",), "passwd: files systemd\ngroup: files systemd\n", id="listed-self"),
+        pytest.param((), "passwd:files\ngroup files\ninitgroups: files\n", id="glibc-separators"),
+        pytest.param((), "passwd: files\ngroup: sss\ngroup: files\n", id="last-line-wins"),
+        pytest.param((), "passwd: files\ngroup: files\nhosts: files dns", id="unterminated-other-line"),
+    ],
+)
 def test_changeable_by_others_trusts_a_per_user_group(
-    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...]
+    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...], nsswitch: str
 ) -> None:
     (directory := tmp_path / "pipx").mkdir()
     directory.chmod(0o775)
-    own_primary_group(mocker, directory.stat().st_gid, members=members)
+    own_primary_group(mocker, directory.stat().st_gid, members=members, nsswitch=nsswitch)
 
     assert changeable_by_others(directory) is None
 
@@ -151,6 +160,9 @@ _LOCAL_ACCOUNTS: Final[str] = "passwd: files systemd\ngroup: files systemd\n"
         pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files [SUCCESS=merge] sss\n", id="merged-group"),
         pytest.param(0o775, "me", (), False, "passwd: files\n", id="group-source-unset"),
         pytest.param(0o775, "me", (), False, None, id="nsswitch-missing"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files\ngroup: sss\n", id="last-line-sss"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files", id="unterminated-group"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files\ninitgroups: sss\n", id="initgroups-sss"),
     ],
 )
 def test_changeable_by_others_refuses_a_shared_group(
@@ -238,6 +250,14 @@ def test_write_access_fix_quotes_the_location(tmp_path: Path, name: str, mode: i
 )
 def test_write_access_fix_skips_what_chmod_cannot_fix(tmp_path: Path, locate: Callable[[Path], Path]) -> None:
     assert write_access_fix(locate(tmp_path)) is None
+
+
+@SKIP_IF_WINDOWS
+def test_write_access_fix_skips_a_symlink(tmp_path: Path) -> None:
+    (link := tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(link)
+
+    assert write_access_fix(link) is None
 
 
 @SKIP_IF_WINDOWS

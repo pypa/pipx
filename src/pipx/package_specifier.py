@@ -50,6 +50,15 @@ if TYPE_CHECKING:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _INDEX_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]+")
+_NSSWITCH_ENTRY: Final[re.Pattern[str]] = re.compile(
+    r"""
+    \s*                      # leading blanks
+    (?P<database>[^\s:]+)    # database name, which glibc ends at the first blank or colon
+    [\s:]                    # the one separator glibc consumes
+    (?P<services>.*)         # sources and actions
+    """,
+    re.VERBOSE,
+)
 _LOCAL_FILE_URL_PREFIX: Final[re.Pattern[str]] = re.compile(
     r"""
     file:                      # local file scheme
@@ -1836,11 +1845,15 @@ def _local_account_databases() -> bool:
     except (OSError, UnicodeDecodeError):
         return False
     sources: Final[dict[str, list[str]]] = {}
-    for line in configuration.splitlines():
-        database, _, services = line.partition("#")[0].partition(":")
-        sources[database.strip()] = services.split()
-    return all(
-        database in sources and set(sources[database]) <= {"files", "systemd"} for database in ("passwd", "group")
+    # glibc reads only newline-terminated lines and lets the last line for a database win
+    for line in configuration.split("\n")[:-1]:
+        if entry := _NSSWITCH_ENTRY.match(line.partition("#")[0]):
+            sources[entry["database"]] = entry["services"].split()
+    # initgroups resolves the groups a login gets, so its sources must be local too when it is set
+    return {"passwd", "group"} <= sources.keys() and all(
+        set(services) <= {"files", "systemd"}
+        for database, services in sources.items()
+        if database in {"passwd", "group", "initgroups"}
     )
 
 
@@ -2037,14 +2050,18 @@ def write_access_fix(location: Path) -> str | None:
     """Return the command that takes group and other write access away from a location the current account owns.
 
     :param location: the location another account can change.
-    :returns: the shell command, or None when the location is missing, unreadable, owned by another account, or
-        changeable for another reason.
+    :returns: the shell command, or None when the location is missing, unreadable, a symlink, owned by another
+        account, or changeable for another reason.
     """
     try:
         status: Final[os.stat_result] = location.lstat()
     except OSError:
         return None
-    if status.st_uid != os.geteuid() or not status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    if (
+        stat.S_ISLNK(status.st_mode)
+        or status.st_uid != os.geteuid()
+        or not status.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
         return None
     return f"chmod g-w,o-w {shlex.quote(str(location))}"
 
