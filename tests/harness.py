@@ -11,6 +11,7 @@ import sysconfig
 import threading
 import zipfile
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, TypedDict
 
 import pytest
@@ -26,7 +27,6 @@ from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture
 
@@ -346,7 +346,13 @@ class _SetOnLogMatch(logging.Handler):
 
 
 def own_primary_group(
-    mocker: MockerFixture, gid: int, *, name: str = "me", members: tuple[str, ...] = (), shared: bool = False
+    mocker: MockerFixture,
+    gid: int,
+    *,
+    name: str = "me",
+    members: tuple[str, ...] = (),
+    shared: bool = False,
+    nsswitch: str | None = "passwd: files systemd\ngroup: files systemd\n",
 ) -> None:
     import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
     import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
@@ -356,6 +362,21 @@ def own_primary_group(
     mocker.patch("pwd.getpwuid", return_value=account, autospec=True)
     mocker.patch("pwd.getpwall", return_value=[account, other] if shared else [account], autospec=True)
     mocker.patch("grp.getgrgid", return_value=grp.struct_group((name, "x", gid, list(members))), autospec=True)
+
+    def read_nsswitch(path: Path, encoding: str | None = None) -> str:
+        if path != Path("/etc/nsswitch.conf"):
+            with path.open(encoding=encoding) as stream:
+                return stream.read()
+        if nsswitch is None:
+            raise FileNotFoundError(path)
+        return nsswitch
+
+    mocker.patch.object(Path, "read_text", autospec=True, side_effect=read_nsswitch)
+
+
+ONLY_LINUX: Final[pytest.MarkDecorator] = pytest.mark.skipif(
+    sys.platform != "linux", reason="pipx trusts a per-user group only on Linux"
+)
 
 
 def hold_first_venv_until_others_start(
@@ -373,6 +394,7 @@ def hold_first_venv_until_others_start(
 
 __all__ = [
     "LEGACY_MAIN_PACKAGE",
+    "ONLY_LINUX",
     "PACKAGE_CACHE_DIR_NAME",
     "PIPX_METADATA_LEGACY_VERSIONS",
     "SKIP_IF_WINDOWS",

@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import errno
 import os
 import re
+import shlex
+import shutil
+import stat
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, own_primary_group
+from harness import ONLY_LINUX, SKIP_IF_WINDOWS, own_primary_group
 from pipx import package_specifier
 from pipx.backends import PIP, UV
 from pipx.package_specifier import (
     absolute_pip_index_paths,
     add_extras,
+    changeable_advice,
     changeable_by_others,
     changeable_recorded_source,
     extract_index_connection_options,
@@ -39,6 +45,7 @@ from pipx.package_specifier import (
     wheel_project_name,
     with_editable_pip_args,
     with_installer_options,
+    write_access_fix,
 )
 from pipx.util import PipxError
 
@@ -117,7 +124,7 @@ def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: Moc
     assert list(traversal.spy_return) == []
 
 
-@SKIP_IF_WINDOWS
+@ONLY_LINUX
 @pytest.mark.parametrize("members", [pytest.param((), id="unlisted"), pytest.param(("me",), id="listed-self")])
 def test_changeable_by_others_trusts_a_per_user_group(
     tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...]
@@ -129,27 +136,74 @@ def test_changeable_by_others_trusts_a_per_user_group(
     assert changeable_by_others(directory) is None
 
 
+_LOCAL_ACCOUNTS: Final[str] = "passwd: files systemd\ngroup: files systemd\n"
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.parametrize(
-    ("mode", "name", "members", "shared"),
+    ("mode", "name", "members", "shared", "nsswitch"),
     [
-        pytest.param(0o775, "me", ("other",), False, id="listed-member"),
-        pytest.param(0o775, "me", (), True, id="primary-of-another"),
-        pytest.param(0o775, "staff", (), False, id="not-per-user"),
-        pytest.param(0o777, "me", (), False, id="public-write"),
+        pytest.param(0o775, "me", ("other",), False, _LOCAL_ACCOUNTS, id="listed-member"),
+        pytest.param(0o775, "me", (), True, _LOCAL_ACCOUNTS, id="primary-of-another"),
+        pytest.param(0o775, "staff", (), False, _LOCAL_ACCOUNTS, id="not-per-user"),
+        pytest.param(0o777, "me", (), False, _LOCAL_ACCOUNTS, id="public-write"),
+        pytest.param(0o775, "me", (), False, "passwd: files sss\ngroup: files sss\n", id="directory-service"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files [SUCCESS=merge] sss\n", id="merged-group"),
+        pytest.param(0o775, "me", (), False, "passwd: files\n", id="group-source-unset"),
+        pytest.param(0o775, "me", (), False, None, id="nsswitch-missing"),
     ],
 )
 def test_changeable_by_others_refuses_a_shared_group(
-    tmp_path: Path, mocker: MockerFixture, mode: int, name: str, members: tuple[str, ...], *, shared: bool
+    tmp_path: Path,
+    mocker: MockerFixture,
+    mode: int,
+    name: str,
+    members: tuple[str, ...],
+    *,
+    nsswitch: str | None,
+    shared: bool,
 ) -> None:
     (directory := tmp_path / "pipx").mkdir()
     directory.chmod(mode)
-    own_primary_group(mocker, directory.stat().st_gid, name=name, members=members, shared=shared)
+    own_primary_group(mocker, directory.stat().st_gid, name=name, members=members, shared=shared, nsswitch=nsswitch)
 
     assert changeable_by_others(directory) == directory
 
 
-@SKIP_IF_WINDOWS
+@ONLY_LINUX
+def test_changeable_by_others_refuses_a_per_user_group_widened_by_an_acl(
+    acl_directory: Path, mocker: MockerFixture
+) -> None:
+    own_primary_group(mocker, acl_directory.stat().st_gid)
+
+    assert (stat.S_IMODE(acl_directory.stat().st_mode), changeable_by_others(acl_directory)) == (0o775, acl_directory)
+
+
+@pytest.fixture
+def acl_directory(tmp_path: Path) -> Path:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o755)
+    if (setfacl := shutil.which("setfacl")) is None:
+        pytest.skip("setfacl is not installed")
+    granted: Final[subprocess.CompletedProcess[bytes]] = subprocess.run(
+        [setfacl, "-m", "u:nobody:rwx", str(directory)], check=False, capture_output=True
+    )
+    if granted.returncode:
+        pytest.skip(f"the filesystem does not take access control lists: {granted.stderr!r}")
+    return directory
+
+
+@ONLY_LINUX
+def test_changeable_by_others_refuses_a_per_user_group_with_unknown_acls(tmp_path: Path, mocker: MockerFixture) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid)
+    mocker.patch("os.getxattr", autospec=True, side_effect=PermissionError(errno.EACCES, "denied"))
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
 @pytest.mark.parametrize(
     "missing", [pytest.param("pwd.getpwuid", id="account"), pytest.param("grp.getgrgid", id="group")]
 )
@@ -159,6 +213,39 @@ def test_changeable_by_others_refuses_an_unknown_group(tmp_path: Path, mocker: M
     mocker.patch(missing, autospec=True, side_effect=KeyError)
 
     assert changeable_by_others(directory) == directory
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("name", "mode"),
+    [pytest.param("it's open", 0o777, id="public-write"), pytest.param("shared", 0o770, id="group-write")],
+)
+def test_write_access_fix_quotes_the_location(tmp_path: Path, name: str, mode: int) -> None:
+    (directory := tmp_path / name).mkdir()
+    directory.chmod(mode)
+
+    assert write_access_fix(directory) == f"chmod g-w,o-w {shlex.quote(str(directory))}"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "locate",
+    [
+        pytest.param(lambda tmp_path: tmp_path, id="not-writable"),
+        pytest.param(lambda _: Path("/"), id="owned-by-root"),
+        pytest.param(lambda tmp_path: tmp_path / "missing", id="missing"),
+    ],
+)
+def test_write_access_fix_skips_what_chmod_cannot_fix(tmp_path: Path, locate: Callable[[Path], Path]) -> None:
+    assert write_access_fix(locate(tmp_path)) is None
+
+
+@SKIP_IF_WINDOWS
+def test_changeable_advice_leaves_out_chmod_for_a_location_owned_by_another_account() -> None:
+    assert (
+        changeable_advice(Path("/"))
+        == "Another account can change /. Set PIPX_HOME to a directory only you can change."
+    )
 
 
 @pytest.mark.parametrize(

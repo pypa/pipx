@@ -10,13 +10,16 @@ __lazy_modules__ = [
     "pipx.redact",
     "pipx.util",
     "pipx.wrap",
+    "shlex",
     "tomllib",
     "urllib.parse",
 ]
 
+import errno
 import logging
 import os
 import re
+import shlex
 import stat
 import sys
 import tomllib
@@ -27,7 +30,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
 
-from functools import cache, partial  # isort: skip
+from functools import partial  # isort: skip
 
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, InvalidWheelFilename, canonicalize_name, parse_wheel_filename
@@ -1753,8 +1756,8 @@ def changeable_by_others(
         if stat.S_ISLNK(status.st_mode):
             continue
         sticky = allow_sticky_ancestors and has_child and stat.S_ISDIR(status.st_mode) and status.st_mode & stat.S_ISVTX
-        writable = stat.S_IWOTH if private_group(status.st_gid) else stat.S_IWOTH | stat.S_IWGRP
-        if status.st_mode & writable and not sticky:
+        group_write = status.st_mode & stat.S_IWGRP and not private_group(location, status.st_gid)
+        if (status.st_mode & stat.S_IWOTH or group_write) and not sticky:
             return location
     return None
 
@@ -1791,13 +1794,16 @@ def _path_entries(path: Path, *, follow_leaf_symlink: bool) -> Iterator[tuple[Pa
                 pending.append((location.parent / target, inspect_target))
 
 
-@cache
-def private_group(gid: int) -> bool:
-    """Return whether a group holds no account but the current one, as the per-user groups of Debian and Ubuntu do.
+def private_group(location: Path, gid: int) -> bool:
+    """Return whether only the current account can use the group permissions of a filesystem entry.
 
-    :param gid: the group to check.
-    :returns: whether only the current account can use the group's permissions.
+    :param location: the entry, as found on disk without following a final symlink.
+    :param gid: the entry's group.
+    :returns: whether the group is the current account's own and no access control list widens it; always False off
+        Linux.
     """
+    if sys.platform != "linux":
+        return False
     import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
     import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
@@ -1806,13 +1812,35 @@ def private_group(gid: int) -> bool:
         group: Final[grp.struct_group] = grp.getgrgid(gid)
     except KeyError:
         return False
-    # A directory service can add members the account listing leaves out, so trust only a group named after this
-    # account that is its primary group and has no other known member.
-    return (
+    if not (
         group.gr_name == account.pw_name
         and account.pw_gid == gid
         and set(group.gr_mem) <= {account.pw_name}
+        and _local_account_databases()
         and all(other.pw_gid != gid or other.pw_uid == account.pw_uid for other in pwd.getpwall())
+    ):
+        return False
+    try:
+        os.getxattr(location, "system.posix_acl_access", follow_symlinks=False)
+    except OSError as error:
+        return error.errno == errno.ENODATA
+    # with an access ACL the group bits show the mask over named entries, which can grant any account write access
+    return False
+
+
+def _local_account_databases() -> bool:
+    # a directory service can leave accounts out of the listing and members out of the group, so the membership check
+    # is only complete when every account and group comes from local files
+    try:
+        configuration: Final[str] = Path("/etc/nsswitch.conf").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    sources: Final[dict[str, list[str]]] = {}
+    for line in configuration.splitlines():
+        database, _, services = line.partition("#")[0].partition(":")
+        sources[database.strip()] = services.split()
+    return all(
+        database in sources and set(sources[database]) <= {"files", "systemd"} for database in ("passwd", "group")
     )
 
 
@@ -1997,10 +2025,28 @@ def changeable_advice(location: Path) -> str:
     :param location: the location another account can change.
     :returns: the sentences to append to an error about it.
     """
+    if (command := write_access_fix(location)) is None:
+        return f"Another account can change {location}. Set PIPX_HOME to a directory only you can change."
     return (
-        f"Another account can change {location}. Remove that access with `chmod g-w,o-w {location}`, "
+        f"Another account can change {location}. Remove that access with `{command}`, "
         "or set PIPX_HOME to a directory only you can change."
     )
+
+
+def write_access_fix(location: Path) -> str | None:
+    """Return the command that takes group and other write access away from a location the current account owns.
+
+    :param location: the location another account can change.
+    :returns: the shell command, or None when the location is missing, unreadable, owned by another account, or
+        changeable for another reason.
+    """
+    try:
+        status: Final[os.stat_result] = location.lstat()
+    except OSError:
+        return None
+    if status.st_uid != os.geteuid() or not status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return None
+    return f"chmod g-w,o-w {shlex.quote(str(location))}"
 
 
 def raw_install_index_args(pip_args: list[str], base: Path, *, backend: str) -> tuple[list[str], Path]:
@@ -2278,4 +2324,5 @@ __all__ = [
     "without_editable_pip_args",
     "without_requirements",
     "would_replace_direct_source",
+    "write_access_fix",
 ]

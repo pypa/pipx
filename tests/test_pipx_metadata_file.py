@@ -14,6 +14,7 @@ import pytest
 
 from harness import (
     LEGACY_MAIN_PACKAGE,
+    ONLY_LINUX,
     SKIP_IF_WINDOWS,
     LegacyMetadata,
     assert_package_metadata,
@@ -488,7 +489,7 @@ def test_preserve_checks_checkpoint_parent() -> None:
     )
 
 
-@SKIP_IF_WINDOWS
+@ONLY_LINUX
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_preserve_trusts_a_per_user_group(mocker: MockerFixture) -> None:
     root: Final[Path] = CTX.venvs / "example"

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, own_primary_group
+from harness import ONLY_LINUX, SKIP_IF_WINDOWS, own_primary_group
 from pipx.constants import PIPX_SHARED_PTH
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
 from pipx.util import PipxError, read_pth_file
@@ -112,7 +112,7 @@ def test_read_pth_file_falls_back_to_the_locale_encoding(tmp_path: Path, monkeyp
     assert read_pth_file(path) == content
 
 
-@SKIP_IF_WINDOWS
+@ONLY_LINUX
 def test_write_shared_pth_trusts_a_per_user_group(tmp_path: Path, mocker: MockerFixture) -> None:
     mocker.patch.object(
         type(SHARED_LIBS), "site_packages", new_callable=mocker.PropertyMock, return_value=[tmp_path / "shared"]
