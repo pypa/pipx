@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from pipx.emojis import EMOJI_SUPPORT
 
-__lazy_modules__ = ["logging", "pipx.fanout", "shutil", "threading"]
+__lazy_modules__ = ["logging", "pipx.fanout", "threading"]
 
 import logging
-import shutil
+import os
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from threading import Event, Thread
 from typing import TYPE_CHECKING, Final
@@ -50,7 +50,7 @@ def animate(message: str, *, do_animation: bool, delay: float = 0) -> Generator[
         return
 
     minimum_columns: Final[int] = 16
-    if not do_animation or not STDERR_IS_TTY or shutil.get_terminal_size(fallback=(0, 0)).columns <= minimum_columns:
+    if not do_animation or not STDERR_IS_TTY or _stderr_columns(fallback=0) <= minimum_columns:
         sys.stderr.write(f"{message}...\n")
         yield
         return
@@ -84,8 +84,20 @@ def animate(message: str, *, do_animation: bool, delay: float = 0) -> Generator[
         _clear_line()
 
 
+# shutil.get_terminal_size measures standard output, but the spinner draws on standard error, which stays a terminal
+# when standard output is redirected
+def _stderr_columns(*, fallback: int) -> int:
+    with suppress(ValueError):
+        if (columns := int(os.environ.get("COLUMNS", "0"))) > 0:
+            return columns
+    try:
+        return os.get_terminal_size(sys.stderr.fileno()).columns
+    except (AttributeError, ValueError, OSError):  # no standard error, or one that is not a terminal
+        return fallback
+
+
 def _print_animation(message: str, event: Event, delay: float, spinner: _Spinner) -> None:
-    term_cols: Final[int] = shutil.get_terminal_size(fallback=(9999, 24)).columns
+    term_cols: Final[int] = _stderr_columns(fallback=9999)
     event.wait(delay)
     while not event.wait(0):
         for symbol in spinner.frames:
@@ -132,7 +144,7 @@ def _win_cursor(*, visible: bool) -> None:
     if sys.platform != "win32":  # narrows the platform so the type checker accepts ctypes.windll
         return
     cursor_info: Final[_CursorInfo] = _CursorInfo()
-    handle: Final[int] = ctypes.windll.kernel32.GetStdHandle(-11)
+    handle: Final[int] = ctypes.windll.kernel32.GetStdHandle(-12)  # STD_ERROR_HANDLE
     ctypes.windll.kernel32.GetConsoleCursorInfo(handle, ctypes.byref(cursor_info))
     cursor_info.visible = visible
     ctypes.windll.kernel32.SetConsoleCursorInfo(handle, ctypes.byref(cursor_info))

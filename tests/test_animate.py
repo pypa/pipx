@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import ctypes
 import io
+import os
+import select
+import struct
 import sys
 import threading
 import time
@@ -229,3 +233,45 @@ def test_animate_spins_for_task_whose_turn_it_is(
     fan_out([first, lambda: None], sequential=False)
 
     assert "its turn" in stderr.getvalue()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_animate_sizes_the_spinner_to_a_terminal_stderr_when_stdout_is_redirected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fcntl  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pty  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import termios  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    controller, terminal = pty.openpty()
+    fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 30, 0, 0))
+    expected_frame: Final[str] = f"{EMOJI_ANIMATION_FRAMES[0]} {_TEST_STRING_40_CHAR:.{30 - 6}}..."
+    with os.fdopen(terminal, "w", encoding="utf-8") as stderr, os.fdopen(controller, "rb", buffering=0) as screen:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        monkeypatch.setattr(sys, "__stdout__", io.StringIO())
+        monkeypatch.setattr(pipx.animate, "STDERR_IS_TTY", True)
+        monkeypatch.setattr(pipx.animate, "EMOJI_SUPPORT", True)
+        monkeypatch.delenv("COLUMNS", raising=False)
+
+        drawn = ""
+        with pipx.animate.animate(_TEST_STRING_40_CHAR, do_animation=True):
+            while expected_frame not in drawn and select.select([screen], [], [], 5)[0]:
+                drawn += screen.read(4096).decode()
+
+    assert expected_frame in drawn
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="uses the Windows console API")
+@pytest.mark.parametrize("cursor_control", [pytest.param(hide_cursor, id="hide"), pytest.param(show_cursor, id="show")])
+def test_cursor_control_targets_the_stderr_console(
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    cursor_control: Callable[[], None],
+) -> None:
+    assert sys.platform == "win32"  # narrows the platform so the type checker accepts ctypes.windll
+    monkeypatch.setattr(pipx.animate, "STDERR_IS_TTY", True)
+    get_std_handle: Final[MockType] = mocker.spy(ctypes.windll.kernel32, "GetStdHandle")
+
+    cursor_control()
+
+    get_std_handle.assert_called_once_with(-12)
