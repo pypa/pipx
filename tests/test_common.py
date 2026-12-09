@@ -710,6 +710,26 @@ def test_get_exposed_paths_requires_copy_receipt(exposed_copy: tuple[Path, bool]
 
 
 @SKIP_IF_WINDOWS
+def test_get_exposed_paths_matches_dangling_link_to_missing_venv_dir(tmp_path: Path) -> None:
+    venv_bin: Final[Path] = tmp_path / "home" / "venvs" / "pycowsay" / "bin"
+    (local_bin := tmp_path / "bin").mkdir()
+    (exposed := local_bin / "pycowsay").symlink_to(venv_bin / "pycowsay")
+
+    assert exposed in get_exposed_paths_for_package(venv_bin, local_bin)
+
+
+@SKIP_IF_WINDOWS
+def test_get_exposed_paths_matches_dangling_link_under_symlinked_home(tmp_path: Path) -> None:
+    (real_root := tmp_path / "real-home").mkdir()
+    (home := tmp_path / "home-link").symlink_to(real_root, target_is_directory=True)
+    venv_bin: Final[Path] = home / "venvs" / "pycowsay" / "bin"
+    (local_bin := tmp_path / "bin").mkdir()
+    (exposed := local_bin / "pycowsay").symlink_to(real_root / "venvs" / "pycowsay" / "bin" / "pycowsay")
+
+    assert exposed in get_exposed_paths_for_package(venv_bin, local_bin)
+
+
+@SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_copied_resource_drops_special_mode_bits(tmp_path: Path, mocker: MockerFixture) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
