@@ -10,7 +10,7 @@ concurrency:
 jobs:
   upgrade:
     name: 🔀 Upgrade release tools
-    uses: tox-dev/github-workflows/.github/workflows/upgrade-release-tools.yaml@15c2457ffbf7454a2fd61eb51cade8f11f0c251c # 6.8.7
+    uses: tox-dev/github-workflows/.github/workflows/upgrade-release-tools.yaml@b9f1edf8ded87a4b7cf02bf504b23b3deac0309f # 6.9.0
     permissions:
       contents: read
     secrets:
