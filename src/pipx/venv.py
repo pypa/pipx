@@ -68,6 +68,7 @@ from pipx.package_specifier import (
     package_spec_satisfied,
     parse_specifier_for_install,
     parse_specifier_for_metadata,
+    private_group,
     recordable_pip_args,
     replace_index_options,
     source_without_extras,
@@ -1467,8 +1468,9 @@ def require_trusted_venv_python(interpreter: Path, environment: str) -> None:
         return
     if (location := _changeable_interpreter_path(interpreter.absolute())) is not None:
         msg = (
-            f"{environment}: cannot trust the Python interpreter at {location}. "
-            f"Run `pipx reinstall {environment}` with a trusted Python interpreter."
+            f"{environment}: cannot trust the Python interpreter at {location}. Another account can change it. "
+            f"Remove that access with `chmod g-w,o-w {location}`, "
+            f"or run `pipx reinstall {environment}` with a trusted Python interpreter."
         )
         raise PipxError(msg, wrap_message=False)
 
@@ -1530,7 +1532,8 @@ def _trusted_interpreter_entry(path: Path, trusted: set[int]) -> tuple[stat_resu
 def _trusted_interpreter_component(status: stat_result, *, parent: bool, admin_gid: int | None) -> bool:
     mode: Final[int] = status.st_mode
     # By default macOS administrators can use sudo, and Homebrew uses their group.
-    writable: Final[int] = stat.S_IWOTH if status.st_gid == admin_gid else stat.S_IWOTH | stat.S_IWGRP
+    trusted_group: Final[bool] = status.st_gid == admin_gid or private_group(status.st_gid)
+    writable: Final[int] = stat.S_IWOTH if trusted_group else stat.S_IWOTH | stat.S_IWGRP
     # A sticky parent protects the next component, whose ownership must still be checked.
     if mode & writable and not (parent and mode & stat.S_ISVTX):
         return False

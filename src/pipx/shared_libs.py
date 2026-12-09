@@ -42,6 +42,7 @@ from pipx.fanout import in_turn
 from pipx.interpreter import get_default_python, read_pyvenv_cfg
 from pipx.package_specifier import (
     absolute_path_pip_args,
+    changeable_advice,
     changeable_by_others,
     find_links_locations,
     installer_source_environment,
@@ -547,12 +548,11 @@ def write_shared_pth(venv_root: Path, purelib: Path) -> None:
     :raises PipxError: when site-packages is outside the environment or another account can change it.
     """
     directory: Final[Path] = purelib.resolve()
-    if (
-        not purelib.is_absolute()
-        or not directory.is_relative_to(venv_root.resolve())
-        or changeable_by_others(directory)
-    ):
+    if not purelib.is_absolute() or not directory.is_relative_to(venv_root.resolve()):
         msg = f"Cannot write the shared pip path in {purelib}."
+        raise PipxError(msg)
+    if (location := changeable_by_others(directory)) is not None:
+        msg = f"Cannot write the shared pip path in {purelib}. {changeable_advice(location)}"
         raise PipxError(msg)
     data: Final[bytes] = "".join(f"{path}\n" for path in SHARED_LIBS.site_packages).encode(_pth_encoding(venv_root))
     pth: Final[Path] = directory / PIPX_SHARED_PTH

@@ -18,6 +18,7 @@ from harness import (
     LegacyMetadata,
     assert_package_metadata,
     create_package_info_ref,
+    own_primary_group,
     run_pipx_cli,
 )
 from package_info import PKG
@@ -479,8 +480,26 @@ def test_preserve_checks_checkpoint_parent() -> None:
     root: Final[Path] = CTX.venvs / "example"
     root.mkdir(parents=True)
     CTX.venvs.chmod(0o770)
-    with pytest.raises(PipxError, match=r"Another\s+account\s+can\s+change"), PipxMetadata(root).preserved():
+    with pytest.raises(PipxError) as error, PipxMetadata(root).preserved():
         pytest.fail("installer started in a writable store")
+    assert error.value.raw_message == (
+        f"Cannot save pipx metadata for example. Another account can change {CTX.venvs}. "
+        f"Remove that access with `chmod g-w,o-w {CTX.venvs}`, or set PIPX_HOME to a directory only you can change."
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_preserve_trusts_a_per_user_group(mocker: MockerFixture) -> None:
+    root: Final[Path] = CTX.venvs / "example"
+    root.mkdir(parents=True)
+    CTX.venvs.chmod(0o770)
+    own_primary_group(mocker, CTX.venvs.stat().st_gid)
+
+    with PipxMetadata(root).preserved():
+        (root / "installed").touch()
+
+    assert (root / "installed").is_file()
 
 
 @SKIP_IF_WINDOWS

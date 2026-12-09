@@ -24,7 +24,12 @@ from packaging.utils import canonicalize_name
 
 from pipx.backends import KNOWN_BACKENDS
 from pipx.options import ExposureOptions
-from pipx.package_specifier import changeable_by_others, reject_relative_snapshot_config_paths, replayable_pip_args
+from pipx.package_specifier import (
+    changeable_advice,
+    changeable_by_others,
+    reject_relative_snapshot_config_paths,
+    replayable_pip_args,
+)
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
@@ -178,7 +183,7 @@ class PipxMetadata:
             msg = f"Cannot recover pipx metadata from {checkpoint}. Expected a regular file."
             raise PipxError(msg)
         if location := changeable_by_others(checkpoint) or changeable_by_others(checkpoint.resolve()):
-            msg = f"Cannot recover pipx metadata from {checkpoint}. Another account can change {location}."
+            msg = f"Cannot recover pipx metadata from {checkpoint}. {changeable_advice(location)}"
             raise PipxError(msg)
         return checkpoint.read_bytes()
 
@@ -383,7 +388,7 @@ class PipxMetadata:
                 if location := changeable_by_others(checkpoint.parent) or changeable_by_others(
                     checkpoint.parent.resolve()
                 ):
-                    msg = f"Cannot save pipx metadata for {self.venv_dir.name}. Another account can change {location}."
+                    msg = f"Cannot save pipx metadata for {self.venv_dir.name}. {changeable_advice(location)}"
                     raise PipxError(msg) from None
                 before = self._file_content(path)
                 # A killed installer never reaches finally. An empty checkpoint records a new environment.

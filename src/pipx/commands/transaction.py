@@ -494,11 +494,14 @@ def recover_reinstall(venv_dir: Path, *, enabled: bool = True) -> Path:
         return venv_dir
     from packaging.utils import canonicalize_name  # ruff:ignore[import-outside-top-level]  # keep startup lazy
 
-    from pipx.package_specifier import changeable_by_others  # ruff:ignore[import-outside-top-level]  # only on recovery
+    from pipx.package_specifier import (  # ruff:ignore[import-outside-top-level]  # only on recovery
+        changeable_advice,
+        changeable_by_others,
+    )
 
     original, backup = pending
     if (location := changeable_by_others(backup)) is not None:
-        msg: Final[str] = f"Could not restore {original.name}. Another account can change {location}."
+        msg: Final[str] = f"Could not restore {original.name}. {changeable_advice(location)}"
         raise PipxError(msg, wrap_message=False)
     if reinstall_publication_path(backup).is_file():
         from pipx.commands.reinstall import resume_reinstall_publication  # ruff:ignore[import-outside-top-level]  # reinstall imports this module

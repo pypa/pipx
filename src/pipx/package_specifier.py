@@ -27,7 +27,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
 
-from functools import partial  # isort: skip
+from functools import cache, partial  # isort: skip
 
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, InvalidWheelFilename, canonicalize_name, parse_wheel_filename
@@ -1753,7 +1753,8 @@ def changeable_by_others(
         if stat.S_ISLNK(status.st_mode):
             continue
         sticky = allow_sticky_ancestors and has_child and stat.S_ISDIR(status.st_mode) and status.st_mode & stat.S_ISVTX
-        if status.st_mode & (stat.S_IWOTH | stat.S_IWGRP) and not sticky:
+        writable = stat.S_IWOTH if private_group(status.st_gid) else stat.S_IWOTH | stat.S_IWGRP
+        if status.st_mode & writable and not sticky:
             return location
     return None
 
@@ -1788,6 +1789,31 @@ def _path_entries(path: Path, *, follow_leaf_symlink: bool) -> Iterator[tuple[Pa
             if identity not in followed:
                 followed.add(identity)
                 pending.append((location.parent / target, inspect_target))
+
+
+@cache
+def private_group(gid: int) -> bool:
+    """Return whether a group holds no account but the current one, as the per-user groups of Debian and Ubuntu do.
+
+    :param gid: the group to check.
+    :returns: whether only the current account can use the group's permissions.
+    """
+    import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    try:
+        account: Final[pwd.struct_passwd] = pwd.getpwuid(os.geteuid())
+        group: Final[grp.struct_group] = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    # A directory service can add members the account listing leaves out, so trust only a group named after this
+    # account that is its primary group and has no other known member.
+    return (
+        group.gr_name == account.pw_name
+        and account.pw_gid == gid
+        and set(group.gr_mem) <= {account.pw_name}
+        and all(other.pw_gid != gid or other.pw_uid == account.pw_uid for other in pwd.getpwall())
+    )
 
 
 def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:
@@ -1963,6 +1989,18 @@ def _split_index_options(
         selected: Final[bool] = is_index and (replace_only is None or _index_option(argument) in replace_only)
         (index_args if selected else other_args).extend(argument.tokens)
     return index_args, [*other_args, *replacement_index, *operands]
+
+
+def changeable_advice(location: Path) -> str:
+    """Explain how to stop other accounts from changing a pipx location.
+
+    :param location: the location another account can change.
+    :returns: the sentences to append to an error about it.
+    """
+    return (
+        f"Another account can change {location}. Remove that access with `chmod g-w,o-w {location}`, "
+        "or set PIPX_HOME to a directory only you can change."
+    )
 
 
 def raw_install_index_args(pip_args: list[str], base: Path, *, backend: str) -> tuple[list[str], Path]:
@@ -2188,6 +2226,7 @@ __all__ = [
     "absolute_pip_index_paths",
     "add_extras",
     "assert_single_pip_cutoff",
+    "changeable_advice",
     "changeable_by_others",
     "changeable_recorded_source",
     "drop_main_editable",
@@ -2207,6 +2246,7 @@ __all__ = [
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
     "preserve_editable_install",
+    "private_group",
     "private_script_options",
     "raw_install_index_args",
     "recordable_pip_args",

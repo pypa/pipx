@@ -1,0 +1,3 @@
+pipx again works in a ``PIPX_HOME`` that umask ``0002`` makes group-writable when the group holds only you, as the
+per-user groups of Debian and Ubuntu do. When another account can change a folder, the error names that folder and
+the ``chmod g-w,o-w`` command that fixes it.

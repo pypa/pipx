@@ -13,7 +13,7 @@ from venv import EnvBuilder
 
 import pytest
 
-from harness import LEGACY_MAIN_PACKAGE, SKIP_IF_WINDOWS, CurrentMetadata, run_pipx_cli
+from harness import LEGACY_MAIN_PACKAGE, SKIP_IF_WINDOWS, CurrentMetadata, own_primary_group, run_pipx_cli
 from package_info import PKG
 from pipx.backends import UV, Backend
 from pipx.options import BackendOptions, ExposureOptions
@@ -142,6 +142,22 @@ def test_interpreter_probe_checks_macos_group_write(
 
 
 @SKIP_IF_WINDOWS
+def test_interpreter_probe_trusts_a_per_user_group(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    (directory := tmp_path / "python-installation").mkdir()
+    directory.chmod(0o775)
+    (target := directory / "python").touch(mode=0o700)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
+    own_primary_group(mocker, directory.stat().st_gid)
+
+    assert Venv(venv.root).has_package("demo")
+    run_probe.assert_called_once()
+
+
+@SKIP_IF_WINDOWS
 def test_interpreter_probe_checks_intermediate_link_locations(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:
@@ -153,9 +169,14 @@ def test_interpreter_probe_checks_intermediate_link_locations(
     venv.python_path.unlink()
     venv.python_path.symlink_to(link)
 
-    with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
+    with pytest.raises(PipxError) as error:
         Venv(venv.root).has_package("demo")
 
+    assert error.value.raw_message == (
+        f"{venv.root.name}: cannot trust the Python interpreter at {directory}. Another account can change it. "
+        f"Remove that access with `chmod g-w,o-w {directory}`, "
+        f"or run `pipx reinstall {venv.root.name}` with a trusted Python interpreter."
+    )
     run_probe.assert_not_called()
 
 

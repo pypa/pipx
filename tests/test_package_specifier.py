@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS
+from harness import SKIP_IF_WINDOWS, own_primary_group
 from pipx import package_specifier
 from pipx.backends import PIP, UV
 from pipx.package_specifier import (
@@ -115,6 +115,50 @@ def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: Moc
 
     assert changeable_by_others(alias) == alias
     assert list(traversal.spy_return) == []
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("members", [pytest.param((), id="unlisted"), pytest.param(("me",), id="listed-self")])
+def test_changeable_by_others_trusts_a_per_user_group(
+    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...]
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, members=members)
+
+    assert changeable_by_others(directory) is None
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "name", "members", "shared"),
+    [
+        pytest.param(0o775, "me", ("other",), False, id="listed-member"),
+        pytest.param(0o775, "me", (), True, id="primary-of-another"),
+        pytest.param(0o775, "staff", (), False, id="not-per-user"),
+        pytest.param(0o777, "me", (), False, id="public-write"),
+    ],
+)
+def test_changeable_by_others_refuses_a_shared_group(
+    tmp_path: Path, mocker: MockerFixture, mode: int, name: str, members: tuple[str, ...], *, shared: bool
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(mode)
+    own_primary_group(mocker, directory.stat().st_gid, name=name, members=members, shared=shared)
+
+    assert changeable_by_others(directory) == directory
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "missing", [pytest.param("pwd.getpwuid", id="account"), pytest.param("grp.getgrgid", id="group")]
+)
+def test_changeable_by_others_refuses_an_unknown_group(tmp_path: Path, mocker: MockerFixture, missing: str) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    mocker.patch(missing, autospec=True, side_effect=KeyError)
+
+    assert changeable_by_others(directory) == directory
 
 
 @pytest.mark.parametrize(

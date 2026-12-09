@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from pytest_mock import MockerFixture
+
 WIN: Final[bool] = sys.platform.startswith("win")
 
 # mirrors scripts/test_packages_support.py: free-threaded builds seed a cache of cp3XXt wheels apart from the
@@ -343,6 +345,19 @@ class _SetOnLogMatch(logging.Handler):
             self._logged.set()
 
 
+def own_primary_group(
+    mocker: MockerFixture, gid: int, *, name: str = "me", members: tuple[str, ...] = (), shared: bool = False
+) -> None:
+    import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    account: Final[pwd.struct_passwd] = pwd.struct_passwd(("me", "x", os.geteuid(), gid, "", "/", "/bin/sh"))
+    other: Final[pwd.struct_passwd] = pwd.struct_passwd(("other", "x", os.geteuid() + 1, gid, "", "/", "/bin/sh"))
+    mocker.patch("pwd.getpwuid", return_value=account, autospec=True)
+    mocker.patch("pwd.getpwall", return_value=[account, other] if shared else [account], autospec=True)
+    mocker.patch("grp.getgrgid", return_value=grp.struct_group((name, "x", gid, list(members))), autospec=True)
+
+
 def hold_first_venv_until_others_start(
     before_venv_subprocess: Callable[[Path, Callable[[], None]], None], venv_names: list[str]
 ) -> None:
@@ -376,6 +391,7 @@ __all__ = [
     "local_git_spec",
     "mock_legacy_venv",
     "module_version",
+    "own_primary_group",
     "pipx_subprocess_env",
     "remove_venv_interpreter",
     "run_pipx_cli",

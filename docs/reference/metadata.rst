@@ -95,8 +95,10 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
         ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
         path that another account can change. pipx checks the path and its parents for group or world write permission
-        and ownership by someone other than you or root. A sticky directory can protect an existing entry you or root
-        own. Commands that accept ``--pip-args`` can take those options again for a single run. ``pipx list --outdated``
+        and ownership by someone other than you or root. Group write permission is allowed when the group is named
+        after you, is your primary group and lists no other member, as the per-user groups of Debian and Ubuntu do. A
+        directory service such as LDAP can add members pipx cannot list, so pipx refuses any other group. A sticky
+        directory can protect an existing entry you or root own. Commands that accept ``--pip-args`` can take those options again for a single run. ``pipx list --outdated``
         reports the environment as failed when a recorded source fails these checks.
     - - ``include_dependencies``
       - Whether pipx exposes apps and man pages from all dependencies.

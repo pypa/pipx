@@ -38,6 +38,7 @@ from pipx.backends.registry import get_backend
 from pipx.backends.uv import find_uv_binary, uv_meets_minimum_version
 from pipx.commands import common
 from pipx.interpreter import get_default_python
+from pipx.package_specifier import private_group
 from pipx.paths import CTX
 from pipx.venv import reset_backend_override_warnings
 
@@ -351,6 +352,22 @@ def _backend_test_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
     uv._run_uv_version.cache_clear()  # ruff:ignore[private-member-access]  # simplint: ignore[module-attribute-import]  # cache reset
     get_backend.cache_clear()
     reset_backend_override_warnings()
+
+
+@pytest.fixture(autouse=True)
+def _shared_primary_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    # tests make a folder group-writable to mean another account can change it, which a developer's own per-user group
+    # would otherwise contradict; tests of that group opt out by patching pwd.getpwall again
+    private_group.cache_clear()
+    if WIN:
+        return
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    accounts: Final[list[pwd.struct_passwd]] = [
+        *pwd.getpwall(),
+        pwd.struct_passwd(("other", "x", os.geteuid() + 1, os.getegid(), "", "/", "/bin/sh")),
+    ]
+    monkeypatch.setattr(pwd, "getpwall", lambda: accounts)
 
 
 @pytest.fixture(autouse=True)
