@@ -346,10 +346,14 @@ def test_ensurepath_cli_global_reports_unusable_configuration(
     [pytest.param(0, False, "read", id="unreadable"), pytest.param(0o444, True, "write", id="read-only")],
 )
 @pytest.mark.parametrize(
-    ("custom_bin_dir", "sudo"),
+    ("environment", "sudo"),
     [
-        pytest.param("", "sudo", id="default-bin-dir"),
-        pytest.param("/opt/pipx/bin", "sudo --preserve-env=PIPX_GLOBAL_BIN_DIR", id="custom-bin-dir"),
+        pytest.param({}, "sudo", id="default-folders"),
+        pytest.param(
+            {"PIPX_GLOBAL_HOME": "/opt/pipx", "PIPX_GLOBAL_BIN_DIR": "/opt/pipx/bin", "PIPX_GLOBAL_MAN_DIR": ""},
+            "sudo --preserve-env=PIPX_GLOBAL_HOME,PIPX_GLOBAL_BIN_DIR",
+            id="custom-folders",
+        ),
     ],
 )
 @_SKIP_GLOBAL_ON_WINDOWS
@@ -362,14 +366,16 @@ def test_ensure_pipx_paths_global_suggests_sudo_when_refused(
     file_mode: int,
     force: bool,
     action: str,
-    custom_bin_dir: str,
+    environment: dict[str, str],
     sudo: str,
 ) -> None:
     (config_file := tmp_path / "pipx.sh").write_text("", encoding="utf-8")
     config_file.chmod(file_mode)
     mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", config_file)
     monkeypatch.setattr(type(CTX), "bin_dir", property(lambda _self: Path("/opt/pipx/bin")))
-    monkeypatch.setenv("PIPX_GLOBAL_BIN_DIR", custom_bin_dir)
+    # an empty value counts as unset, which also hides whatever the shell running the tests exports
+    names = ("PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR", "PIPX_GLOBAL_MAN_DIR", "PIPX_GLOBAL_COMPLETION_DIR")
+    mocker.patch.dict(os.environ, dict.fromkeys(names, "") | environment)
 
     with pytest.raises(PipxError) as error:
         ensure_path_module.ensure_pipx_paths(

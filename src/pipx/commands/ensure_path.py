@@ -159,8 +159,13 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
 
 
 def _global_path_error(location: Path, error: OSError, *, action: Literal["read", "write"]) -> PipxError:
-    # sudo resets the environment, so a custom bin directory has to be carried over for pipx to write it again
-    sudo: Final[str] = "sudo --preserve-env=PIPX_GLOBAL_BIN_DIR" if os.environ.get("PIPX_GLOBAL_BIN_DIR") else "sudo"
+    # sudo resets the environment, so the global folders a user picked have to be carried over for pipx to use them
+    kept: Final[str] = ",".join(
+        name
+        for name in ("PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR", "PIPX_GLOBAL_MAN_DIR", "PIPX_GLOBAL_COMPLETION_DIR")
+        if os.environ.get(name)
+    )
+    sudo: Final[str] = f"sudo --preserve-env={kept}" if kept else "sudo"
     # root can fix a refused access, but not a missing or read-only directory, nor an immutable file (EPERM)
     fix: Final[str] = (
         f"Run pipx with {sudo}, or add {location} to PATH yourself."
