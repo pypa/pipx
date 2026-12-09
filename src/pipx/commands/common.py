@@ -752,12 +752,8 @@ def _symlink_package_resource(
         )
         return symlink_path
     existing_executable_on_path: Final[str | None] = which(name_suffixed) if executable else None
-    if exists or is_symlink:
-        with TemporaryDirectory(dir=dest_dir) as directory:
-            (staged := Path(directory) / "link").symlink_to(path)
-            staged.replace(symlink_path)
-    else:
-        symlink_path.symlink_to(path)
+    if not _link(symlink_path, path, occupied=exists or is_symlink):
+        return _symlink_package_resource(dest_dir, path, force=force, suffix=suffix, executable=executable)
 
     if existing_executable_on_path and Path(existing_executable_on_path).absolute() != symlink_path.absolute():
         _LOGGER.warning(
@@ -839,6 +835,19 @@ def _summary_source_matches(destination: Path, source: Path) -> bool:
         return copy_source(destination) == source.parent.resolve() / source.name
     except OSError:
         return False
+
+
+def _link(symlink_path: Path, path: Path, *, occupied: bool) -> bool:
+    if occupied:
+        with TemporaryDirectory(dir=symlink_path.parent) as directory:
+            (staged := Path(directory) / "link").symlink_to(path)
+            staged.replace(symlink_path)
+        return True
+    try:
+        symlink_path.symlink_to(path)
+    except FileExistsError:  # another task or pipx run took the name after the caller checked it
+        return False
+    return True
 
 
 def _copy_package_resource(source: Path, resolved: Path, destination: Path, *, force: bool) -> Path | None:
