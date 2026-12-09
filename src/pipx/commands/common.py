@@ -739,17 +739,7 @@ def _symlink_package_resource(
         if exists and _summary_source_matches(symlink_path, path):
             _LOGGER.info("Same path %s and %s", symlink_path, path)
             return None
-        target: Final[Path] = symlink_path.resolve() if exists else symlink_path.readlink()
-        _LOGGER.warning(
-            pipx_wrap(
-                f"""
-                {HAZARD}  File exists at {symlink_path!s} and points
-                to {escape_control_chars(str(target))}{"" if exists else ", which is missing"}. pipx leaves it in
-                place instead of linking it to {path!s}.
-                """,
-                subsequent_indent=" " * 4,
-            )
-        )
+        _warn_kept_link(symlink_path, path, exists=exists)
         return symlink_path
     existing_executable_on_path: Final[str | None] = which(name_suffixed) if executable else None
     if exists or is_symlink:
@@ -839,6 +829,30 @@ def _summary_source_matches(destination: Path, source: Path) -> bool:
         return copy_source(destination) == source.parent.resolve() / source.name
     except OSError:
         return False
+
+
+def _warn_kept_link(symlink_path: Path, path: Path, *, exists: bool) -> None:
+    try:
+        target: Final[Path] = symlink_path.resolve() if exists else symlink_path.readlink()
+    # another task or pipx run changed the link after the caller checked it; RuntimeError is a symlink loop before 3.13
+    except (OSError, RuntimeError):
+        _LOGGER.warning(
+            pipx_wrap(
+                f"{HAZARD}  {symlink_path!s} changed while pipx checked it; pipx did not link it to {path!s}.",
+                subsequent_indent=" " * 4,
+            )
+        )
+        return
+    _LOGGER.warning(
+        pipx_wrap(
+            f"""
+            {HAZARD}  File exists at {symlink_path!s} and points
+            to {escape_control_chars(str(target))}{"" if exists else ", which is missing"}. pipx leaves it in
+            place instead of linking it to {path!s}.
+            """,
+            subsequent_indent=" " * 4,
+        )
+    )
 
 
 def _copy_package_resource(source: Path, resolved: Path, destination: Path, *, force: bool) -> Path | None:

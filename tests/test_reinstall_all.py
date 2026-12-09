@@ -338,6 +338,38 @@ def test_reinstall_all_failed_rebuild_keeps_man_page_replaced_elsewhere(
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "after_removal", [pytest.param(lambda _: None, id="removed"), pytest.param(Path.touch, id="regular-file")]
+)
+def test_reinstall_all_failed_rebuild_survives_man_page_changed_after_peer_checks_it(
+    fail_owner_rebuild_after_peer_checks_link: Callable[[Callable[[], None], BaseException], None],
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+    after_removal: Callable[[Path], None],
+) -> None:
+    man_page: Final[Path] = CTX.man_dir / "man6" / "pycowsay.6"
+    fail_owner_rebuild_after_peer_checks_link(lambda: None, PipxError("rebuild failed"))
+    from pipx.commands import common  # ruff:ignore[import-outside-top-level]  # patch only the concurrent publication boundary
+
+    observe_shared_link = common._backup_preserves_link  # ruff:ignore[private-member-access]  # the armed observer above
+
+    def change_after_check(venv_dir: Path, target: Path) -> bool:
+        reserved: Final[bool] = observe_shared_link(venv_dir, target)
+        man_page.unlink(missing_ok=True)
+        after_removal(man_page)
+        return reserved
+
+    mocker.patch.object(common, "_backup_preserves_link", new=change_after_check)
+
+    assert run_pipx_cli(["reinstall-all"])
+
+    assert (
+        " ".join(capsys.readouterr().err.split()).count("changed while pipx checked it"),
+        man_page.is_symlink(),
+    ) == (1, False)
+
+
+@SKIP_IF_WINDOWS
 def test_reinstall_all_failed_rebuild_keeps_shared_man_page_nobody_took(
     shared_man_page_venvs: tuple[Path, Path], before_venv_subprocess: Callable[[Path, Callable[[], None]], None]
 ) -> None:
