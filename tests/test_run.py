@@ -857,6 +857,19 @@ def test_run_rejects_invalid_python_args(capsys: pytest.CaptureFixture[str]) -> 
         pytest.param(
             True, r"-X 'pycache_prefix=C:\My Cache'", ["-X", r"pycache_prefix=C:\My Cache"], id="windows-single-path"
         ),
+        pytest.param(
+            True,
+            r"-X pycache_prefix=C:\Users\O'Brien\cache",
+            ["-X", r"pycache_prefix=C:\Users\O'Brien\cache"],
+            id="windows-apostrophe-in-path",
+        ),
+        pytest.param(True, r'-c "print(\"x\")"', ["-c", 'print("x")'], id="windows-escaped-double-quote"),
+        pytest.param(
+            True,
+            r'-X "pycache_prefix=C:\cache\\"',
+            ["-X", "pycache_prefix=C:\\cache\\"],
+            id="windows-trailing-backslash",
+        ),
         pytest.param(False, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="posix-double"),
     ],
 )

@@ -155,6 +155,7 @@ _LOG_NAME: Final[re.Pattern[str]] = re.compile(
     """,
     re.VERBOSE,
 )
+_BACKSLASHES_BEFORE_QUOTE: Final[re.Pattern[str]] = re.compile(r'(\\*)"')
 
 _VenvCompleter = Callable[[str], list[str]]
 
@@ -1678,14 +1679,43 @@ def _split_python_args(python_args: str) -> list[str]:
 
 
 def _split_shell_words(value: str) -> list[str]:
-    lexer: Final[shlex.shlex] = shlex.shlex(value, posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    if WINDOWS:
-        # posix=False leaves the quotes inside each token, and pip or Python then reads them as part of the value; posix
-        # quoting without escapes keeps the backslash a path separator instead
-        lexer.escape = ""
-    return list(lexer)
+    return _split_windows_words(value) if WINDOWS else shlex.split(value)
+
+
+def _split_windows_words(value: str) -> list[str]:
+    # a single quote opens a quote only at the start of a word, which keeps the apostrophe in C:\Users\O'Brien literal
+    words: Final[list[str]] = []
+    index = 0
+    while (index := len(value) - len(value[index:].lstrip())) < len(value):
+        prefix = ""
+        if value[index] == "'":
+            if (closing := value.find("'", index + 1)) == -1:
+                msg = "No closing quotation"
+                raise ValueError(msg)
+            prefix = value[index + 1 : closing]
+            index = closing + 1
+        word, index = _read_windows_word(value, index)
+        words.append(prefix + word)
+    return words
+
+
+def _read_windows_word(value: str, index: int) -> tuple[str, int]:
+    # each pair of backslashes before a double quote is one backslash, and an odd one left over makes the quote literal
+    parts: Final[list[str]] = []
+    in_quote = False
+    while index < len(value) and (in_quote or not value[index].isspace()):
+        if backslash_quote := _BACKSLASHES_BEFORE_QUOTE.match(value, index):
+            backslashes = len(backslash_quote[1])
+            parts.append("\\" * (backslashes // 2) + ('"' if backslashes % 2 else ""))
+            in_quote ^= not backslashes % 2
+            index = backslash_quote.end()
+        else:
+            parts.append(value[index])
+            index += 1
+    if in_quote:
+        msg = "No closing quotation"
+        raise ValueError(msg)
+    return "".join(parts), index
 
 
 def _cmd_run(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:

@@ -407,13 +407,21 @@ def test_get_pip_args_quoting(mocker: MockerFixture, windows: bool, pip_args: st
     assert get_pip_args(argparse.Namespace(pip_args=pip_args)) == expected
 
 
-def test_get_pip_args_keeps_windows_path_separator(mocker: MockerFixture) -> None:
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(
+            r"'--no-index --find-links=D:\TEST\DIR'", ["--no-index", r"--find-links=D:\TEST\DIR"], id="wrapped-value"
+        ),
+        pytest.param(
+            r"--find-links=C:\Users\O'Brien\wheels", [r"--find-links=C:\Users\O'Brien\wheels"], id="apostrophe"
+        ),
+    ],
+)
+def test_get_pip_args_keeps_windows_path_separator(mocker: MockerFixture, pip_args: str, expected: list[str]) -> None:
     mocker.patch.object(main, "WINDOWS", True)
 
-    assert get_pip_args(argparse.Namespace(pip_args=r"'--no-index --find-links=D:\TEST\DIR'")) == [
-        "--no-index",
-        r"--find-links=D:\TEST\DIR",
-    ]
+    assert get_pip_args(argparse.Namespace(pip_args=pip_args)) == expected
 
 
 def test_get_pip_args_honours_posix_escape(mocker: MockerFixture) -> None:

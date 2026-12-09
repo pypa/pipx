@@ -44,15 +44,24 @@ def test_runpip(scope_args: list[str], pip_command: str) -> None:
     assert not run_pipx_cli(["runpip", *scope_args, "pycowsay", pip_command])
 
 
+@pytest.mark.parametrize(
+    ("pip_command", "expected"),
+    [
+        pytest.param("list --format 'freeze'", "pycowsay==", id="quoted-value"),
+        pytest.param("list --format freeze --exclude O'Brien", "pycowsay==", id="apostrophe-in-word"),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_runpip_drops_quotes_on_windows(mocker: MockerFixture, capfd: pytest.CaptureFixture[str]) -> None:
+def test_runpip_splits_windows_command_line(
+    mocker: MockerFixture, capfd: pytest.CaptureFixture[str], pip_command: str, expected: str
+) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     capfd.readouterr()
     mocker.patch.object(pipx.main, "WINDOWS", True)
 
-    assert not run_pipx_cli(["runpip", "pycowsay", "list --format 'freeze'"])
+    assert not run_pipx_cli(["runpip", "pycowsay", pip_command])
 
-    assert "pycowsay==" in capfd.readouterr().out
+    assert expected in capfd.readouterr().out
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
