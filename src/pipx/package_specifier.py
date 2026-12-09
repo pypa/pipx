@@ -10,13 +10,16 @@ __lazy_modules__ = [
     "pipx.redact",
     "pipx.util",
     "pipx.wrap",
+    "shlex",
     "tomllib",
     "urllib.parse",
 ]
 
+import errno
 import logging
 import os
 import re
+import shlex
 import stat
 import sys
 import tomllib
@@ -27,7 +30,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
 
-from functools import partial  # isort: skip
+from functools import cache, partial  # isort: skip
 
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, InvalidWheelFilename, canonicalize_name, parse_wheel_filename
@@ -47,6 +50,15 @@ if TYPE_CHECKING:
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _INDEX_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]+")
+_NSSWITCH_ENTRY: Final[re.Pattern[str]] = re.compile(
+    r"""
+    \s*                      # leading blanks
+    (?P<database>[^\s:]+)    # database name, which glibc ends at the first blank or colon
+    [\s:]                    # the one separator glibc consumes
+    (?P<services>.*)         # sources and actions
+    """,
+    re.VERBOSE,
+)
 _LOCAL_FILE_URL_PREFIX: Final[re.Pattern[str]] = re.compile(
     r"""
     file:                      # local file scheme
@@ -862,6 +874,18 @@ def validate_private_script_options(pip_args: list[str]) -> None:
         raise PipxError(msg)
 
 
+def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
+    argument: _PipArgument, options: frozenset[str]
+) -> bool:
+    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
+    return argument.name in options or (
+        argument.value is not None
+        and argument.name.startswith("--")
+        and _long_option_name(argument.name) is None
+        and bool(_prefixed_options(argument.name, options))
+    )
+
+
 def preserve_editable_install(
     pip_args: list[str],
     recorded_pip_args: list[str],
@@ -934,18 +958,6 @@ def recordable_pip_args(pip_args: list[str]) -> list[str]:
 
 def _without_one_shot(arguments: list[_PipArgument]) -> list[_PipArgument]:
     return [argument for argument in arguments if not _may_name(argument, _PIP_ONE_SHOT_OPTIONS)]
-
-
-def _may_name(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2666
-    argument: _PipArgument, options: frozenset[str]
-) -> bool:
-    # pip 24.0 reads --requirem as --requirement, a prefix the later --requirements-from-script made ambiguous
-    return argument.name in options or (
-        argument.value is not None
-        and argument.name.startswith("--")
-        and _long_option_name(argument.name) is None
-        and bool(_prefixed_options(argument.name, options))
-    )
 
 
 def without_requirements(pip_args: list[str]) -> list[str]:
@@ -1753,7 +1765,8 @@ def changeable_by_others(
         if stat.S_ISLNK(status.st_mode):
             continue
         sticky = allow_sticky_ancestors and has_child and stat.S_ISDIR(status.st_mode) and status.st_mode & stat.S_ISVTX
-        if status.st_mode & (stat.S_IWOTH | stat.S_IWGRP) and not sticky:
+        group_write = status.st_mode & stat.S_IWGRP and not private_group(location, status.st_gid)
+        if (status.st_mode & stat.S_IWOTH or group_write) and not sticky:
             return location
     return None
 
@@ -1788,6 +1801,81 @@ def _path_entries(path: Path, *, follow_leaf_symlink: bool) -> Iterator[tuple[Pa
             if identity not in followed:
                 followed.add(identity)
                 pending.append((location.parent / target, inspect_target))
+
+
+def private_group(location: Path, gid: int) -> bool:
+    """Return whether only the current account can use the group permissions of a filesystem entry.
+
+    :param location: the entry, as found on disk without following a final symlink.
+    :param gid: the entry's group.
+    :returns: whether the group is the current account's own and no access control list widens it; always False off
+        Linux.
+    """
+    if sys.platform != "linux":
+        return False
+    import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    try:
+        account: Final[pwd.struct_passwd] = pwd.getpwuid(os.geteuid())
+        group: Final[grp.struct_group] = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    if not (
+        group.gr_name == account.pw_name
+        and account.pw_gid == gid
+        and set(group.gr_mem) <= {account.pw_name}
+        and _local_account_databases()
+        and not _another_login_gets(gid, account.pw_uid)
+    ):
+        return False
+    try:
+        os.getxattr(location, "system.posix_acl_access", follow_symlinks=False)
+    except OSError as error:
+        return error.errno == errno.ENODATA
+    # with an access ACL the group bits show the mask over named entries, which can grant any account write access
+    return False
+
+
+def _local_account_databases() -> bool:
+    # a directory service can leave accounts out of the listing and members out of the group, so the membership check
+    # is only complete when every account and group comes from local files
+    try:
+        configuration: Final[str] = Path("/etc/nsswitch.conf").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    sources: Final[dict[str, list[str]]] = {}
+    # glibc reads only newline-terminated lines and lets the last line for a database win
+    for line in configuration.split("\n")[:-1]:
+        if entry := _NSSWITCH_ENTRY.match(line.partition("#")[0]):
+            sources[entry["database"]] = entry["services"].split()
+    # initgroups resolves the groups a login gets, so its sources must be local too when it is set
+    return {"passwd", "group"} <= sources.keys() and all(
+        set(services) <= {"files", "systemd"}
+        for database, services in sources.items()
+        if database in {"passwd", "group", "initgroups"}
+    )
+
+
+@cache
+def _another_login_gets(gid: int, uid: int) -> bool:
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    # getgrouplist takes glibc's initgroups path, which also sees members that nss-systemd adds from userdb drop-ins
+    # and systemd-homed records, where getgrgid stops at the files source; an unreachable systemd source still reports
+    # success, so those members go unseen during such an outage
+    for other in pwd.getpwall():
+        if other.pw_uid == uid:
+            continue
+        # CPython passes the name to getgrouplist as UTF-8, so under another locale encoding it asks about another name
+        if os.fsencode(other.pw_name) != other.pw_name.encode("utf-8", "surrogateescape"):
+            return True
+        try:
+            if gid in os.getgrouplist(other.pw_name, other.pw_gid):
+                return True
+        except ValueError:
+            return True
+    return False
 
 
 def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:
@@ -1963,6 +2051,40 @@ def _split_index_options(
         selected: Final[bool] = is_index and (replace_only is None or _index_option(argument) in replace_only)
         (index_args if selected else other_args).extend(argument.tokens)
     return index_args, [*other_args, *replacement_index, *operands]
+
+
+def changeable_advice(location: Path) -> str:
+    """Explain how to stop other accounts from changing a pipx location.
+
+    :param location: the location another account can change.
+    :returns: the sentences to append to an error about it.
+    """
+    if (command := write_access_fix(location)) is None:
+        return f"Another account can change {location}. Set PIPX_HOME to a directory only you can change."
+    return (
+        f"Another account can change {location}. Remove that access with `{command}`, "
+        "or set PIPX_HOME to a directory only you can change."
+    )
+
+
+def write_access_fix(location: Path) -> str | None:
+    """Return the command that takes group and other write access away from a location the current account owns.
+
+    :param location: the location another account can change.
+    :returns: the shell command, or None when the location is missing, unreadable, a symlink, owned by another
+        account, or changeable for another reason.
+    """
+    try:
+        status: Final[os.stat_result] = location.lstat()
+    except OSError:
+        return None
+    if (
+        stat.S_ISLNK(status.st_mode)
+        or status.st_uid != os.geteuid()
+        or not status.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
+        return None
+    return f"chmod g-w,o-w {shlex.quote(str(location))}"
 
 
 def raw_install_index_args(pip_args: list[str], base: Path, *, backend: str) -> tuple[list[str], Path]:
@@ -2188,6 +2310,7 @@ __all__ = [
     "absolute_pip_index_paths",
     "add_extras",
     "assert_single_pip_cutoff",
+    "changeable_advice",
     "changeable_by_others",
     "changeable_recorded_source",
     "drop_main_editable",
@@ -2207,6 +2330,7 @@ __all__ = [
     "parse_specifier_for_metadata",
     "parse_specifier_for_upgrade",
     "preserve_editable_install",
+    "private_group",
     "private_script_options",
     "raw_install_index_args",
     "recordable_pip_args",
@@ -2238,4 +2362,5 @@ __all__ = [
     "without_editable_pip_args",
     "without_requirements",
     "would_replace_direct_source",
+    "write_access_fix",
 ]

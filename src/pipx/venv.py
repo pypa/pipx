@@ -68,6 +68,7 @@ from pipx.package_specifier import (
     package_spec_satisfied,
     parse_specifier_for_install,
     parse_specifier_for_metadata,
+    private_group,
     recordable_pip_args,
     replace_index_options,
     source_without_extras,
@@ -77,6 +78,7 @@ from pipx.package_specifier import (
     with_installer_options,
     without_editable_pip_args,
     without_requirements,
+    write_access_fix,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -1461,9 +1463,13 @@ def require_trusted_venv_python(interpreter: Path, environment: str) -> None:
     if WINDOWS:
         return
     if (location := _changeable_interpreter_path(interpreter.absolute())) is not None:
+        command: Final[str | None] = write_access_fix(location)
+        fix: Final[str] = (
+            "Run" if command is None else f"Another account can change it. Remove that access with `{command}`, or run"
+        )
         msg = (
             f"{environment}: cannot trust the Python interpreter at {location}. "
-            f"Run `pipx reinstall {environment}` with a trusted Python interpreter."
+            f"{fix} `pipx reinstall {environment}` with a trusted Python interpreter."
         )
         raise PipxError(msg, wrap_message=False)
 
@@ -1494,7 +1500,7 @@ def _changeable_interpreter_path(interpreter: Path) -> Path | None:
             directory = Path(target.anchor)
             pending.extend(reversed(target.parts[1:]))
             continue
-        if not _trusted_interpreter_component(status, parent=bool(pending), admin_gid=macos_admin_gid):
+        if not _trusted_interpreter_component(component, status, parent=bool(pending), admin_gid=macos_admin_gid):
             return component
         if not pending:
             return None
@@ -1522,12 +1528,16 @@ def _trusted_interpreter_entry(path: Path, trusted: set[int]) -> tuple[stat_resu
     return (status, target) if status.st_uid in trusted else None
 
 
-def _trusted_interpreter_component(status: stat_result, *, parent: bool, admin_gid: int | None) -> bool:
+def _trusted_interpreter_component(
+    component: Path, status: stat_result, *, parent: bool, admin_gid: int | None
+) -> bool:
     mode: Final[int] = status.st_mode
     # By default macOS administrators can use sudo, and Homebrew uses their group.
-    writable: Final[int] = stat.S_IWOTH if status.st_gid == admin_gid else stat.S_IWOTH | stat.S_IWGRP
+    group_write: Final[bool] = bool(
+        mode & stat.S_IWGRP and status.st_gid != admin_gid and not private_group(component, status.st_gid)
+    )
     # A sticky parent protects the next component, whose ownership must still be checked.
-    if mode & writable and not (parent and mode & stat.S_ISVTX):
+    if (mode & stat.S_IWOTH or group_write) and not (parent and mode & stat.S_ISVTX):
         return False
     return stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode)
 

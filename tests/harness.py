@@ -11,6 +11,7 @@ import sysconfig
 import threading
 import zipfile
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, TypedDict
 
 import pytest
@@ -26,7 +27,8 @@ from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
+
+    from pytest_mock import MockerFixture
 
 WIN: Final[bool] = sys.platform.startswith("win")
 
@@ -343,6 +345,60 @@ class _SetOnLogMatch(logging.Handler):
             self._logged.set()
 
 
+def own_primary_group(  # one keyword per way a group stops being private
+    mocker: MockerFixture,
+    gid: int,
+    *,
+    name: str = "me",
+    members: tuple[str, ...] = (),
+    shared: bool = False,
+    supplementary: bool = False,
+    other_name: str = "alice",
+    grouplist_error: UnicodeEncodeError | ValueError | None = None,
+    nsswitch: str | None = "passwd: files systemd\ngroup: files systemd\n",
+) -> None:
+    import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    account: Final[pwd.struct_passwd] = pwd.struct_passwd(("me", "x", os.geteuid(), gid, "", "/", "/bin/sh"))
+    other_gid: Final[int] = gid if shared else gid + 1
+    other: Final[pwd.struct_passwd] = pwd.struct_passwd((
+        other_name,
+        "x",
+        os.geteuid() + 1,
+        other_gid,
+        "",
+        "/",
+        "/bin/sh",
+    ))
+    mocker.patch("pwd.getpwuid", return_value=account, autospec=True)
+    mocker.patch("pwd.getpwall", return_value=[account, other], autospec=True)
+    mocker.patch("grp.getgrgid", return_value=grp.struct_group((name, "x", gid, list(members))), autospec=True)
+
+    def login_groups(user: str, base: int) -> list[int]:
+        if grouplist_error is not None:
+            raise grouplist_error
+        # the current account is always in its own group, so a lookup that does not skip it refuses every group
+        return [base, gid] if user == "me" or (user == other_name and supplementary) else [base]
+
+    mocker.patch("os.getgrouplist", autospec=True, side_effect=login_groups)
+
+    def read_nsswitch(path: Path, encoding: str | None = None) -> str:
+        if path != Path("/etc/nsswitch.conf"):
+            with path.open(encoding=encoding) as stream:
+                return stream.read()
+        if nsswitch is None:
+            raise FileNotFoundError(path)
+        return nsswitch
+
+    mocker.patch.object(Path, "read_text", autospec=True, side_effect=read_nsswitch)
+
+
+ONLY_LINUX: Final[pytest.MarkDecorator] = pytest.mark.skipif(
+    sys.platform != "linux", reason="pipx trusts a per-user group only on Linux"
+)
+
+
 def hold_first_venv_until_others_start(
     before_venv_subprocess: Callable[[Path, Callable[[], None]], None], venv_names: list[str]
 ) -> None:
@@ -358,6 +414,7 @@ def hold_first_venv_until_others_start(
 
 __all__ = [
     "LEGACY_MAIN_PACKAGE",
+    "ONLY_LINUX",
     "PACKAGE_CACHE_DIR_NAME",
     "PIPX_METADATA_LEGACY_VERSIONS",
     "SKIP_IF_WINDOWS",
@@ -376,6 +433,7 @@ __all__ = [
     "local_git_spec",
     "mock_legacy_venv",
     "module_version",
+    "own_primary_group",
     "pipx_subprocess_env",
     "remove_venv_interpreter",
     "run_pipx_cli",

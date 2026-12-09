@@ -95,9 +95,18 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
         ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
         path that another account can change. pipx checks the path and its parents for group or world write permission
-        and ownership by someone other than you or root. A sticky directory can protect an existing entry you or root
-        own. Commands that accept ``--pip-args`` can take those options again for a single run. ``pipx list --outdated``
-        reports the environment as failed when a recorded source fails these checks.
+        and ownership by someone other than you or root. On Linux, group write permission is allowed when the group is
+        named after you, is your primary group and has no other member, as the per-user groups of Debian and Ubuntu do.
+        pipx only trusts that list when ``/etc/nsswitch.conf`` lists only ``files`` or ``systemd`` for ``passwd``,
+        ``group`` and, when set, ``initgroups``, since a directory service such as LDAP can add members it cannot see,
+        and it refuses an entry with an access control list. pipx also asks the system's own group lookup which groups
+        every other account gets at login, and refuses the group when any of them gets it, when another account's name
+        is not valid UTF-8, or when the locale encoding is not UTF-8 and an account name is not ASCII. That lookup
+        includes members systemd adds, except while the systemd user database service is down: glibc then reports
+        success without them. A group password set with ``gpasswd`` lets other accounts join the group, so do not set
+        one on your own group. A sticky directory can protect an existing entry you or root own. Commands that accept
+        ``--pip-args`` can take those options again for a single run. ``pipx list --outdated`` reports the environment
+        as failed when a recorded source fails these checks.
     - - ``include_dependencies``
       - Whether pipx exposes apps and man pages from all dependencies.
     - - ``include_resources_from``

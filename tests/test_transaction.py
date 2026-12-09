@@ -172,7 +172,8 @@ def test_restore_venv_keeps_the_backup_if_rename_fails(venv_dir: Path, mocker: M
     assert (str(backup_dir) in str(raised.value), _trash_contents()) == (True, ["v1"])
 
 
-def test_recover_interrupted_in_place_rollback(venv_dir: Path, mocker: MockerFixture) -> None:
+@pytest.fixture
+def interrupted_rollback(venv_dir: Path, mocker: MockerFixture) -> None:
     backup: Final[VenvBackup] = VenvBackup(venv_dir, enabled=True)
     backup.copy()
     (venv_dir / "marker").write_text("v2", encoding="utf-8")
@@ -181,11 +182,31 @@ def test_recover_interrupted_in_place_rollback(venv_dir: Path, mocker: MockerFix
         backup.restore()
     mocker.stop(busy)
 
+
+@pytest.mark.usefixtures("interrupted_rollback")
+def test_recover_interrupted_in_place_rollback(venv_dir: Path) -> None:
     transaction.recover_reinstall(venv_dir)
 
     assert ((venv_dir / "marker").read_text(encoding="utf-8"), transaction.find_reinstall_backup(venv_dir)) == (
         "v1",
         None,
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("interrupted_rollback")
+def test_recover_refuses_a_backup_another_account_can_change(venv_dir: Path) -> None:
+    pending: Final[tuple[Path, Path] | None] = transaction.find_reinstall_backup(venv_dir)
+    assert pending is not None
+    _, backup = pending
+    backup.chmod(0o770)
+
+    with pytest.raises(PipxError) as error:
+        transaction.recover_reinstall(venv_dir)
+
+    assert error.value.raw_message == (
+        f"Could not restore demo. Another account can change {backup}. Remove that access with "
+        f"`chmod g-w,o-w {backup}`, or set PIPX_HOME to a directory only you can change."
     )
 
 
