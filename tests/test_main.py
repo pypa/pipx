@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -484,6 +485,13 @@ def test_get_pip_args_keeps_non_empty_index_in_pip_args(pip_args: str) -> None:
 
 _LOCAL: Final[pytest.ParameterSet] = pytest.param("OVERRIDE_PIPX_HOME", [], id="local")
 _GLOBAL: Final[pytest.ParameterSet] = pytest.param("OVERRIDE_PIPX_GLOBAL_HOME", ["--global"], id="global")
+# an empty value counts as unset, which also hides whatever the shell running the tests exports
+_GLOBAL_FOLDER_VARIABLES: Final[tuple[str, ...]] = (
+    "PIPX_GLOBAL_HOME",
+    "PIPX_GLOBAL_BIN_DIR",
+    "PIPX_GLOBAL_MAN_DIR",
+    "PIPX_GLOBAL_COMPLETION_DIR",
+)
 
 
 @_SKIP_WITHOUT_PERMISSIONS
@@ -496,26 +504,64 @@ def test_read_only_command_runs_without_writable_home(locked_home: Path, flags: 
 
 @_SKIP_WITHOUT_PERMISSIONS
 @pytest.mark.parametrize(
-    ("locked_home", "flags", "fix"),
+    ("locked_home", "flags", "environment", "fix"),
     [
         pytest.param(
-            *_LOCAL.values, "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories", id="local"
+            *_LOCAL.values, {}, "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories", id="local"
         ),
         pytest.param(
             *_GLOBAL.values,
+            {},
             "run pipx with sudo, or point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable"
             " directories",
             id="global",
+        ),
+        pytest.param(
+            *_GLOBAL.values,
+            {"PIPX_GLOBAL_HOME": "/srv/pipx", "PIPX_GLOBAL_BIN_DIR": "", "PIPX_GLOBAL_MAN_DIR": "/srv/man"},
+            "run pipx with sudo --preserve-env=PIPX_GLOBAL_HOME,PIPX_GLOBAL_MAN_DIR, or point PIPX_GLOBAL_HOME,"
+            " PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable directories",
+            id="global-custom-folders",
         ),
     ],
     indirect=["locked_home"],
 )
 def test_unwritable_home_reports_error(
-    locked_home: Path, capsys: pytest.CaptureFixture[str], flags: list[str], fix: str
+    locked_home: Path,
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+    *,
+    flags: list[str],
+    environment: dict[str, str],
+    fix: str,
 ) -> None:
+    mocker.patch.dict(os.environ, dict.fromkeys(_GLOBAL_FOLDER_VARIABLES, "") | environment)
+
     assert (run_pipx_cli(["install", *flags, "pycowsay"]), capsys.readouterr().err) == (
         1,
-        f"Cannot create {locked_home}: permission denied; {fix}.\n",
+        f"Cannot create {locked_home}: Permission denied; {fix}.\n",
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_global_home_forbidden_even_for_root_skips_sudo(
+    capsys: pytest.CaptureFixture[str], mocker: MockerFixture
+) -> None:
+    mocker.patch.dict(os.environ, dict.fromkeys(_GLOBAL_FOLDER_VARIABLES, "") | {"PIPX_GLOBAL_HOME": "/srv/pipx"})
+    mocker.patch.object(
+        main,
+        "mkdir",
+        autospec=True,
+        side_effect=PermissionError(errno.EPERM, "Operation not permitted", "/srv/pipx/venvs"),
+    )
+
+    assert (run_pipx_cli(["install", "--global", "pycowsay"]), capsys.readouterr().err) == (
+        1,
+        (
+            "Cannot create /srv/pipx/venvs: Operation not permitted; point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and"
+            " PIPX_GLOBAL_MAN_DIR at writable directories.\n"
+        ),
     )
 
 
