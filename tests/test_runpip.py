@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
+import pipx.main
 from harness import (
     SKIP_IF_WINDOWS,
     app_name,
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from pytest_mock import MockerFixture
+    from pytest_mock import MockerFixture, MockType
 
     from pipx.pipx_metadata_file import PackageInfo
 
@@ -41,6 +42,51 @@ if TYPE_CHECKING:
 def test_runpip(scope_args: list[str], pip_command: str) -> None:
     assert not run_pipx_cli(["install", *scope_args, "pycowsay"])
     assert not run_pipx_cli(["runpip", *scope_args, "pycowsay", pip_command])
+
+
+@pytest.mark.parametrize(
+    ("pip_command", "expected"),
+    [
+        pytest.param("list --format 'freeze'", "pycowsay==", id="quoted-value"),
+        pytest.param("list --format freeze --exclude O'Brien", "pycowsay==", id="apostrophe-in-word"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_splits_windows_command_line(
+    mocker: MockerFixture, capfd: pytest.CaptureFixture[str], pip_command: str, expected: str
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capfd.readouterr()
+    mocker.patch.object(pipx.main, "WINDOWS", True)
+
+    assert not run_pipx_cli(["runpip", "pycowsay", pip_command])
+
+    assert expected in capfd.readouterr().out
+
+
+# pretending to be POSIX on Windows sends the environment lock to fcntl, which Windows lacks
+@pytest.mark.parametrize(
+    "windows", [pytest.param(True, id="windows"), pytest.param(False, id="posix", marks=SKIP_IF_WINDOWS)]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_keeps_single_quoted_word(mocker: MockerFixture, windows: bool) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    mocker.patch.object(pipx.main, "WINDOWS", windows)
+    run_pip: Final[MockType] = mocker.patch("pipx.commands.run_pip.run_pip", return_value=0, autospec=True)
+
+    assert not run_pipx_cli(["runpip", "pycowsay", "'a b'"])
+
+    assert run_pip.call_args.args[2] == ["a b"]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_runpip_rejects_unclosed_quote(capfd: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capfd.readouterr()
+
+    assert run_pipx_cli(["runpip", "pycowsay", "list --format 'freeze"]) == 1
+
+    assert "invalid pip arguments: No closing quotation" in capfd.readouterr().err
 
 
 @pytest.mark.parametrize(
