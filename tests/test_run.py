@@ -204,7 +204,7 @@ def test_run_preserves_explicit_app_name(
 def test_run_missing_app_hint_quotes_the_spec(
     mocker: MockerFixture, capsys: pytest.CaptureFixture[str], windows: bool, quoted_spec: str
 ) -> None:
-    mocker.patch.object(pipx.commands.run, "WINDOWS", windows)
+    mocker.patch("pipx.commands.run.WINDOWS", windows)
 
     assert run_pipx_cli(["run", "--spec", "pycowsay>=0.0.0.1", "cowsayy"]) == 1
 
