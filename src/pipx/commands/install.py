@@ -725,6 +725,7 @@ def _install_into_venv(
     with run.venv_lock or run.venv_container.venv_lock(venv_dir):
         try:  # ruff:ignore[too-many-statements-in-try-clause]  # one PipxError handler must cover the whole existing-venv resolution
             venv_dir = recover_reinstall(venv_dir, enabled=not options.existing.reinstall)
+            _reject_non_directory_store_entry(venv_dir, package_name)
             exists: Final[bool] = venv_dir.exists() and any(venv_dir.iterdir())
             installs_pip: Final[bool] = canonicalize_name(package_name) == "pip"
             venv = Venv(
@@ -797,6 +798,12 @@ def _install_into_venv(
             return False
         run.packages.append(_installed_package(built, package_name))
         return True
+
+
+def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
+    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
+        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
+        raise PipxError(msg)
 
 
 # holds everything needed to fill a venv, letting pipx repeat it when the first interpreter turns out unsupported

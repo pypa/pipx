@@ -223,7 +223,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         self.pipx_metadata: Final[PipxMetadata] = PipxMetadata(venv_dir=path)
         self.verbose = verbose
         self.do_animation: Final[bool] = not verbose
-        self._existing: Final[bool] = self.root.exists() and next(self.root.iterdir(), None) is not None
+        self._existing: Final[bool] = self.root.is_dir() and next(self.root.iterdir(), None) is not None
         # a directory without a readable record (an install that failed before writing it) has no backend to keep
         recorded: Final[bool] = self._existing and self.pipx_metadata.read_metadata_version is not None
         self._backend: Final[_ChosenBackend] = self._resolve_backend(

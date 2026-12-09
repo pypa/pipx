@@ -1027,6 +1027,8 @@ def test_unrecorded_legacy_copy_is_preserved(mocker: MockerFixture, dotted_app_w
             ["inject", "pycowsay", "isort"], "Can't inject 'isort' into nonexistent Virtual Environment", id="inject"
         ),
         pytest.param(["uninject", "pycowsay", "isort"], "Virtual environment pycowsay does not exist.", id="uninject"),
+        pytest.param(["install", "pycowsay"], "Cannot install pycowsay:", id="install"),
+        pytest.param(["runpip", "pycowsay", "list"], "pipx has no venv for 'pycowsay'", id="runpip"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1042,6 +1044,19 @@ def test_command_reports_a_store_entry_that_is_not_a_directory(
     output = capsys.readouterr()
     assert message in " ".join((output.out + output.err).split())
     assert entry.read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_reports_a_dangling_store_link(capsys: pytest.CaptureFixture[str]) -> None:
+    entry: Final[Path] = CTX.venvs / "pycowsay"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.symlink_to(entry.with_name("gone"), target_is_directory=True)
+
+    assert run_pipx_cli(["install", "pycowsay"]) == 1
+
+    output = capsys.readouterr()
+    assert "Cannot install pycowsay:" in " ".join((output.out + output.err).split())
+    assert entry.is_symlink()
 
 
 @pytest.mark.parametrize(
