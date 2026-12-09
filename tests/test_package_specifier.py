@@ -135,12 +135,19 @@ def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: Moc
         pytest.param((), "passwd: files\ngroup: files\nhosts: files dns", id="unterminated-other-line"),
     ],
 )
+@pytest.mark.parametrize(
+    "memberships",
+    [
+        pytest.param((), id="no-userdb-drop-in"),
+        pytest.param(("me:me.membership", "other:wheel.membership", "other:me.user"), id="userdb-unrelated"),
+    ],
+)
 def test_changeable_by_others_trusts_a_per_user_group(
-    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...], nsswitch: str
+    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...], nsswitch: str, memberships: tuple[str, ...]
 ) -> None:
     (directory := tmp_path / "pipx").mkdir()
     directory.chmod(0o775)
-    own_primary_group(mocker, directory.stat().st_gid, members=members, nsswitch=nsswitch)
+    own_primary_group(mocker, directory.stat().st_gid, members=members, nsswitch=nsswitch, memberships=memberships)
 
     assert changeable_by_others(directory) is None
 
@@ -178,6 +185,24 @@ def test_changeable_by_others_refuses_a_shared_group(
     (directory := tmp_path / "pipx").mkdir()
     directory.chmod(mode)
     own_primary_group(mocker, directory.stat().st_gid, name=name, members=members, shared=shared, nsswitch=nsswitch)
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
+@pytest.mark.parametrize(
+    "memberships",
+    [
+        pytest.param(("other:me.membership",), id="userdb-adds-member"),
+        pytest.param(PermissionError(13, "Permission denied"), id="userdb-unreadable"),
+    ],
+)
+def test_changeable_by_others_refuses_a_group_userdb_can_widen(
+    tmp_path: Path, mocker: MockerFixture, memberships: tuple[str, ...] | OSError
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, memberships=memberships)
 
     assert changeable_by_others(directory) == directory
 

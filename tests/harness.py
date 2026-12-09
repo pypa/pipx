@@ -26,7 +26,7 @@ from pipx.util import get_venv_paths
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from pytest_mock import MockerFixture
 
@@ -353,6 +353,7 @@ def own_primary_group(
     members: tuple[str, ...] = (),
     shared: bool = False,
     nsswitch: str | None = "passwd: files systemd\ngroup: files systemd\n",
+    memberships: tuple[str, ...] | OSError = (),
 ) -> None:
     import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
     import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
@@ -372,6 +373,18 @@ def own_primary_group(
         return nsswitch
 
     mocker.patch.object(Path, "read_text", autospec=True, side_effect=read_nsswitch)
+
+    def list_userdb(path: Path) -> Iterator[Path]:
+        if path.name != "userdb":
+            with os.scandir(path) as entries:
+                return iter([Path(entry.path) for entry in entries])
+        if path != Path("/etc/userdb"):
+            raise FileNotFoundError(path)
+        if isinstance(memberships, OSError):
+            raise memberships
+        return iter([path / name for name in memberships])
+
+    mocker.patch.object(Path, "iterdir", autospec=True, side_effect=list_userdb)
 
 
 ONLY_LINUX: Final[pytest.MarkDecorator] = pytest.mark.skipif(

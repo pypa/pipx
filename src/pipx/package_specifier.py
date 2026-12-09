@@ -1827,6 +1827,7 @@ def private_group(location: Path, gid: int) -> bool:
         and set(group.gr_mem) <= {account.pw_name}
         and _local_account_databases()
         and all(other.pw_gid != gid or other.pw_uid == account.pw_uid for other in pwd.getpwall())
+        and not _userdb_adds_member(group.gr_name, account.pw_name)
     ):
         return False
     try:
@@ -1855,6 +1856,23 @@ def _local_account_databases() -> bool:
         for database, services in sources.items()
         if database in {"passwd", "group", "initgroups"}
     )
+
+
+def _userdb_adds_member(group: str, user: str) -> bool:
+    # nss-systemd makes every <user>:<group>.membership drop-in a member (nss-systemd(8)); systemd-homed and userdb
+    # user records can also list groups in memberOf, which pipx cannot read, so that gap needs an administrator
+    for directory in ("/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/local/lib/userdb", "/usr/lib/userdb"):
+        try:
+            names = [entry.name for entry in Path(directory).iterdir()]
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        for name in names:
+            member, separator, member_group = name.removesuffix(".membership").partition(":")
+            if name.endswith(".membership") and separator and member_group == group and member != user:
+                return True
+    return False
 
 
 def changeable_recorded_source(pip_args: list[str], venv_dir: Path) -> str | None:
