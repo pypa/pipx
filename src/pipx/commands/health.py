@@ -162,7 +162,11 @@ def repair(
                 venv_dir = recover_reinstall(requested)
                 outcome = _repair_environment(venv_dir, venv_lock, options)
             except PipxError as error:
-                failures.append(_FailedRepair(environment=venv_dir.name, error=str(error)))
+                failures.append(
+                    _FailedRepair(
+                        environment=venv_dir.name, error=error.raw_message, backend_output=error.backend_output
+                    )
+                )
                 messages.append(
                     OutputMessage(text=f"{venv_dir.name}: {error}", stream=OutputStream.STDERR, level=OutputLevel.ERROR)
                 )
@@ -182,7 +186,12 @@ def repair(
         messages=tuple(messages),
         exit_code=ExitCode(1 if failures else 0),
         errors=tuple(
-            OperationError(code="environment_repair_failed", message=failure.error, environment=failure.environment)
+            OperationError(
+                code="environment_repair_failed",
+                message=failure.error,
+                environment=failure.environment,
+                backend_output=failure.backend_output,
+            )
             for failure in failures
         ),
         succeeded=bool(repaired),
@@ -216,6 +225,7 @@ class _RepairedEnvironment:
 class _FailedRepair:
     environment: str
     error: str
+    backend_output: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -181,7 +181,7 @@ def _upgrade_venv(
             )
             # install does not raise when it does not render, so surface a failed result here
             if installed.errors:
-                raise PipxError(installed.errors[0].message)
+                raise installed.errors[0].to_error()
             messages.extend(installed.messages)
             return ()
         msg: Final[str] = f"""
@@ -700,7 +700,12 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
         messages=tuple(messages),
         exit_code=ExitCode(1 if failures or interrupted else 0),
         errors=tuple(
-            OperationError(code="package_upgrade_failed", message=failure.error, environment=failure.environment)
+            OperationError(
+                code="package_upgrade_failed",
+                message=failure.error,
+                environment=failure.environment,
+                backend_output=failure.backend_output,
+            )
             for failure in failures
         ),
         succeeded=bool(results or skipped),
@@ -752,7 +757,11 @@ def _upgrade_listed_venv(
             messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
             return _VenvUpgrade(
                 messages=tuple(messages),
-                failures=(_FailedUpgrade(environment=venv_dir.name, error=str(error)),),
+                failures=(
+                    _FailedUpgrade(
+                        environment=venv_dir.name, error=error.raw_message, backend_output=error.backend_output
+                    ),
+                ),
             )
     return _VenvUpgrade(
         messages=(
@@ -788,6 +797,7 @@ def _raise_check_failures(venv: Venv, check_failures: dict[str, list[str]]) -> N
 class _FailedUpgrade:
     environment: str
     error: str
+    backend_output: str = ""
 
 
 def _interrupted_upgrade(venv_dir: Path) -> _VenvUpgrade:

@@ -481,8 +481,9 @@ def install(
                 errors=(
                     OperationError(
                         code="package_install_failed",
-                        message=prepare_error.report,
+                        message=prepare_error.raw_message,
                         environment=redact_url_credentials(package_spec),
+                        backend_output=prepare_error.backend_output,
                     ),
                 ),
             ),
@@ -517,7 +518,12 @@ def install(
             messages=tuple(run.messages),
             exit_code=ExitCode(1 if run.failures else 0),
             errors=tuple(
-                OperationError(code="package_install_failed", message=f.error, environment=f.environment)
+                OperationError(
+                    code="package_install_failed",
+                    message=f.error,
+                    environment=f.environment,
+                    backend_output=f.backend_output,
+                )
                 for f in run.failures
             ),
             succeeded=bool(run.packages or run.skipped),
@@ -1050,7 +1056,9 @@ def _record_install_failure(
     environment: str,
     error: PipxError,
 ) -> None:
-    failures.append(_FailedInstall(environment=environment, error=error.report))
+    failures.append(
+        _FailedInstall(environment=environment, error=error.raw_message, backend_output=error.backend_output)
+    )
     messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
 
 
@@ -1058,6 +1066,7 @@ def _record_install_failure(
 class _FailedInstall:
     environment: str
     error: str
+    backend_output: str
 
 
 def _build_and_expose(

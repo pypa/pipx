@@ -46,6 +46,31 @@ def test_reinstall_all() -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_reinstall_all_json_failure_reports_unwrapped_message_then_installer_lines(
+    make_project_with_dependency: Callable[[str], Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project: Final[Path] = make_project_with_dependency("pycowsay==0.0.0.2")
+    assert not run_pipx_cli(["install", str(project)])
+    pyproject: Final[Path] = project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace("pycowsay==0.0.0.2", "no-such-dependency-for-pipx"),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["reinstall-all", "--output", "json"])
+
+    first, _, installer_output = json.loads(capsys.readouterr().out)["errors"][0]["message"].partition("\n")
+    assert (first, "no-such-dependency-for-pipx" in installer_output) == (
+        f"Error installing empty-project from spec {str(project)!r}.",
+        True,
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_all_keeps_injected_pin() -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"]])

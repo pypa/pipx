@@ -174,7 +174,10 @@ def _reinstall_locked(
             exit_code=ExitCode(1),
             errors=(
                 OperationError(
-                    code="environment_reinstall_failed", message=str(error_raised), environment=venv_dir.name
+                    code="environment_reinstall_failed",
+                    message=error_raised.raw_message,
+                    environment=venv_dir.name,
+                    backend_output=error_raised.backend_output,
                 ),
             ),
         )
@@ -529,8 +532,7 @@ def _require_injected_url(injected_package: PackageInfo, venv_name: str) -> str:
 def _raise_first_error(errors: tuple[OperationError, ...]) -> None:
     # raising from a helper keeps the raise out of the caller's try block
     if errors:
-        # the message already ends with the installer's output, which wrapping would join into its text
-        raise PipxError(errors[0].message, keep_newlines=True)
+        raise errors[0].to_error()
 
 
 def replay_injections(

@@ -641,7 +641,7 @@ def test_reinstall_pylock_restores_source_after_build_failure(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_reinstall_failure_wraps_its_message_and_keeps_installer_lines_apart(
+def test_reinstall_failure_wraps_its_message_and_shows_installer_lines_once(
     make_project_with_dependency: Callable[[str], Path],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -659,8 +659,7 @@ def test_reinstall_failure_wraps_its_message_and_keeps_installer_lines_apart(
     assert run_pipx_cli(["reinstall", "empty-project"])
 
     err: Final[str] = capsys.readouterr().err
-    # pipx's own line wraps at the terminal width, and pip's lines follow it unjoined
-    assert ("Error installing empty-project from\nspec '" in err, "'.\nERROR: Could not find" in err) == (True, True)
+    assert ("Error installing empty-project from\nspec '" in err, err.count("ERROR: Could not find")) == (True, 1)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

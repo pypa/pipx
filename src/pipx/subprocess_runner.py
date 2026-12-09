@@ -567,11 +567,23 @@ def subprocess_post_check(completed_process: subprocess.CompletedProcess[str], *
         return
     # a streamed run already showed its output live
     if not streamed and completed_process.stdout is not None:
-        print(completed_process.stdout, file=sys.stdout, end="")  # ruff:ignore[print]  # relays subprocess output to the user
+        # JSON output keeps stdout for the envelope
+        destination: Final[TextIO] = sys.stderr if _STREAM_STDOUT_TO_STDERR.get() else sys.stdout
+        print(completed_process.stdout, file=destination, end="")  # relays subprocess output to the user
     if not streamed and completed_process.stderr is not None:
         print(completed_process.stderr, file=sys.stderr, end="")  # ruff:ignore[print]  # relays subprocess output to the user
     msg = f"{redact_command_line(completed_process.args)!r} failed"
-    raise PipxError(msg)
+    raise PipxError(msg, backend_output=as_displayed(completed_process.stderr or completed_process.stdout or ""))
+
+
+def as_displayed(output: str) -> str:
+    """Return the output of a process as a terminal last showed it.
+
+    :param output: what the process wrote.
+    :returns: the output with each line cut to the text after its last carriage return, and stripped.
+    """
+    # a progress bar redraws its line after each carriage return, so a terminal keeps only the text after the last
+    return "\n".join(line.rpartition("\r")[2].rstrip() for line in output.split("\n")).strip()
 
 
 @contextmanager
@@ -589,6 +601,7 @@ def private_installer_staging(directory: Path | None) -> Generator[None]:
 
 
 __all__ = [
+    "as_displayed",
     "exec_app",
     "get_site_packages",
     "private_installer_staging",

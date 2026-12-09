@@ -91,6 +91,43 @@ def test_sync_manifest_installs_declared_tool(
     ) == ("pycowsay==0.0.0.2", "-managed", ["pycowsay"], True)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_failure_wraps_its_message_and_shows_installer_output_once(
+    write_manifest: Callable[[str], Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest: Final[Path] = write_manifest(_manifest("no-such-package-for-pipx", "no-such-package-for-pipx"))
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["manifest", "sync", str(manifest)])
+
+    err: Final[str] = capsys.readouterr().err
+    assert (err.count("ERROR: No matching distribution"), err.splitlines()[-2:]) == (
+        1,
+        ["Error installing", "no-such-package-for-pipx."],
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_json_failure_keeps_message_and_installer_output_apart(
+    write_manifest: Callable[[str], Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+    monkeypatch.setenv("COLUMNS", "40")
+    mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(["pip"], 1, "", "ERROR: the package index is down"),
+    )
+
+    assert run_pipx_cli(["manifest", "sync", str(manifest), "--output", "json"])
+
+    message: Final[str] = json.loads(capsys.readouterr().out)["errors"][0]["message"]
+    assert message == "'pip' failed\nERROR: the package index is down"
+
+
 @pytest.mark.parametrize(
     "command",
     [

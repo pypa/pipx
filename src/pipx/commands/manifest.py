@@ -93,9 +93,12 @@ def sync_manifest(
                 venv_dir: Final[Path] = recover_reinstall(requested)
                 state: Final[_VenvState] = _read_venv_state(venv_dir)
             except PipxError as error:
-                message: Final[str] = str(error)
-                failures.append(_FailedTool(environment=tool.environment, error=message))
-                messages.append(OutputMessage(text=message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+                failures.append(
+                    _FailedTool(
+                        environment=tool.environment, error=error.raw_message, backend_output=error.backend_output
+                    )
+                )
+                messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
                 continue
             if state.existed and state.recorded.main_package.pinned:
                 messages.append(
@@ -106,10 +109,18 @@ def sync_manifest(
                     )
                 )
                 continue
-            error_message: Final[str | None] = _install_tool(tool, options, venv_dir, venv_lock, state)
-            if error_message is not None:
-                failures.append(_FailedTool(environment=tool.environment, error=error_message))
-                messages.append(OutputMessage(text=error_message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+            install_error: Final[PipxError | None] = _install_tool(tool, options, venv_dir, venv_lock, state)
+            if install_error is not None:
+                failures.append(
+                    _FailedTool(
+                        environment=tool.environment,
+                        error=install_error.raw_message,
+                        backend_output=install_error.backend_output,
+                    )
+                )
+                messages.append(
+                    OutputMessage(text=str(install_error), stream=OutputStream.STDERR, level=OutputLevel.ERROR)
+                )
             else:
                 synced.append(tool.environment)
                 # A previously hidden environment may still have injections to expose.
@@ -128,7 +139,12 @@ def sync_manifest(
         messages=tuple(messages),
         exit_code=ExitCode(1) if failures else EXIT_CODE_OK,
         errors=tuple(
-            OperationError(code="manifest_sync_failed", message=failure.error, environment=failure.environment)
+            OperationError(
+                code="manifest_sync_failed",
+                message=failure.error,
+                environment=failure.environment,
+                backend_output=failure.backend_output,
+            )
             for failure in failures
         ),
         succeeded=bool(synced),
@@ -392,6 +408,7 @@ class _VenvState:
 class _FailedTool:
     environment: str
     error: str
+    backend_output: str
 
 
 def _install_tool(
@@ -400,7 +417,7 @@ def _install_tool(
     venv_dir: Path,
     venv_lock: BaseFileLock,
     state: _VenvState,
-) -> str | None:
+) -> PipxError | None:
     try:
         preinstall_packages: Final[list[str]] = (
             trusted_recorded_preinstall_packages(state.recorded.main_package.preinstall_packages, venv_dir)
@@ -442,9 +459,9 @@ def _install_tool(
                 venv_lock=venv_lock,
             )
     except PipxError as error:
-        return str(error)
+        return error
     # install returns a failed result rather than raising when it does not render, so check both
-    return outcome.errors[0].message if outcome.errors else None
+    return outcome.errors[0].to_error() if outcome.errors else None
 
 
 def _prune_environments(

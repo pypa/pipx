@@ -164,9 +164,10 @@ def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay con
                 errors.append(
                     OperationError(
                         code="package_inject_failed",
-                        message=error.report,
+                        message=error.raw_message,
                         environment=venv_dir.name,
                         package=redact_url_credentials(failed),
+                        backend_output=error.backend_output,
                     )
                 )
                 messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
@@ -213,7 +214,7 @@ def _finish_inject(
             tuple(message for message in result.messages if message.level is OutputLevel.NORMAL),
             quiet=0,
         )
-        raise PipxError(result.errors[0].message)
+        raise result.errors[0].to_error()
     render_result(result, output=OutputFormat.HUMAN, quiet=0)
     return result
 

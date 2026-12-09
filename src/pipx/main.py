@@ -209,7 +209,9 @@ def _dispatch(argv: list[str]) -> ExitCode:
             raise
         print(  # ruff:ignore[print]  # user-facing CLI output
             error_envelope(
-                _command_tokens(parsed_pipx_args), OperationError(code="pipx_error", message=error.report), ExitCode(1)
+                _command_tokens(parsed_pipx_args),
+                OperationError(code="pipx_error", message=error.raw_message, backend_output=error.backend_output),
+                ExitCode(1),
             )
         )
         return ExitCode(1)
@@ -2245,14 +2247,11 @@ def package_is_path(package: str) -> None:
     :raises PipxError: when the spec contains a path separator.
     """
     if any(separator in package for separator in (os.path.sep, os.path.altsep) if separator):
-        raise PipxError(
-            pipx_wrap(
-                f"""
-                Error: '{redact_url_credentials(package)}' looks like a path.
-                Expected the name of an installed package.
-                """
-            )
-        )
+        msg: Final[str] = f"""
+            Error: '{redact_url_credentials(package)}' looks like a path.
+            Expected the name of an installed package.
+            """
+        raise PipxError(msg)
 
 
 def _validate_backend_available(backend: BackendOptions) -> None:
