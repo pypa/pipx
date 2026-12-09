@@ -1670,8 +1670,15 @@ def _add_run(subparsers: argparse._SubParsersAction, shared_parser: argparse.Arg
 
 
 def _split_python_args(python_args: str) -> list[str]:
+    lexer: Final[shlex.shlex] = shlex.shlex(python_args, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if WINDOWS:
+        # as for --pip-args, posix=False would hand Python the quotes inside each token; dropping escapes instead keeps
+        # the backslash a path separator
+        lexer.escape = ""
     try:
-        return shlex.split(python_args, posix=not WINDOWS)
+        return list(lexer)
     except ValueError as exc:
         msg = f"invalid Python arguments: {exc}"
         raise argparse.ArgumentTypeError(msg) from exc

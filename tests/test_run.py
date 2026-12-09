@@ -850,6 +850,28 @@ def test_run_rejects_invalid_python_args(capsys: pytest.CaptureFixture[str]) -> 
     assert "invalid Python arguments: No closing quotation" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("windows", "python_args", "expected"),
+    [
+        pytest.param(True, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="windows-double"),
+        pytest.param(
+            True, r"-X 'pycache_prefix=C:\My Cache'", ["-X", r"pycache_prefix=C:\My Cache"], id="windows-single-path"
+        ),
+        pytest.param(False, '-W "ignore:a b:UserWarning"', ["-W", "ignore:a b:UserWarning"], id="posix-double"),
+    ],
+)
+def test_run_python_args_drop_quotes(
+    mocker: MockerFixture, windows: bool, python_args: str, expected: list[str]
+) -> None:
+    mocker.patch.object(pipx.main, "WINDOWS", windows)
+
+    args: Final[Namespace] = pipx.main.parse_pipx_args(
+        pipx.main.get_command_parser(), ["run", "--python-args", python_args, "demo"]
+    )
+
+    assert args.python_args == expected
+
+
 @pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_passes_python_args_to_app(tmp_path: Path, backend: str) -> None:
