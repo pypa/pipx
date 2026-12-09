@@ -121,6 +121,8 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
             existing = _GLOBAL_PATH_FILE.read_text(encoding="utf-8") if _GLOBAL_PATH_FILE.exists() else ""
         except UnicodeDecodeError:  # pipx writes UTF-8, so undecodable bytes came from someone else
             existing = None
+        except OSError as error:  # an unreadable system file, such as one only root may read
+            raise _cannot_write_global_path(location, error) from error
         if existing == contents:
             print(  # ruff:ignore[print]  # user-facing CLI output
                 pipx_wrap(f"{location} is already in the system PATH configuration.", subsequent_indent=" " * 4)
@@ -143,8 +145,11 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
         )
         return False
 
-    _GLOBAL_PATH_FILE.write_text(contents, encoding="utf-8")
-    _GLOBAL_PATH_FILE.chmod(0o644)
+    try:
+        _GLOBAL_PATH_FILE.write_text(contents, encoding="utf-8")
+        _GLOBAL_PATH_FILE.chmod(0o644)
+    except OSError as error:  # the usual case is running without sudo, so the system directory refuses the write
+        raise _cannot_write_global_path(location, error) from error
     print(  # ruff:ignore[print]  # user-facing CLI output
         pipx_wrap(
             f"Success! Added {location} to the system PATH configuration at {_GLOBAL_PATH_FILE}.",
@@ -152,6 +157,14 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
         )
     )
     return True
+
+
+def _cannot_write_global_path(location: Path, error: OSError) -> PipxError:
+    msg: Final[str] = (
+        f"Cannot write the system PATH configuration at {_GLOBAL_PATH_FILE}: {error.strerror or error}. "
+        f"Check that the file is writable (the command usually needs sudo), or add {location} to PATH yourself."
+    )
+    return PipxError(msg)
 
 
 def _written_by_pipx(contents: str) -> bool:
