@@ -1165,15 +1165,25 @@ def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, includ
 def _is_standalone_interpreter(source_interpreter: Path | None) -> bool:
     if source_interpreter is None or not source_interpreter.is_absolute():
         return False
+    source: Final[Path | None] = resolve_recorded_path(source_interpreter)
+    cache: Final[Path | None] = resolve_recorded_path(CTX.standalone_python_cachedir)
+    return source is not None and cache is not None and cache in source.parents
+
+
+def resolve_recorded_path(path: Path) -> Path | None:
+    """Resolve a path recorded in an environment's metadata.
+
+    :param path: the recorded path, which may no longer exist.
+    :returns: the resolved path, or None when it cannot be resolved.
+    """
     try:
         try:
-            source = source_interpreter.resolve(strict=True)
+            return path.resolve(strict=True)
         except FileNotFoundError:
             # The environment can outlive the Python installation recorded in its metadata.
-            source = source_interpreter.resolve()
-        return CTX.standalone_python_cachedir.resolve() in source.parents
+            return path.resolve()
     except (OSError, RuntimeError, ValueError):
-        return False
+        return None
 
 
 def _get_exposed_resource_names(
@@ -1671,6 +1681,7 @@ __all__ = [
     "package_name_from_spec",
     "remove_dropped_app_launchers",
     "remove_stale_venv_resources",
+    "resolve_recorded_path",
     "reuse_resource_dir_scans",
     "run_post_install_actions",
     "validate_expected_apps",
