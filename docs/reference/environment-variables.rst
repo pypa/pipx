@@ -45,8 +45,9 @@ instead:
     - - ``PIPX_SHARED_LIBS``
       - Override the shared libraries directory. pipx ignores it with ``--global``. Default: ``$PIPX_HOME/shared``.
     - - ``PIPX_DEFAULT_PYTHON``
-      - Python interpreter used when ``--python`` is not passed: a path, or a command name (``python3.12``) or version
-        (``3.12``) looked up on ``PATH``. Default: the interpreter running pipx (``sys.executable``); on Windows,
+      - Python interpreter used when ``--python`` is not passed: a path, a command name on ``PATH`` (``python3.12``),
+        or a version (``3.12``) resolved like ``--python``, without downloading an interpreter. Default: the interpreter
+        running pipx (``sys.executable``); on Windows,
         unless pipx runs inside a venv, the ``py`` launcher's default Python or ``python`` on ``PATH``.
     - - ``PIPX_DEFAULT_BACKEND``
       - Backend for new venvs, ``pip`` or ``uv``. Default: ``uv`` when `uv <https://docs.astral.sh/uv/>`_ 0.9.17 or
@@ -79,6 +80,11 @@ instead:
     it forces ``PIP_USER=0`` and ``PIP_DISABLE_PIP_VERSION_CHECK=1``, drops ``PIP_TARGET``, and defaults
     ``PIP_KEYRING_PROVIDER`` to ``subprocess``. See :doc:`Troubleshoot <../how-to/troubleshoot>` if ``pip`` behaves
     unexpectedly.
+
+    For package installs and outdated checks, pip runs from the pipx home. Relative locations in installer variables
+    such as ``PIP_FIND_LINKS``, ``PIP_CONFIG_FILE`` and ``UV_INDEX`` resolve from the directory where you ran pipx.
+    An explicit uv working directory changes that base. uv resolves bare index names against its configuration and the
+    caller’s directory. Use absolute paths inside configuration and requirements files.
 
 Legacy fallback home
 ====================

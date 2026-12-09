@@ -1,12 +1,11 @@
 from __future__ import annotations  # simplint: ignore[catch-all-module]  # established public import path
 
 from pipx.colors import BOLD, RED
-from pipx.constants import COMPLETION_SECTIONS, MACOS, MAN_SECTIONS, WINDOWS
+from pipx.constants import MACOS, MAN_SECTIONS, WINDOWS
 from pipx.emojis import HAZARD, STARS
 
 __lazy_modules__ = [
     "collections",
-    "filecmp",
     "importlib.machinery",
     "packaging.utils",
     "pathlib",
@@ -17,6 +16,7 @@ __lazy_modules__ = [
     "pipx.package_specifier",
     "pipx.paths",
     "pipx.pipx_metadata_file",
+    "pipx.resource_copies",
     "pipx.result",
     "pipx.trash",
     "pipx.util",
@@ -28,7 +28,6 @@ __lazy_modules__ = [
     "userpath",
 ]
 
-import filecmp
 import logging
 import os
 import re
@@ -54,14 +53,20 @@ from pipx.backends import PIP
 from pipx.backends.registry import env_default_backend, resolve_backend_name
 from pipx.fanout import in_turn
 from pipx.options import ExposureOptions
-from pipx.package_specifier import local_project_name, parse_specifier_for_install, valid_pypi_name
+from pipx.package_specifier import (
+    changeable_by_others,
+    local_project_name,
+    parse_specifier_for_install,
+    valid_pypi_name,
+)
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
+from pipx.resource_copies import copy_source, publish_copy
 from pipx.result import OutputMessage, OutputStream
 from pipx.trash import safe_unlink
 from pipx.util import PipxError, is_file_name, mkdir
-from pipx.venv import Venv, VenvContainer
-from pipx.wrap import pipx_wrap
+from pipx.venv import Venv
+from pipx.wrap import escape_control_chars, pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
@@ -70,33 +75,125 @@ if TYPE_CHECKING:
     from pipx.options import BackendOptions
     from pipx.venv_inspect import VenvMetadata
 
+    _QueuedPublication = tuple[str | None, Callable[[], tuple[OutputMessage, ...]]]
+
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _SAFE_SUFFIX: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._@+-]*")
+# Cache cross-version module names for repeated exposure checks.
+_SHADOWED_MODULE_NAMES: Final[frozenset[str]] = sys.stdlib_module_names.union(
+    {"pipx"},
+    # Names not present in every CPython 3.11 through 3.15 Python/stdlib_module_names.h.
+    [
+        "_android_support",
+        "_apple_support",
+        "_ast_unparse",
+        "_bootsubprocess",
+        "_colorize",
+        "_compression",
+        "_crypt",
+        "_hmac",
+        "_interpchannels",
+        "_interpqueues",
+        "_interpreters",
+        "_ios_support",
+        "_math_integer",
+        "_msi",
+        "_opcode_metadata",
+        "_py_warnings",
+        "_pydatetime",
+        "_pylong",
+        "_pyrepl",
+        "_remote_debugging",
+        "_sha2",
+        "_sha256",
+        "_sha512",
+        "_suggestions",
+        "_sysconfig",
+        "_types",
+        "_wmi",
+        "_zstd",
+        "aifc",
+        "annotationlib",
+        "asynchat",
+        "asyncore",
+        "audioop",
+        "cgi",
+        "cgitb",
+        "chunk",
+        "compression",
+        "crypt",
+        "distutils",
+        "imghdr",
+        "imp",
+        "lib2to3",
+        "mailcap",
+        "msilib",
+        "nis",
+        "nntplib",
+        "ossaudiodev",
+        "pipes",
+        "profiling",
+        "smtpd",
+        "sndhdr",
+        "spwd",
+        "sre_compile",
+        "sre_constants",
+        "sre_parse",
+        "sunau",
+        "telnetlib",
+        "uu",
+        "xdrlib",
+    ],
+)
+# Reuse the compiled suffix matcher across exposure checks.
+_CPYTHON_EXTENSION_SUFFIX: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?:
+        \.(?:cpython-31[1-5]t?d?|abi3t?)(?:-[\w-]+)?\.so  # POSIX versioned or stable ABI
+        | (?:_d)?\.cp31[1-5]t?(?:-(?:win\w*|mingw_\w+))?\.pyd  # Windows versioned ABI
+        | _d\.pyd                                                      # Windows untagged debug build
+    )\Z
+    """,
+    re.VERBOSE,
+)
 _SHARED_RESOURCES: Final[ContextVar[frozenset[Path]]] = ContextVar("shared_resources", default=frozenset())
 # shared links a fan-out task took over because they dangled, with the target they had and the one written
-_DANGLING_TAKEN: Final[ContextVar[dict[Path, tuple[Path, Path]]]] = ContextVar("dangling_taken")
 # None is a user's --force, which replaces whatever holds a name
 _REPLACEABLE_RESOURCES: Final[ContextVar[frozenset[Path] | None]] = ContextVar("replaceable_resources", default=None)
+_REPLACEABLE_DANGLING: Final[ContextVar[frozenset[Path] | None]] = ContextVar("replaceable_dangling", default=None)
 _RESOURCE_DIR_SCANS: Final[ContextVar[dict[Path, _ResourceDirScan] | None]] = ContextVar(
     "resource_dir_scans", default=None
 )
-_VENV_CLAIMS: Final[ContextVar[dict[Path, set[Path]] | None]] = ContextVar("venv_claims", default=None)
+_POST_INSTALL_ACTIONS: Final[ContextVar[list[_QueuedPublication] | None]] = ContextVar(
+    "post_install_actions", default=None
+)
 _CAN_SYMLINK_CACHE: Final[dict[Path, bool]] = {}
 
 
 @contextmanager
-def force_replaces_only(resource_paths: Iterable[Path]) -> Generator[None]:
-    """Let the enclosed exposures replace the given resource paths.
+def defer_post_install_actions(
+    *, enabled: bool, before_publish: Callable[[list[str]], None] | None = None
+) -> Generator[list[OutputMessage] | None]:
+    """Publish installed resources only after the enclosing rebuild succeeds.
 
-    :param resource_paths: the paths a rebuild may replace.
-    :yields: nothing, while the enclosed block runs.
+    :param enabled: whether the rebuild must validate before exposing resources.
+    :param before_publish: commit the queued package names to a recovery journal before publication.
+    :yields: the messages to append when publication finishes, or None when disabled.
     """
-    # a rebuild forces only to refresh its own exposed files, not to take names install left with their owner
-    token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_RESOURCES.set(frozenset(resource_paths))
+    if not enabled or _POST_INSTALL_ACTIONS.get() is not None:
+        yield None
+        return
+    actions: Final[list[_QueuedPublication]] = []
+    messages: Final[list[OutputMessage]] = []
+    token = _POST_INSTALL_ACTIONS.set(actions)
     try:
-        yield
+        yield messages
     finally:
-        _REPLACEABLE_RESOURCES.reset(token)
+        _POST_INSTALL_ACTIONS.reset(token)
+    if before_publish is not None:
+        before_publish([name for name, _ in actions if name is not None])
+    for _, action in actions:
+        messages.extend(action())
 
 
 @contextmanager
@@ -118,11 +215,9 @@ def expose_shared_resources_in_order(
     token: Final[Token[frozenset[Path]]] = _SHARED_RESOURCES.set(
         frozenset(path for path, count in counts.items() if count > 1)
     )
-    taken_token: Final[Token[dict[Path, tuple[Path, Path]]]] = _DANGLING_TAKEN.set({})
     try:
         yield
     finally:
-        _DANGLING_TAKEN.reset(taken_token)
         _SHARED_RESOURCES.reset(token)
 
 
@@ -173,108 +268,37 @@ def add_suffix(name: str, suffix: str) -> str:
     return f"{name}{suffix}"
 
 
+def is_venv_resource_path(path: Path, directory: Path, venv_root: Path) -> bool:
+    """Check whether a recorded entry's parent lies in the current environment's resource directory.
+
+    :param path: the recorded resource path.
+    :param directory: the expected resource directory.
+    :param venv_root: the current environment root.
+    :returns: whether the resolved parent lies in the resource directory within the environment.
+    """
+    if not path.is_absolute() or not is_file_name(path.name):
+        return False
+    try:
+        directory = directory.resolve()
+        # Keep cache-linked files from uv usable by resolving only the entry's parent.
+        return directory.is_relative_to(venv_root.resolve()) and path.parent.resolve().is_relative_to(directory)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 @contextmanager
 def reuse_resource_dir_scans() -> Generator[None]:
-    """Reuse directory scans and venv claims within the enclosed block.
+    """Reuse directory scans within the enclosed block.
 
     :yields: nothing, while the enclosed block runs.
     """
     # list and uninstall-all ask every venv which exposed resources it owns, so scanning each shared directory once per
     # command instead of once per venv keeps them linear in the number of venvs
     token: Final[Token[dict[Path, _ResourceDirScan] | None]] = _RESOURCE_DIR_SCANS.set({})
-    claims_token: Final[Token[dict[Path, set[Path]] | None]] = _VENV_CLAIMS.set({})
     try:
         yield
     finally:
-        _VENV_CLAIMS.reset(claims_token)
         _RESOURCE_DIR_SCANS.reset(token)
-
-
-def drop_links_taken_over(resource_paths: set[Path], *venv_dirs: Path) -> set[Path]:
-    """Return the resource paths that still belong to the given environments.
-
-    :param resource_paths: the paths gathered for the environments.
-    :param venv_dirs: the environments whose ownership is checked.
-    :returns: the paths that link into an environment or are copies.
-    """
-    # a link dangles while its venv is rebuilt or its package uninstalled, and the next package claiming a dangling name
-    # takes it, so a path gathered before then is still the venv's only if it links into the venv
-    venv_roots: Final[list[Path]] = [venv_dir.resolve() for venv_dir in venv_dirs]
-    return {
-        path
-        for path in resource_paths
-        if (
-            any(_link_target(path).is_relative_to(venv_root) for venv_root in venv_roots)
-            if path.is_symlink()
-            else not can_symlink(path.parent)
-        )
-    }
-
-
-def _link_target(link: Path) -> Path:
-    # with UV_LINK_MODE=symlink the venv's own file links on into uv's cache, so only the first hop names the venv
-    target: Final[Path] = link.parent / _without_extended_prefix(str(link.readlink()))
-    return target.parent.resolve() / target.name
-
-
-def _without_extended_prefix(target: str) -> str:
-    # Windows reads a link target back as \\?\C:\... or \\?\UNC\server\share\..., a spelling resolve() keeps while the
-    # venv paths compared against never use it
-    if not WINDOWS:
-        return target
-    if target.startswith(unc := "\\\\?\\UNC\\"):
-        return target.replace(unc, "\\\\", 1)
-    return target.removeprefix("\\\\?\\")
-
-
-def can_symlink(local_resource_dir: Path) -> bool:
-    """Tell whether a symlink can be created in a directory.
-
-    :param local_resource_dir: the directory the symlink would be created in.
-    :returns: whether the directory can hold a symlink.
-    """
-    if not WINDOWS:
-        # even on Unix this depends on the filesystem
-        return True
-
-    if local_resource_dir not in _CAN_SYMLINK_CACHE:
-        with TemporaryDirectory(dir=local_resource_dir) as directory:
-            (target := Path(directory) / "a").touch()
-            try:
-                (Path(directory) / "b").symlink_to(target)
-                _CAN_SYMLINK_CACHE[local_resource_dir] = True
-            except (OSError, NotImplementedError):
-                _CAN_SYMLINK_CACHE[local_resource_dir] = False
-
-    return _CAN_SYMLINK_CACHE[local_resource_dir]
-
-
-def give_back_shared_links(resource_paths: set[Path], venv_dir: Path) -> None:
-    """Give the dangling links of a failed rebuild back to the environment.
-
-    :param resource_paths: the shared paths the rebuild took over.
-    :param venv_dir: the environment that was rebuilt.
-    """
-    # a link dangles while its venv sits in the trash for a rebuild, and an earlier fan-out task exposing the same name
-    # meanwhile takes it; a failed rebuild gives the name back, as a one-at-a-time run would have left it
-    for path in resource_paths & _SHARED_RESOURCES.get():
-        with _in_turn_if_shared(path):
-            if (taken := _DANGLING_TAKEN.get().get(path)) is None:
-                continue
-            dangling, written = taken
-            # a link pointing elsewhere than the takeover left it was replaced since, such as by another run's --force
-            if (
-                path.is_symlink()
-                and path.resolve() == written.resolve()
-                and (restored := (path.parent / dangling).resolve()).is_relative_to(venv_dir.resolve())
-                and restored.exists()
-            ):
-                path.unlink()
-                path.symlink_to(dangling)
-
-
-def _in_turn_if_shared(path: Path) -> AbstractContextManager[None]:
-    return in_turn(lambda: path not in _SHARED_RESOURCES.get())
 
 
 def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver inputs are independent scalars, not a cohesive struct
@@ -321,6 +345,7 @@ def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver input
     with tempfile.TemporaryDirectory() as temp_venv_dir:
         venv = Venv(Path(temp_venv_dir), python=python, verbose=verbose, backend=backend)
         # under pip this can be the call that builds the shared libraries, so their pip must come from the user's index
+        venv.validate_pip_cutoff(pip_args, cooldown_days)
         venv.create_venv(venv_args=[], pip_args=pip_args)
         package_name = venv.install_package_no_deps(
             package_or_url=package_spec,
@@ -390,33 +415,51 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
                 """
             raise PipxError(msg)
 
-    if venv.pipx_metadata.exposure_enabled:
-        expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force)
+    actions: Final[list[_QueuedPublication] | None] = _POST_INSTALL_ACTIONS.get()
+    replaceable: Final[frozenset[Path] | None] = _REPLACEABLE_RESOURCES.get()
+    dangling: Final[frozenset[Path] | None] = _REPLACEABLE_DANGLING.get()
+
+    def publish() -> tuple[OutputMessage, ...]:
+        if actions is not None:
+            venv.pipx_metadata.read()
+        if venv.pipx_metadata.exposure_enabled:
+            if replaceable is None:
+                expose_package_resources(venv.package_metadata[package_name], local_bin_dir, local_man_dir, force=force)
+            else:
+                with force_replaces_only(replaceable, replace_dangling=dangling):
+                    expose_package_resources(
+                        venv.package_metadata[package_name], local_bin_dir, local_man_dir, force=force
+                    )
         remove_stale_venv_resources(previous_resource_paths, venv, local_bin_dir, local_man_dir)
 
-    package_summary, _ = get_venv_summary(venv_dir, package_name=package_name, new_install=True)
-    pipx_logger: Final[logging.Logger] = logging.getLogger("pipx")
-    if pipx_logger.handlers and pipx_logger.handlers[0].level > logging.WARNING:
-        return ()
-    messages: Final[list[OutputMessage]] = [OutputMessage(text=package_summary)]
-    if not userpath.in_current_path(str(local_bin_dir)):
-        messages.append(
-            OutputMessage(
-                text=pipx_wrap(
-                    f"""
-                    {HAZARD}  Note: '{local_bin_dir}' is not on your PATH
-                    environment variable. These apps will not be globally
-                    accessible until your PATH is updated. Run `pipx ensurepath` to
-                    automatically add it, or manually modify your PATH in your
-                    shell's config file (e.g. ~/.bashrc).
-                    """,
-                    subsequent_indent=" " * 4,
-                ),
-                stream=OutputStream.LOG,
+        package_summary, _ = get_venv_summary(venv_dir, package_name=package_name, new_install=True)
+        pipx_logger: Final[logging.Logger] = logging.getLogger("pipx")
+        if pipx_logger.handlers and pipx_logger.handlers[0].level > logging.WARNING:
+            return ()
+        messages: Final[list[OutputMessage]] = [OutputMessage(text=package_summary)]
+        if not userpath.in_current_path(str(local_bin_dir)):
+            messages.append(
+                OutputMessage(
+                    text=pipx_wrap(
+                        f"""
+                        {HAZARD}  Note: '{local_bin_dir}' is not on your PATH
+                        environment variable. These apps will not be globally
+                        accessible until your PATH is updated. Run `pipx ensurepath` to
+                        automatically add it, or manually modify your PATH in your
+                        shell's config file (e.g. ~/.bashrc).
+                        """,
+                        subsequent_indent=" " * 4,
+                    ),
+                    stream=OutputStream.LOG,
+                )
             )
-        )
-    messages.append(OutputMessage(text=f"done! {STARS}", stream=OutputStream.STDERR))
-    return tuple(messages)
+        messages.append(OutputMessage(text=f"done! {STARS}", stream=OutputStream.STDERR))
+        return tuple(messages)
+
+    if actions is not None:
+        actions.append((package_name, publish))
+        return ()
+    return publish()
 
 
 def expose_package_resources(
@@ -434,6 +477,11 @@ def expose_package_resources(
     :param force: replace resources that already exist.
     :returns: the paths pipx left in place because another file holds them.
     """
+    if _defer_resource_action(
+        lambda: expose_package_resources(package_metadata, local_bin_dir, local_man_dir, force=force),
+        package_name=package_metadata.package,
+    ):
+        return []
     collisions: Final[list[Path]] = []
     if app_paths := package_metadata.app_paths_to_expose:
         collisions.extend(
@@ -447,6 +495,18 @@ def expose_package_resources(
         # the script names the command it completes, so a suffix here would point the shell at a command that is gone
         collisions.extend(expose_resources_globally("completion", CTX.completion_dir, completion_paths, force=force))
     return collisions
+
+
+def _defer_resource_action(action: Callable[[], object], *, package_name: str | None = None) -> bool:
+    if (actions := _POST_INSTALL_ACTIONS.get()) is None:
+        return False
+
+    def publish() -> tuple[OutputMessage, ...]:
+        action()
+        return ()
+
+    actions.append((package_name, publish))
+    return True
 
 
 def expose_resources_globally(
@@ -468,33 +528,29 @@ def expose_resources_globally(
     :raises PipxError: when a resource name is not a file name.
     """
     collisions: Final[list[Path]] = []
+    refused: Final[set[Path]] = set()
     for path in resource_paths:
         # names come from package metadata and pipx_metadata.json; ".." or a path would escape the exposure directory
         if not is_file_name(name := add_suffix(path.name, suffix)):
-            msg = f"Refusing to expose {path} as {name!r}, which is not a file name."
+            msg = (
+                f"Refusing to expose {escape_control_chars(str(path))} as {name!r}, which is not a printable file name."
+            )
             raise PipxError(msg)
         if resource_type == "app":
-            if module := _shadowed_module(name, path):
-                _LOGGER.warning(
-                    "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import "
-                    "it in place of the %s module.",
-                    HAZARD,
-                    name,
-                    local_resource_dir,
-                    module,
-                )
+            if _skip_refused_app(local_resource_dir / name, path):
+                refused.add(path.parent.resolve() / path.name)
                 continue
             _add_ignore_environment_to_python_shebang(path)
         src = path.resolve()
-        if resource_type == "man":
-            dest_dir = local_resource_dir / src.parent.name
-        elif resource_type == "completion":
-            # a completion section is two levels deep, such as bash-completion/completions
-            dest_dir = local_resource_dir / src.parent.parent.name / src.parent.name
-        else:
-            dest_dir = local_resource_dir
+        dest_dir = _resource_destination_dir(resource_type, local_resource_dir, src)
         if not dest_dir.is_dir():
             mkdir(dest_dir)
+        symlinks: Final[bool] = can_symlink(dest_dir)
+        destination: Final[Path] = dest_dir / (name if symlinks else add_suffix(src.name, suffix))
+        if resource_type == "app" and _skip_refused_copy(
+            path, dest_dir / add_suffix(src.name, suffix), name, symlinks=symlinks
+        ):
+            continue
         with _in_turn_if_shared(dest_dir / name):
             if (
                 collision := _symlink_package_resource(
@@ -504,25 +560,89 @@ def expose_resources_globally(
                     suffix=suffix,
                     executable=(resource_type == "app"),
                 )
-                if can_symlink(dest_dir)
-                else _copy_package_resource(dest_dir, path, force=force, suffix=suffix)
+                if symlinks
+                else _copy_package_resource(path, src, destination, force=force)
             ) is None:
                 _remove_resource_named_before_last_dot(dest_dir, path, suffix)
             else:
                 collisions.append(collision)
+    _remove_refused_copies(local_resource_dir, refused)
     return collisions
 
 
-def _shadowed_module(name: str, path: Path) -> str | None:
-    # a script started from the bin dir, such as pip's pipx launcher, searches that dir first, and the launcher imports
-    # re (and through it enum, functools and more) and then pipx itself before pipx can drop the entry from sys.path
-    shadowed: Final[frozenset[str]] = frozenset({*sys.stdlib_module_names, "pipx"})
+def _skip_refused_app(destination: Path, source: Path) -> bool:
+    if not _refuses_app_name(destination.name, source, destination.parent):
+        return False
+    if _can_remove_resource(destination):
+        with suppress(FileNotFoundError):
+            if destination.is_symlink():
+                # Compare the first hop without following a link supplied by another environment.
+                owner = destination.parent / _without_extended_prefix(str(destination.readlink()))
+            else:
+                owner = copy_source(destination)
+            if owner is not None and str(owner) in {str(source), str(source.parent.resolve() / source.name)}:
+                safe_unlink(destination)
+    return True
+
+
+def _refuses_app_name(name: str, path: Path, local_bin_dir: Path) -> bool:
+    # Win32 trims the final component. Fold case for case-relaxed Windows import lookups.
+    candidate: Final[str] = name.rstrip(". ").lower() if WINDOWS else name
+    if (folded := candidate.casefold()).endswith("._pth") or folded in {"pyvenv.cfg", "pybuilddir.txt", "lib"}:
+        _LOGGER.warning(
+            "%s  Not exposing %s: Python can use this name in %s to locate its configuration or standard library.",
+            HAZARD,
+            name,
+            local_bin_dir,
+        )
+        return True
+    # Launchers can import modules from their own directory before pipx removes it from the import path.
     if path.is_dir():
-        return name if name in shadowed else None
-    return next(
-        (module for suffix in all_suffixes() if (module := name.removesuffix(suffix)) != name and module in shadowed),
-        None,
+        modules = [candidate]
+    else:
+        modules = [candidate.removesuffix(suffix) for suffix in all_suffixes() if candidate.endswith(suffix)]
+        if extension := _CPYTHON_EXTENSION_SUFFIX.search(candidate):
+            modules.append(candidate[: extension.start()])
+    if (
+        module := next(
+            (
+                module
+                for module in modules
+                if module in _SHADOWED_MODULE_NAMES or (module.startswith("_sysconfigdata_") and "." not in module)
+            ),
+            None,
+        )
+    ) is None:
+        return False
+    _LOGGER.warning(
+        "%s  Not exposing %s: a Python script started from %s, such as pip's pipx launcher, would import "
+        "it in place of the %s module.",
+        HAZARD,
+        name,
+        local_bin_dir,
+        module,
     )
+    return True
+
+
+def _can_remove_resource(path: Path) -> bool:
+    if WINDOWS:
+        return True
+    # Unlink acts on the directory entry. Other accounts must not own it or be able to replace it after this check.
+    try:
+        return path.lstat().st_uid == os.geteuid() and changeable_by_others(path, follow_leaf_symlink=False) is None
+    except FileNotFoundError:
+        return False
+
+
+def _without_extended_prefix(target: str) -> str:
+    # Windows reads a link target back as \\?\C:\... or \\?\UNC\server\share\..., a spelling resolve() keeps while the
+    # venv paths compared against never use it
+    if not WINDOWS:
+        return target
+    if target.startswith(unc := "\\\\?\\UNC\\"):
+        return target.replace(unc, "\\\\", 1)
+    return target.removeprefix("\\\\?\\")
 
 
 def _add_ignore_environment_to_python_shebang(path: Path) -> None:
@@ -554,6 +674,48 @@ def _add_ignore_environment_to_python_shebang(path: Path) -> None:
         rewritten.replace(path)
 
 
+def _resource_destination_dir(resource_type: str, local_resource_dir: Path, src: Path) -> Path:
+    if resource_type == "man":
+        return local_resource_dir / src.parent.name
+    if resource_type == "completion":
+        # a completion section is two levels deep, such as bash-completion/completions
+        return local_resource_dir / src.parent.parent.name / src.parent.name
+    return local_resource_dir
+
+
+def can_symlink(local_resource_dir: Path) -> bool:
+    """Tell whether a symlink can be created in a directory.
+
+    :param local_resource_dir: the directory the symlink would be created in.
+    :returns: whether the directory can hold a symlink.
+    """
+    if not WINDOWS:
+        # even on Unix this depends on the filesystem
+        return True
+
+    if local_resource_dir not in _CAN_SYMLINK_CACHE:
+        with TemporaryDirectory(dir=local_resource_dir) as directory:
+            (target := Path(directory) / "a").touch()
+            try:
+                (Path(directory) / "b").symlink_to(target)
+                _CAN_SYMLINK_CACHE[local_resource_dir] = True
+            except (OSError, NotImplementedError):
+                _CAN_SYMLINK_CACHE[local_resource_dir] = False
+
+    return _CAN_SYMLINK_CACHE[local_resource_dir]
+
+
+def _skip_refused_copy(source: Path, destination: Path, link_name: str, *, symlinks: bool) -> bool:
+    if destination.name == link_name or (symlinks and copy_source(destination) is None):
+        return False
+    # A previous copy can use the resolved filename even after this directory gains symlink support.
+    return _skip_refused_app(destination, source) and not symlinks
+
+
+def _in_turn_if_shared(path: Path) -> AbstractContextManager[None]:
+    return in_turn(lambda: path not in _SHARED_RESOURCES.get())
+
+
 def _symlink_package_resource(
     dest_dir: Path,
     path: Path,
@@ -568,38 +730,22 @@ def _symlink_package_resource(
     if not symlink_path.parent.is_dir():
         mkdir(symlink_path.parent)
 
-    if force and _force_replaces(symlink_path) and (symlink_path.is_symlink() or not symlink_path.is_dir()):
-        _LOGGER.info("Force is true. Removing %s.", symlink_path)
-        with suppress(FileNotFoundError, RuntimeError):
-            symlink_path.unlink()
-
     exists: Final[bool] = symlink_path.exists()
     is_symlink: Final[bool] = symlink_path.is_symlink()
-    if exists or (is_symlink and _links_into_another_venv(symlink_path, path)):
-        if exists and symlink_path.samefile(path):
+    replacing: Final[bool] = (
+        force and can_replace_exposed_resource(symlink_path) and (is_symlink or not symlink_path.is_dir())
+    )
+    if not replacing and (exists or (is_symlink and _keep_dangling_link(symlink_path, path))):
+        if exists and _summary_source_matches(symlink_path, path):
             _LOGGER.info("Same path %s and %s", symlink_path, path)
             return None
-        _LOGGER.warning(
-            pipx_wrap(
-                f"""
-                {HAZARD}  File exists at {symlink_path!s} and points
-                to {symlink_path.resolve()}{"" if exists else ", which is missing"}. pipx leaves it in
-                place instead of linking it to {path!s}.
-                """,
-                subsequent_indent=" " * 4,
-            )
-        )
+        _warn_kept_link(symlink_path, path, exists=exists)
         return symlink_path
-    if is_symlink and not exists:
-        _LOGGER.info("Removing existing symlink %s because it points to a missing location", symlink_path)
-        if symlink_path in _SHARED_RESOURCES.get():
-            _DANGLING_TAKEN.get()[symlink_path] = (symlink_path.readlink(), path)
-        symlink_path.unlink()
-
     existing_executable_on_path: Final[str | None] = which(name_suffixed) if executable else None
-    symlink_path.symlink_to(path)
+    if not _link(symlink_path, path, occupied=exists or is_symlink):
+        return _symlink_package_resource(dest_dir, path, force=force, suffix=suffix, executable=executable)
 
-    if existing_executable_on_path:
+    if existing_executable_on_path and Path(existing_executable_on_path).absolute() != symlink_path.absolute():
         _LOGGER.warning(
             pipx_wrap(
                 f"""
@@ -612,11 +758,24 @@ def _symlink_package_resource(
     return None
 
 
-def _force_replaces(path: Path) -> bool:
+def can_replace_exposed_resource(path: Path) -> bool:
+    """Check whether the current force scope allows replacing an exposed file.
+
+    :param path: the exposed file.
+    :returns: whether a forced exposure may replace it.
+    """
     return (replaceable := _REPLACEABLE_RESOURCES.get()) is None or path in replaceable
 
 
+def _keep_dangling_link(symlink_path: Path, path: Path) -> bool:
+    replaceable: Final[frozenset[Path] | None] = _REPLACEABLE_DANGLING.get()
+    return (replaceable is not None and symlink_path not in replaceable) or _links_into_another_venv(symlink_path, path)
+
+
 def _links_into_another_venv(symlink_path: Path, path: Path) -> bool:
+    with suppress(FileNotFoundError):
+        if not WINDOWS and symlink_path.lstat().st_uid != os.geteuid():
+            return True
     # an installer removes a package's old files before it writes the new ones, and another task of a fan-out or another
     # pipx run can expose meanwhile, so a dangling link into a venv that still exists is that venv's, not a left-over
     venvs: Final[Path] = CTX.venvs.resolve()
@@ -625,12 +784,11 @@ def _links_into_another_venv(symlink_path: Path, path: Path) -> bool:
     except RuntimeError:  # a symlink loop, which Python before 3.13 reports this way
         return False
     venv_dir: Final[Path | None] = next((parent for parent in target.parents if parent.parent == venvs), None)
-    return (
-        venv_dir is not None
-        and venv_dir.is_dir()
-        and not path.resolve().is_relative_to(venv_dir)
-        and _still_exposed_by(venv_dir, target)
-    )
+    if venv_dir is None or path.resolve().is_relative_to(venv_dir):
+        return False
+    if venv_dir.is_dir() and _still_exposed_by(venv_dir, target):
+        return True
+    return _backup_preserves_link(venv_dir, target) or (venv_dir.is_dir() and _still_exposed_by(venv_dir, target))
 
 
 def _still_exposed_by(venv_dir: Path, target: Path) -> bool:
@@ -650,88 +808,81 @@ def _still_exposed_by(venv_dir: Path, target: Path) -> bool:
     )
 
 
-def _copy_package_resource(dest_dir: Path, path: Path, *, force: bool, suffix: str) -> Path | None:
-    src: Final[Path] = path.resolve()
-    dest: Final[Path] = dest_dir / add_suffix(src.name, suffix)
-    if not dest.parent.is_dir():
-        mkdir(dest.parent)
-    if dest.exists():
-        if filecmp.cmp(dest, src, shallow=False):
-            return None
-        if not force or not _force_replaces(dest):
-            _LOGGER.warning("%s  File exists at %s and does not match %s. Not modifying.", HAZARD, dest, src)
-            return dest
-        # a rebuilt launcher no longer matches its old copy (Windows .exe stubs embed their build time), but a copy
-        # whose shebang names this venv is the one pipx exposed, so refreshing it needs no warning
-        if _directory_id_or_none(src.parent) in _launcher_owner_ids(dest):
-            _LOGGER.info("Refreshing %s from %s", dest, src)
-        else:
-            _LOGGER.warning("%s  Overwriting file %s with %s", HAZARD, dest, src)
-        safe_unlink(dest)
-    if src.exists():
-        shutil.copy(src, dest)
-    return None
+def _backup_preserves_link(venv_dir: Path, target: Path) -> bool:
+    from pipx.commands.transaction import find_reinstall_backup  # ruff:ignore[import-outside-top-level]  # used only for a dangling link
 
-
-def _directory_id_or_none(path: Path) -> tuple[int, int] | None:
     try:
-        return _directory_id(path)
+        pending: Final[tuple[Path, Path] | None] = find_reinstall_backup(venv_dir)
+    except PipxError:
+        return True
+    return pending is not None and _still_exposed_by(pending[1], target)
+
+
+def _summary_source_matches(destination: Path, source: Path) -> bool:
+    try:
+        if destination.is_symlink():
+            return destination.samefile(source)
+        return copy_source(destination) == source.parent.resolve() / source.name
     except OSError:
+        return False
+
+
+def _warn_kept_link(symlink_path: Path, path: Path, *, exists: bool) -> None:
+    try:
+        target: Final[Path] = symlink_path.resolve() if exists else symlink_path.readlink()
+    # another task or pipx run changed the link after the caller checked it; RuntimeError is a symlink loop before 3.13
+    except (OSError, RuntimeError):
+        _LOGGER.warning(
+            pipx_wrap(
+                f"{HAZARD}  {symlink_path!s} changed while pipx checked it; pipx did not link it to {path!s}.",
+                subsequent_indent=" " * 4,
+            )
+        )
+        return
+    _LOGGER.warning(
+        pipx_wrap(
+            f"""
+            {HAZARD}  File exists at {symlink_path!s} and points
+            to {escape_control_chars(str(target))}{"" if exists else ", which is missing"}. pipx leaves it in
+            place instead of linking it to {path!s}.
+            """,
+            subsequent_indent=" " * 4,
+        )
+    )
+
+
+def _link(symlink_path: Path, path: Path, *, occupied: bool) -> bool:
+    if occupied:
+        with TemporaryDirectory(dir=symlink_path.parent) as directory:
+            (staged := Path(directory) / "link").symlink_to(path)
+            staged.replace(symlink_path)
+        return True
+    try:
+        symlink_path.symlink_to(path)
+    except FileExistsError:
+        # another task or pipx run took the name after the caller checked it; if the name still looks free, checking
+        # again would loop, so let the error through
+        if symlink_path.is_symlink() or symlink_path.exists():
+            return False
+        raise
+    return True
+
+
+def _copy_package_resource(source: Path, resolved: Path, destination: Path, *, force: bool) -> Path | None:
+    if publish_copy(source, resolved, destination, replace=force and can_replace_exposed_resource(destination)):
         return None
-
-
-def _directory_id(path: Path) -> tuple[int, int]:
-    # the identity Path.samefile compares, so a venv reached through a different spelling still matches
-    return (stat := path.stat()).st_dev, stat.st_ino
-
-
-def _launcher_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
-    # a copied launcher keeps a shebang to the venv interpreter it was built for, so a force reinstall that rewrites its
-    # source (and Windows .exe stubs, which embed install-time timestamps) still leaves a stale copy recognisable, while
-    # another venv's colliding copy is not
-    try:
-        data: Final[bytes] = resource_path.read_bytes()
-    except OSError:
-        return []
-    owner_ids: Final[list[tuple[int, int]]] = []
-    # the "#!<interpreter>" line is the first line on POSIX, and on Windows sits between the .exe launcher stub and the
-    # appended zip
-    start = 0
-    while (marker := data.find(b"#!", start)) != -1:
-        start = marker + 2
-        end = len(data) if (newline := data.find(b"\n", start)) == -1 else newline
-        next_end = len(data) if (newline := data.find(b"\n", end + 1)) == -1 else newline
-        # the scan reads every file in the bin directory, so a stray "#!" in a foreign binary hands over arbitrary
-        # bytes: os.fsdecode rejects undecodable ones under the surrogatepass codec Windows uses, shlex unbalanced
-        # quotes, and stat an embedded NUL; none makes the copy ours
-        with suppress(OSError, ValueError):
-            if interpreter := _shebang_interpreter(data[start:end].strip(), data[end + 1 : next_end]):
-                owner_ids.append(_directory_id(Path(interpreter).parent))
-    return owner_ids
-
-
-def _shebang_interpreter(line: bytes, next_line: bytes) -> str:
-    if line == b"/bin/sh" and next_line.startswith(b"'''exec' "):
-        # pip and uv write a /bin/sh trampoline when the interpreter path is too long for a shebang or holds a space,
-        # and name the interpreter, shell-quoted, on the exec line that follows
-        words: Final[list[str]] = shlex.split(os.fsdecode(next_line))
-        return words[1] if len(words) > 1 else ""
-    if line.startswith(b'"'):
-        return os.fsdecode(line[1:close]) if (close := line.find(b'"', 1)) != -1 else ""
-    return os.fsdecode(parts[0]) if (parts := line.split()) else ""
+    _LOGGER.warning("%s  File exists at %s and belongs to another source.", HAZARD, destination)
+    return destination
 
 
 def _remove_resource_named_before_last_dot(dest_dir: Path, path: Path, suffix: str) -> None:
     new_name: Final[str] = add_suffix(path.name, suffix)
+    source: Final[Path] = path.parent.resolve() / path.name
     for legacy in (dest_dir / name for name in exposed_app_names(path.name, suffix) - {new_name}):
-        if legacy.is_symlink():
-            owned = legacy.resolve() == path.resolve()
-        else:
-            # a launcher rebuilt since then no longer matches byte for byte, but its shebang still names this venv
-            owned = legacy.is_file() and (
-                filecmp.cmp(legacy, path, shallow=False) or _directory_id(path.parent) in _launcher_owner_ids(legacy)
-            )
-        if owned and drop_copies_claimed_elsewhere({legacy}, path.parent):
+        if (
+            _can_remove_resource(legacy)
+            and (_link_target(legacy) if legacy.is_symlink() else copy_source(legacy)) == source
+        ):
             legacy.unlink()
             _LOGGER.warning(
                 "%s  Renamed %s to %s, as pipx now puts --suffix at the end of app names", HAZARD, legacy.name, new_name
@@ -751,53 +902,50 @@ def exposed_app_names(name: str, suffix: str) -> set[str]:
     return {add_suffix(name, suffix), f"{app.stem}{suffix}{app.suffix}"}
 
 
-def drop_copies_claimed_elsewhere(resource_paths: set[Path], venv_bin_path: Path) -> set[Path]:
-    """Return the copies that another environment claims.
+def _link_target(link: Path) -> Path:
+    # with UV_LINK_MODE=symlink the venv's own file links on into uv's cache, so only the first hop names the venv
+    target: Final[Path] = link.parent / _without_extended_prefix(str(link.readlink()))
+    return target.parent.resolve() / target.name
 
-    :param resource_paths: the exposed paths to check.
-    :param venv_bin_path: the bin directory of the environment being checked.
-    :returns: the paths that remain after dropping the copies claimed elsewhere.
+
+def _remove_refused_copies(directory: Path, refused: set[Path]) -> None:
+    if refused and directory.is_dir():
+        # Older copies can retain a different basename even after the environment's app symlink changes.
+        for destination in directory.iterdir():
+            if (source := copy_source(destination)) is not None and source in refused:
+                _skip_refused_app(destination, source)
+
+
+@contextmanager
+def force_replaces_only(
+    resource_paths: Iterable[Path], *, replace_dangling: Iterable[Path] | None = None
+) -> Generator[None]:
+    """Let the enclosed exposures replace the given resource paths.
+
+    :param resource_paths: the paths a rebuild may replace.
+    :param replace_dangling: limit dangling-link replacement to these paths, or ``None`` for normal ownership checks.
+    :yields: nothing, while the enclosed block runs.
     """
-    # a static script copies byte for byte, so the copy another venv exposes under a name this venv also answers to
-    # (tool's run.cmd for tool@2) matches by content; unless its shebang names this venv, it belongs to the other one
-    own_id: Final[tuple[int, int] | None] = _directory_id_or_none(venv_bin_path)
-    copies: Final[set[Path]] = {
-        path for path in resource_paths if not path.is_symlink() and own_id not in _launcher_owner_ids(path)
-    }
-    if not copies:
-        return resource_paths
-    # a venv removed since the claims were read, as uninstall-all does one by one, no longer holds its paths
-    claimed_by_other_venvs: Final[set[Path]] = {
-        path
-        for venv_dir, claimed in _venv_claims_by_dir().items()
-        if not venv_bin_path.is_relative_to(venv_dir) and venv_dir.is_dir()
-        for path in claimed
-    }
-    return resource_paths - (copies & claimed_by_other_venvs)
-
-
-def _venv_claims_by_dir() -> dict[Path, set[Path]]:
-    if (cache := _VENV_CLAIMS.get()) is None:
-        return _read_venv_claims()
-    if not cache:
-        cache.update(_read_venv_claims())
-    return cache
-
-
-def _read_venv_claims() -> dict[Path, set[Path]]:
-    return {venv_dir: _venv_claims(venv_dir) for venv_dir in VenvContainer(CTX.venvs).iter_venv_dirs()}
-
-
-def _venv_claims(venv_dir: Path) -> set[Path]:
-    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
-    if not metadata.exposure_enabled or metadata.main_package.package is None:
-        return set()
-    packages: Final[list[PackageInfo]] = [metadata.main_package, *metadata.injected_packages.values()]
-    claims: Final[set[Path]] = _expected_resource_paths(metadata, packages, CTX.bin_dir, CTX.man_dir)
-    for package in packages:
-        for path in package.app_paths_to_expose:
-            claims.update(CTX.bin_dir / name for name in exposed_app_names(path.name, package.exposure.suffix))
-    return claims
+    # a rebuild forces only to refresh its own exposed files, not to take names install left with their owner
+    allowed: Final[frozenset[Path]] = frozenset(resource_paths)
+    previous: Final[frozenset[Path] | None] = _REPLACEABLE_RESOURCES.get()
+    token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_RESOURCES.set(
+        allowed if previous is None else allowed & previous
+    )
+    dangling_previous: Final[frozenset[Path] | None] = _REPLACEABLE_DANGLING.get()
+    dangling: Final[frozenset[Path] | None] = None if replace_dangling is None else frozenset(replace_dangling)
+    dangling_token: Final[Token[frozenset[Path] | None]] = _REPLACEABLE_DANGLING.set(
+        dangling_previous
+        if dangling is None
+        else dangling
+        if dangling_previous is None
+        else dangling & dangling_previous
+    )
+    try:
+        yield
+    finally:
+        _REPLACEABLE_DANGLING.reset(dangling_token)
+        _REPLACEABLE_RESOURCES.reset(token)
 
 
 def remove_stale_venv_resources(
@@ -815,13 +963,19 @@ def remove_stale_venv_resources(
     :param local_bin_dir: the directory the apps are exposed in.
     :param local_man_dir: the directory the man pages are exposed in.
     """
-    current_resource_paths: Final[set[Path]] = get_expected_venv_resource_paths(venv, local_bin_dir, local_man_dir)
-    # only remove a dropped destination pipx still owns, so a replacement the user or another package put there stays
-    owned: Final[set[Path]] = _venv_owned_resource_paths(venv, local_bin_dir, local_man_dir)
-    for path in sorted(
-        drop_copies_claimed_elsewhere((previous_resource_paths - current_resource_paths) & owned, venv.bin_path)
-    ):
-        safe_unlink(path)
+    stale: Final[set[Path]] = previous_resource_paths - get_expected_venv_resource_paths(
+        venv, local_bin_dir, local_man_dir
+    )
+    if not stale:
+        return
+
+    def remove() -> None:
+        # Check ownership when publication reaches this change so another package's file stays in place.
+        for path in sorted(drop_links_taken_over(stale, venv.root)):
+            safe_unlink(path)
+
+    if not _defer_resource_action(remove):
+        remove()
 
 
 def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
@@ -832,161 +986,43 @@ def get_expected_venv_resource_paths(venv: Venv, local_bin_dir: Path, local_man_
     :param local_man_dir: the directory the man pages are exposed in.
     :returns: the expected resource paths.
     """
-    return _expected_resource_paths(venv.pipx_metadata, venv.package_metadata.values(), local_bin_dir, local_man_dir)
-
-
-def _venv_owned_resource_paths(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> set[Path]:
-    owned: set[Path] = get_exposed_paths_for_package(
-        venv.bin_path, local_bin_dir, group_app_paths(venv.package_metadata.values())
-    )
-    man_paths: Final[list[Path]] = [
-        path for package in venv.package_metadata.values() for path in package.man_paths_to_expose
-    ]
-    for man_section in MAN_SECTIONS:
-        owned |= get_exposed_man_paths_for_package(venv.man_path / man_section, local_man_dir / man_section, man_paths)
-    completion_paths: Final[dict[str, list[Path]]] = group_resource_paths(
-        (path.name, path) for package in venv.package_metadata.values() for path in package.completion_paths_to_expose
-    )
-    for completion_section in COMPLETION_SECTIONS:
-        owned |= get_exposed_paths_for_package(
-            venv.man_path.parent / completion_section,
-            CTX.completion_dir / completion_section,
-            completion_paths,
-        )
-    return owned
-
-
-def get_exposed_paths_for_package(
-    venv_resource_path: Path,
-    local_resource_dir: Path,
-    package_resource_paths: Mapping[str, Sequence[Path]] | None = None,
-) -> set[Path]:
-    """Return the resources of a package that are exposed in the local directory.
-
-    :param venv_resource_path: the directory of the resources in the environment.
-    :param local_resource_dir: the directory the resources are exposed in.
-    :param package_resource_paths: the resources of the package, by name, to match copies against.
-    :returns: the exposed paths that belong to the environment.
-    """
-    if not local_resource_dir.exists():
+    if not venv.pipx_metadata.exposure_enabled:
         return set()
-
-    scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)
-    try:
-        exposed = set(scan.by_owner.get(_directory_id(venv_resource_path), ()))
-    except OSError:
-        exposed = set()
-    if can_symlink(local_resource_dir):
-        return exposed
-    # Man pages and completions carry no launcher shebang, so a copy can only match the venv's own file of the same
-    # name or a recorded source; looking up those names avoids comparing every copy with every venv.
-    try:
-        venv_names = [path.name for path in venv_resource_path.iterdir()]
-    except OSError:
-        venv_names = []
-    return exposed | {
-        resource_path
-        for name in {os.path.normcase(name) for name in (*venv_names, *(package_resource_paths or {}))}
-        for resource_path in scan.by_name.get(name, ())
-        if _copy_matches_source(resource_path, venv_resource_path, package_resource_paths)
-    }
-
-
-def _scan_resource_dir(local_resource_dir: Path) -> _ResourceDirScan:
-    if (scans := _RESOURCE_DIR_SCANS.get()) is None:
-        return _build_resource_dir_scan(local_resource_dir)
-    if local_resource_dir not in scans:
-        scans[local_resource_dir] = _build_resource_dir_scan(local_resource_dir)
-    return scans[local_resource_dir]
-
-
-def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
-    owner_ids: Final[Callable[[Path], list[tuple[int, int]]]] = (
-        _symlink_owner_ids if can_symlink(local_resource_dir) else _launcher_owner_ids
-    )
-    by_owner: Final[dict[tuple[int, int], set[Path]]] = {}
-    by_name: Final[dict[str, list[Path]]] = {}
-    for resource_path in local_resource_dir.iterdir():
-        by_name.setdefault(os.path.normcase(resource_path.name), []).append(resource_path)
-        for owner_id in owner_ids(resource_path):
-            by_owner.setdefault(owner_id, set()).add(resource_path)
-    return _ResourceDirScan(by_owner=by_owner, by_name=by_name)
-
-
-def _symlink_owner_ids(resource_path: Path) -> list[tuple[int, int]]:
-    # Some apps expose symlinks whose names differ from their targets, so resolved paths cannot identify them.
-    try:
-        return [_directory_id(_link_target(resource_path).parent)] if resource_path.is_symlink() else []
-    except (FileNotFoundError, RuntimeError):
-        return []
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _ResourceDirScan:
-    by_owner: dict[tuple[int, int], set[Path]]
-    by_name: dict[str, list[Path]]
-
-
-def _copy_matches_source(
-    resource_path: Path,
-    venv_resource_path: Path,
-    package_resource_paths: Mapping[str, Sequence[Path]] | None,
-) -> bool:
-    # a static resource copies byte-for-byte, while a colliding copy from another package differs
-    try:
-        same_named: Final[Path] = venv_resource_path / resource_path.name
-        if same_named.is_file() and filecmp.cmp(resource_path, same_named, shallow=False):
-            return True
-        return any(
-            source.is_file() and filecmp.cmp(resource_path, source, shallow=False)
-            for source in (package_resource_paths or {}).get(resource_path.name, ())
-        )
-    except FileNotFoundError:
-        return False
-
-
-def group_app_paths(packages: Iterable[PackageInfo]) -> dict[str, list[Path]]:
-    """Group the app paths that packages expose by the name each one is exposed under.
-
-    :param packages: the packages whose apps pipx exposes.
-    :returns: the paths of each exposed name.
-    """
-    named: Final[list[tuple[str, Path]]] = []
+    packages = venv.package_metadata.values()
+    paths: Final[set[Path]] = _expected_resource_paths(venv.pipx_metadata, packages, local_bin_dir, local_man_dir)
     for package in packages:
         for path in package.app_paths_to_expose:
-            named.extend((name, path) for name in exposed_app_names(path.name, package.exposure.suffix))
-    return group_resource_paths(named)
+            if not path.is_symlink():
+                continue
+            with suppress(OSError, RuntimeError, ValueError):
+                destination: Final[Path] = local_bin_dir / add_suffix(path.resolve().name, package.exposure.suffix)
+                copies: Final[bool] = local_bin_dir.is_dir() and not can_symlink(local_bin_dir)
+                if copies or copy_source(destination) == path.parent.resolve() / path.name:
+                    paths.add(destination)
+    return paths
 
 
-def get_exposed_man_paths_for_package(
-    venv_man_path: Path,
-    local_man_dir: Path,
-    package_man_paths: Sequence[Path],
-) -> set[Path]:
-    """Return the man pages of a package that pipx exposes in the local man directory.
+def drop_links_taken_over(resource_paths: set[Path], *venv_dirs: Path) -> set[Path]:
+    """Return the resource paths that still belong to the given environments.
 
-    :param venv_man_path: the man section directory of the environment.
-    :param local_man_dir: the man directory that pipx exposes pages in.
-    :param package_man_paths: the man pages the package provides.
-    :returns: the paths of the man pages to expose.
+    :param resource_paths: the paths gathered for the environments.
+    :param venv_dirs: the environments whose ownership is checked.
+    :returns: the paths whose links or recorded sources belong to an environment.
     """
-    return get_exposed_paths_for_package(
-        venv_man_path,
-        local_man_dir,
-        group_resource_paths((path.name, path) for path in package_man_paths if path.parent.name == venv_man_path.name),
-    )
-
-
-def group_resource_paths(resource_paths: Iterable[tuple[str, Path]]) -> dict[str, list[Path]]:
-    """Group resource paths by the name each one is exposed under.
-
-    :param resource_paths: the name and the path of each resource.
-    :returns: the paths of each name, in the order they were given.
-    """
-    grouped: Final[dict[str, list[Path]]] = {}
-    for name, path in resource_paths:
-        grouped.setdefault(name, []).append(path)
-    return grouped
+    # a link dangles while its venv is rebuilt or its package uninstalled, and the next package claiming a dangling name
+    # takes it, so a path gathered before then is still the venv's only if it links into the venv
+    venv_roots: Final[list[Path]] = [venv_dir.resolve() for venv_dir in venv_dirs]
+    return {
+        path
+        for path in resource_paths
+        if _can_remove_resource(path)
+        and (
+            any(_link_target(path).is_relative_to(venv_root) for venv_root in venv_roots)
+            if path.is_symlink()
+            else (source := copy_source(path)) is not None
+            and any(source.is_relative_to(venv_root) for venv_root in venv_roots)
+        )
+    }
 
 
 def get_venv_summary(
@@ -1031,32 +1067,39 @@ def venv_health_check(venv: Venv, package_name: str | None = None) -> tuple[Venv
     if package_name is None:
         package_name = venv.main_package_name
 
+    safe_venv_name: Final[str] = escape_control_chars(venv_dir.name)
     if not python_path.is_file():
         return (
             VenvProblems(invalid_interpreter=True),
-            f"   package {RED(BOLD(venv_dir.name))} has invalid interpreter {python_path!s}\r{HAZARD}",
+            (
+                f"   package {RED(BOLD(safe_venv_name))} has invalid interpreter"
+                f" {escape_control_chars(str(python_path))}\r{HAZARD}"
+            ),
         )
     # the metadata is owner-only as it can hold index credentials, so another user sees a --global environment this way
     metadata_file: Final[Path] = venv_dir / PIPX_INFO_FILENAME
     if not venv.package_metadata and metadata_file.exists() and not os.access(metadata_file, os.R_OK):
         return (
             VenvProblems(unreadable_metadata=True),
-            f"   package {RED(BOLD(venv_dir.name))} has pipx metadata this user cannot read.\r{HAZARD}",
+            f"   package {RED(BOLD(safe_venv_name))} has pipx metadata this user cannot read.\r{HAZARD}",
         )
     if not venv.package_metadata:
         return (
             VenvProblems(missing_metadata=True),
-            f"   package {RED(BOLD(venv_dir.name))} has no internal pipx metadata.\r{HAZARD}",
+            f"   package {RED(BOLD(safe_venv_name))} has no internal pipx metadata.\r{HAZARD}",
         )
     if venv_dir.name != canonicalize_name(venv_dir.name):
         return (
             VenvProblems(bad_venv_name=True),
-            f"   package {RED(BOLD(venv_dir.name))} needs its internal data updated.\r{HAZARD}",
+            f"   package {RED(BOLD(safe_venv_name))} needs its internal data updated.\r{HAZARD}",
         )
     if not venv.package_metadata[package_name].package_version:
         return (
             VenvProblems(not_installed=True),
-            f"   package {RED(BOLD(package_name))} {RED('is not installed')} in the venv {venv_dir.name}\r{HAZARD}",
+            (
+                f"   package {RED(BOLD(escape_control_chars(package_name)))} {RED('is not installed')}"
+                f" in the venv {safe_venv_name}\r{HAZARD}"
+            ),
         )
     return (VenvProblems(), "")
 
@@ -1099,22 +1142,19 @@ class VenvProblems:
 def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, include_injected: bool) -> str:
     package_metadata: Final[PackageInfo] = venv.package_metadata[package_name]
     python_version: Final[str | None] = venv.pipx_metadata.python_version
-    source_interpreter: Final[Path | None] = venv.pipx_metadata.source_interpreter
     standalone: Final[str] = (
-        " (standalone)"
-        if source_interpreter and str(source_interpreter).startswith(str(CTX.standalone_python_cachedir.resolve()))
-        else ""
+        " (standalone)" if _is_standalone_interpreter(venv.pipx_metadata.source_interpreter) else ""
     )
     suffix: Final[str] = (
-        f" ({BOLD(shlex.quote(f'{package_name}{package_metadata.exposure.suffix}'))})"
+        f" ({BOLD(shlex.quote(escape_control_chars(f'{package_name}{package_metadata.exposure.suffix}')))})"
         if package_metadata.exposure.suffix
         else ""
     )
     output: Final[list[str]] = [
         (
-            f"  {'installed' if new_install else ''} package {BOLD(shlex.quote(package_name))}"
-            f" {BOLD(package_metadata.package_version)}{suffix}, installed using "
-            f"{python_version if python_version is not None else ''}{standalone}"
+            f"  {'installed' if new_install else ''} package {BOLD(shlex.quote(escape_control_chars(package_name)))}"
+            f" {BOLD(escape_control_chars(package_metadata.package_version))}{suffix}, installed using "
+            f"{escape_control_chars(python_version) if python_version is not None else ''}{standalone}"
         )
     ]
 
@@ -1124,23 +1164,53 @@ def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, includ
         )
         if new_install and (exposed_binary_names or unavailable_binary_names):
             output.append("  These apps are now available")
-        output.extend(f"    - {name}" for name in exposed_binary_names)
+        output.extend(f"    - {escape_control_chars(name)}" for name in exposed_binary_names)
         output.extend(
-            f"    - {RED(name)} (symlink missing or pointing to unexpected location)"
+            f"    - {RED(escape_control_chars(name))} (symlink missing or pointing to unexpected location)"
             for name in unavailable_binary_names
         )
         if new_install and (exposed_man_pages or unavailable_man_pages):
             output.append("  These manual pages are now available")
-        output.extend(f"    - {name}" for name in exposed_man_pages)
+        output.extend(f"    - {escape_control_chars(name)}" for name in exposed_man_pages)
         output.extend(
-            f"    - {RED(name)} (symlink missing or pointing to unexpected location)" for name in unavailable_man_pages
+            f"    - {RED(escape_control_chars(name))} (symlink missing or pointing to unexpected location)"
+            for name in unavailable_man_pages
         )
+        if not new_install:
+            output.extend(_list_completion_lines(venv))
     else:
         output.append("    apps and manual pages are not exposed")
     if include_injected and (injected_packages := venv.pipx_metadata.injected_packages):
         output.append("    Injected Packages:")
-        output.extend(f"      - {name} {injected_packages[name].package_version}" for name in injected_packages)
+        output.extend(
+            f"      - {escape_control_chars(name)} {escape_control_chars(injected_packages[name].package_version)}"
+            for name in injected_packages
+        )
     return "\n".join(output)
+
+
+def _is_standalone_interpreter(source_interpreter: Path | None) -> bool:
+    if source_interpreter is None or not source_interpreter.is_absolute():
+        return False
+    source: Final[Path | None] = resolve_recorded_path(source_interpreter)
+    cache: Final[Path | None] = resolve_recorded_path(CTX.standalone_python_cachedir)
+    return source is not None and cache is not None and cache in source.parents
+
+
+def resolve_recorded_path(path: Path) -> Path | None:
+    """Resolve a path recorded in an environment's metadata.
+
+    :param path: the recorded path, which may no longer exist.
+    :returns: the resolved path, or None when it cannot be resolved.
+    """
+    try:
+        try:
+            return path.resolve(strict=True)
+        except FileNotFoundError:
+            # The environment can outlive the Python installation recorded in its metadata.
+            return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _get_exposed_resource_names(
@@ -1149,26 +1219,31 @@ def _get_exposed_resource_names(
     *,
     new_install: bool,
 ) -> _ExposedResourceNames:
-    resource_packages: Final[tuple[PackageInfo, ...]] = (
-        (package_metadata,)
-        if new_install
-        else tuple(metadata for metadata in venv.package_metadata.values() if metadata.exposure.include_apps)
-    )
-    exposed_binary_names: Final[list[str]] = sorted(
-        path.name
-        for path in get_exposed_paths_for_package(venv.bin_path, CTX.bin_dir, group_app_paths(resource_packages))
-    )
+    if new_install:
+        exposed_apps = _installed_resource_paths(
+            "app", CTX.bin_dir, package_metadata.app_paths_to_expose, suffix=package_metadata.exposure.suffix
+        )
+        exposed_pages = _installed_resource_paths("man", CTX.man_dir, package_metadata.man_paths_to_expose)
+    else:
+        resource_packages: Final[tuple[PackageInfo, ...]] = tuple(
+            metadata for metadata in venv.package_metadata.values() if metadata.exposure.include_apps
+        )
+        exposed_apps = get_exposed_paths_for_package(venv.bin_path, CTX.bin_dir, group_app_paths(resource_packages))
+        man_paths: Final[list[Path]] = [path for metadata in resource_packages for path in metadata.man_paths_to_expose]
+        exposed_pages = set().union(
+            *(
+                get_exposed_man_paths_for_package(venv.man_path / section, CTX.man_dir / section, man_paths)
+                for section in MAN_SECTIONS
+            )
+        )
+    exposed_binary_names: Final[list[str]] = sorted(path.name for path in exposed_apps)
+    exposed_binary_set: Final[set[str]] = set(exposed_binary_names)
     unavailable_binary_names: Final[list[str]] = sorted({
         add_suffix(name, package_metadata.exposure.suffix)
         for name in package_metadata.resources.apps
-        if not exposed_app_names(name, package_metadata.exposure.suffix) & set(exposed_binary_names)
+        if not exposed_app_names(name, package_metadata.exposure.suffix) & exposed_binary_set
     })
-    man_paths: Final[list[Path]] = [path for metadata in resource_packages for path in metadata.man_paths_to_expose]
-    exposed_man_pages: Final[list[str]] = sorted(
-        str(Path(path.parent.name) / path.name)
-        for man_section in MAN_SECTIONS
-        for path in get_exposed_man_paths_for_package(venv.man_path / man_section, CTX.man_dir / man_section, man_paths)
-    )
+    exposed_man_pages: Final[list[str]] = sorted(str(path.relative_to(CTX.man_dir)) for path in exposed_pages)
     unavailable_man_pages: Final[list[str]] = sorted(set(package_metadata.resources.man_pages) - set(exposed_man_pages))
     return _ExposedResourceNames(
         exposed_binary_names=exposed_binary_names,
@@ -1178,11 +1253,277 @@ def _get_exposed_resource_names(
     )
 
 
+def _installed_resource_paths(resource_type: str, local_dir: Path, paths: list[Path], *, suffix: str = "") -> set[Path]:
+    # A retained launcher from this venv can occupy the name another package just tried to expose.
+    exposed: Final[set[Path]] = set()
+    for path in paths:
+        source: Final[Path] = path.resolve()
+        directory: Final[Path] = _resource_destination_dir(resource_type, local_dir, source)
+        if not directory.is_dir():
+            continue
+        symlinks: Final[bool] = can_symlink(directory)
+        exposed.update(
+            destination
+            for name in exposed_app_names((path if symlinks else source).name, suffix)
+            if _summary_source_matches(destination := directory / name, path)
+        )
+    return exposed
+
+
+def get_exposed_paths_for_package(
+    venv_resource_path: Path,
+    local_resource_dir: Path,
+    package_resource_paths: Mapping[str, Sequence[Path]] | None = None,
+) -> set[Path]:
+    """Return the resources of a package that are exposed in the local directory.
+
+    :param venv_resource_path: the directory of the resources in the environment.
+    :param local_resource_dir: the directory the resources are exposed in.
+    :param package_resource_paths: the recorded resource names and their sources, when available.
+    :returns: the exposed paths that belong to the environment.
+    """
+    if not local_resource_dir.exists():
+        return set()
+
+    scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)
+    owner: Final[tuple[int, int] | Path | None] = _directory_key_or_none(venv_resource_path) if scan.links else None
+    links: Final[set[Path]] = (
+        {
+            path
+            for path, source_name in scan.links.get(owner, {}).items()
+            if package_resource_paths is None
+            or any(source.name == source_name for source in package_resource_paths.get(path.name, ()))
+        }
+        if owner is not None
+        else set()
+    )
+    if not scan.copies:
+        return links
+    directory: Final[str] = str(venv_resource_path.resolve())
+    sources: Final[set[str]] = {path.name for paths in (package_resource_paths or {}).values() for path in paths}
+    return links | {
+        destination
+        for destination in scan.copies.get(directory, ())
+        if (source := copy_source(destination)) is not None
+        and str(source.parent) == directory
+        and (package_resource_paths is None or source.name in sources)
+    }
+
+
+def _scan_resource_dir(local_resource_dir: Path) -> _ResourceDirScan:
+    if (scans := _RESOURCE_DIR_SCANS.get()) is None:
+        return _build_resource_dir_scan(local_resource_dir)
+    if local_resource_dir not in scans:
+        scans[local_resource_dir] = _build_resource_dir_scan(local_resource_dir)
+    return scans[local_resource_dir]
+
+
+def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
+    links: Final[dict[tuple[int, int] | Path, dict[Path, str]]] = {}
+    copies: Final[dict[str, set[Path]]] = {}
+    symlinks: Final[bool] = can_symlink(local_resource_dir)
+    for destination in local_resource_dir.iterdir():
+        if destination.is_symlink():
+            if symlinks:
+                with suppress(OSError, RuntimeError):
+                    # Only the first hop identifies the environment when uv links its installed files to a cache.
+                    target = _link_target(destination)
+                    if (owner := _directory_key_or_none(target.parent)) is not None:
+                        links.setdefault(owner, {})[destination] = target.name
+        elif (source := copy_source(destination)) is not None:
+            copies.setdefault(str(source.parent), set()).add(destination)
+    return _ResourceDirScan(links=links, copies=copies)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ResourceDirScan:
+    links: dict[tuple[int, int] | Path, dict[Path, str]]
+    copies: dict[str, set[Path]]
+
+
+def _directory_key_or_none(path: Path) -> tuple[int, int] | Path | None:
+    try:
+        return _directory_id(path)
+    except FileNotFoundError:
+        # an interrupted reinstall leaves links into an environment directory that is gone, so match those by path
+        return path.resolve()
+    except OSError:
+        return None
+
+
+def _directory_id(path: Path) -> tuple[int, int]:
+    # the identity Path.samefile compares, so a venv reached through a different spelling still matches
+    return (stat := path.stat()).st_dev, stat.st_ino
+
+
+def group_app_paths(packages: Iterable[PackageInfo]) -> dict[str, list[Path]]:
+    """Group the app paths that packages expose by the name each one is exposed under.
+
+    :param packages: the packages whose apps pipx exposes.
+    :returns: the paths of each exposed name.
+    """
+    named: Final[list[tuple[str, Path]]] = []
+    for package in packages:
+        for path in package.app_paths_to_expose:
+            named.extend((name, path) for name in exposed_app_names(path.name, package.exposure.suffix))
+    return group_resource_paths(named)
+
+
+def group_resource_paths(resource_paths: Iterable[tuple[str, Path]]) -> dict[str, list[Path]]:
+    """Group resource paths by the name each one is exposed under.
+
+    :param resource_paths: the name and the path of each resource.
+    :returns: the paths of each name, in the order they were given.
+    """
+    grouped: Final[dict[str, list[Path]]] = {}
+    for name, path in resource_paths:
+        grouped.setdefault(name, []).append(path)
+    return grouped
+
+
+def get_exposed_man_paths_for_package(
+    venv_man_path: Path,
+    local_man_dir: Path,
+    package_man_paths: Sequence[Path],
+) -> set[Path]:
+    """Return the man pages of a package that pipx exposes in the local man directory.
+
+    :param venv_man_path: the man section directory of the environment.
+    :param local_man_dir: the man directory that pipx exposes pages in.
+    :param package_man_paths: the man pages the package provides.
+    :returns: the paths of the man pages to expose.
+    """
+    return get_exposed_paths_for_package(
+        venv_man_path,
+        local_man_dir,
+        group_resource_paths((path.name, path) for path in package_man_paths if path.parent.name == venv_man_path.name),
+    )
+
+
 class _ExposedResourceNames(NamedTuple):
     exposed_binary_names: list[str]
     unavailable_binary_names: list[str]
     exposed_man_pages: list[str]
     unavailable_man_pages: list[str]
+
+
+def _list_completion_lines(venv: Venv) -> list[str]:
+    packages = venv.package_metadata.values()
+    expected = {name for package in packages for name in package.completions_to_expose}
+    if not expected:
+        return []
+
+    exposed: set[str] = set()
+    for package in packages:
+        for source in package.completion_paths_to_expose:
+            name = f"{source.parent.parent.name}/{source.parent.name}/{source.name}"
+            if name in expected and _completion_is_exposed(CTX.completion_dir / name, source):
+                exposed.add(name)
+    return [
+        "    Shell completions:",
+        *(f"      - {escape_control_chars(name)}" for name in sorted(exposed)),
+        *(
+            f"      - {RED(escape_control_chars(name))} (missing or pointing to unexpected location)"
+            for name in sorted(expected - exposed)
+        ),
+    ]
+
+
+def _completion_is_exposed(destination: Path, source: Path) -> bool:
+    try:
+        if not destination.is_file() or not source.is_file():
+            return False
+        if destination.is_symlink():
+            return _link_target(destination) == source.parent.resolve() / source.name
+        return copy_source(destination) == source.parent.resolve() / source.name
+    except (OSError, RuntimeError):  # Path.resolve() raises RuntimeError on symlink loops before Python 3.13
+        return False
+
+
+def exposed_app_launchers(venv: Venv) -> dict[Path, AppLauncher]:
+    """Capture existing launchers that match the environment's recorded app paths.
+
+    :param venv: the environment before the installer replaces its apps.
+    :returns: the matching launchers, their candidate sources, and their file identities.
+    """
+    if not venv.pipx_metadata.exposure_enabled:
+        return {}
+    source_dir: Final[Path] = venv.bin_path.resolve()
+    launchers: Final[dict[Path, AppLauncher]] = {}
+    for name, paths in _launcher_sources_by_name(venv).items():
+        if Path(name).name != name:
+            continue
+        destination: Final[Path] = CTX.bin_dir / name
+        with suppress(OSError, RuntimeError, ValueError):
+            identity: Final[_LauncherIdentity] = _launcher_identity(destination)
+            sources: set[Path] = {source_dir / path.name for path in paths if path.parent.resolve() == source_dir}
+            if destination.is_symlink():
+                sources.intersection_update({_link_target(destination)})
+            elif (source := copy_source(destination)) is not None:
+                sources.intersection_update({source})
+            else:
+                continue
+            if sources and _launcher_identity(destination) == identity:
+                launchers[destination] = AppLauncher(frozenset(sources), identity)
+    return launchers
+
+
+def _launcher_sources_by_name(venv: Venv) -> dict[str, list[Path]]:
+    packages = venv.package_metadata.values()
+    sources: Final[dict[str, list[Path]]] = group_app_paths(packages)
+    for package in packages:
+        for path in package.app_paths_to_expose:
+            with suppress(OSError, RuntimeError, ValueError):
+                if path.is_symlink() and (resolved := path.resolve()).name != path.name:
+                    sources.setdefault(add_suffix(resolved.name, package.exposure.suffix), []).append(path)
+    return sources
+
+
+def _launcher_identity(path: Path) -> _LauncherIdentity:
+    info: Final[os.stat_result] = path.lstat()
+    return _LauncherIdentity(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class _LauncherIdentity(NamedTuple):
+    device: int
+    inode: int
+    size: int
+    modified_at: int
+    changed_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class AppLauncher:
+    """An exposed launcher captured before the installer changes its environment.
+
+    :param sources: the recorded sources that match the exposed launcher.
+    :param identity: the exposed file's identity before the installer runs.
+    """
+
+    sources: frozenset[Path]
+    identity: _LauncherIdentity
+
+
+def remove_dropped_app_launchers(venv: Venv, launchers: dict[Path, AppLauncher]) -> None:
+    """Remove only unchanged launchers that no longer point to a recorded app.
+
+    :param venv: the environment after its metadata was refreshed.
+    :param launchers: the launchers recorded before the installer ran.
+    """
+    current: Final[dict[str, list[Path]]] = _launcher_sources_by_name(venv)
+    dropped: Final[set[Path]] = set()
+    for destination, launcher in launchers.items():
+        with suppress(OSError, RuntimeError, ValueError):
+            sources: Final[set[Path]] = {
+                path.parent.resolve() / path.name for path in current.get(destination.name, ())
+            }
+            if launcher.sources.isdisjoint(sources) and _launcher_identity(destination) == launcher.identity:
+                dropped.add(destination)
+    with suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        for destination in drop_links_taken_over(dropped, venv.root):
+            with suppress(OSError):
+                if _launcher_identity(destination) == launchers[destination].identity:
+                    safe_unlink(destination)
 
 
 def validate_expected_apps(venv: Venv, package_name: str, expected_apps: Sequence[str]) -> None:
@@ -1297,9 +1638,6 @@ def get_venv_resource_paths(
             )
         )
 
-    # without metadata, pipx infers ownership from link targets
-    if not local_resource_dir.is_dir() or not can_symlink(local_resource_dir):
-        return set()
     return get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
 
 
@@ -1345,14 +1683,17 @@ def get_package_completion_paths(
 
 
 __all__ = [
+    "AppLauncher",
     "VenvProblems",
     "add_suffix",
+    "can_replace_exposed_resource",
     "can_symlink",
-    "drop_copies_claimed_elsewhere",
+    "defer_post_install_actions",
     "drop_links_taken_over",
     "expose_package_resources",
     "expose_resources_globally",
     "expose_shared_resources_in_order",
+    "exposed_app_launchers",
     "exposed_app_names",
     "force_replaces_only",
     "get_expected_venv_resource_paths",
@@ -1364,12 +1705,14 @@ __all__ = [
     "get_venv_package_infos",
     "get_venv_resource_paths",
     "get_venv_summary",
-    "give_back_shared_links",
     "group_app_paths",
     "group_resource_paths",
+    "is_venv_resource_path",
     "locked_package_message",
     "package_name_from_spec",
+    "remove_dropped_app_launchers",
     "remove_stale_venv_resources",
+    "resolve_recorded_path",
     "reuse_resource_dir_scans",
     "run_post_install_actions",
     "validate_expected_apps",

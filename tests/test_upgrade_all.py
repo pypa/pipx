@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+from dataclasses import replace
 from threading import Barrier, Event
 from typing import TYPE_CHECKING, Final, ParamSpec, TypeVar
 
@@ -135,6 +136,31 @@ def test_upgrade_all_updates_current_cooldowns(
     assert (metadata.main_package.cooldown_days, metadata.injected_packages["black"].cooldown_days) == (0, 0)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_does_not_add_cooldown_to_current_package_with_upload_cutoff(
+    package_cache_dir: Path, mocker: MockerFixture
+) -> None:
+    assert not run_pipx_cli([
+        "install",
+        "--backend",
+        "pip",
+        "--cooldown",
+        "0",
+        f'--pip-args=--no-index --find-links="{package_cache_dir}" --uploaded-prior-to=P30D',
+        "pycowsay",
+    ])
+    mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=["pip", "list"], returncode=0, stdout="[]", stderr=""),
+    )
+
+    assert run_pipx_cli(["upgrade-all", "--cooldown", "7"])
+
+    package = PipxMetadata(CTX.venvs / "pycowsay").main_package
+    assert (package.cooldown_days, "--uploaded-prior-to=P30D" in package.pip_args) == (0, True)
+
+
 @pytest.mark.parametrize(
     ("setup_commands", "flags"),
     [
@@ -240,6 +266,7 @@ def test_upgrade_all_json(capsys: pytest.CaptureFixture[str]) -> None:
                         "interpreter": metadata.python_version,
                         "backend": metadata.backend,
                         "source": None,
+                        "suffix": "",
                     }
                 ],
                 "skipped": [],
@@ -284,6 +311,7 @@ def test_upgrade_all_pylock_json(
                 "interpreter": metadata.python_version,
                 "backend": metadata.backend,
                 "source": None,
+                "suffix": "",
             }
         ],
         0,
@@ -324,6 +352,31 @@ def test_upgrade_all_json_failure(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_json_failure_reports_unwrapped_message_and_installer_output(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capsys.readouterr()
+    monkeypatch.setenv("COLUMNS", "40")
+
+    def outdated_then_failed_install(cmd: Sequence[str | Path], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "--outdated" in cmd:
+            outdated: Final[str] = '[{"name": "pycowsay", "version": "0.0.0.2", "latest_version": "0.0.0.3"}]'
+            return subprocess.CompletedProcess(cmd, 0, outdated, "")
+        return subprocess.CompletedProcess(cmd, 1, "", "ERROR: the package index is down")
+
+    mocker.patch("pipx.backends.pip.run_subprocess", autospec=True, side_effect=outdated_then_failed_install)
+
+    assert run_pipx_cli(["upgrade-all", "--output", "json"])
+
+    first, *rest = json.loads(capsys.readouterr().out)["errors"][0]["message"].split("\n")
+    assert (first.endswith(" -m pip --no-input install --upgrade pycowsay' failed"), rest) == (
+        True,
+        ["ERROR: the package index is down"],
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_all_json_requested_skip(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     capsys.readouterr()
@@ -337,8 +390,14 @@ def test_upgrade_all_json_requested_skip(capsys: pytest.CaptureFixture[str]) -> 
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_all_json_editable_skip(capsys: pytest.CaptureFixture[str], empty_project: Path) -> None:
-    assert not run_pipx_cli(["install", "--editable", str(empty_project), "--force"])
+@pytest.mark.parametrize(
+    "editable",
+    [pytest.param(["--editable"], id="pipx-flag"), pytest.param(["--pip-args=-e"], id="raw-short")],
+)
+def test_upgrade_all_json_editable_skip(
+    capsys: pytest.CaptureFixture[str], empty_project: Path, editable: list[str]
+) -> None:
+    assert not run_pipx_cli(["install", *editable, str(empty_project), "--force"])
     capsys.readouterr()
 
     assert not run_pipx_cli(["upgrade-all", "--output", "json"])
@@ -363,6 +422,26 @@ def test_upgrade_all_with_index_args(mocker: MockerFixture) -> None:
         check.call_count,
         "--index-url=https://example.com" in check.call_args.args[0],
     ) == (0, 1, True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_checks_recorded_index_with_other_pip_args(mocker: MockerFixture) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata.main_package = replace(metadata.main_package, pip_args=["--index-url", "https://example.com", "--pre"])
+    metadata.write()
+    check: Final[MockType] = mocker.patch(
+        "pipx.backends.pip.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=["pip", "list"], returncode=0, stdout="[]", stderr=""),
+    )
+
+    assert (
+        run_pipx_cli(["upgrade-all", "--pip-args=--no-cache-dir"]),
+        check.call_count,
+        "https://example.com" in check.call_args.args[0],
+        "--pre" in check.call_args.args[0],
+    ) == (0, 1, True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

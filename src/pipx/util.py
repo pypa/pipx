@@ -1,11 +1,14 @@
 from __future__ import annotations  # simplint: ignore[catch-all-module]  # shared helpers have callers across pipx
 
-__lazy_modules__ = ["locale", "pathlib", "pipx.redact", "pipx.wrap"]
+__lazy_modules__ = ["contextlib", "locale", "pathlib", "pipx.redact", "pipx.wrap", "shutil"]
 
 import locale
 import logging
 import os
+import shutil
+import stat
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -16,7 +19,10 @@ from pipx.wrap import pipx_wrap
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from filelock import BaseFileLock
+
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_OWNER_ONLY_MODE: Final[int] = 0o600
 
 
 class PipxError(Exception):
@@ -24,15 +30,35 @@ class PipxError(Exception):
 
     :param message: the message to show.
     :param wrap_message: wrap the message to the width of the terminal.
+    :param keep_newlines: wrap each line of the message on its own, keeping its line breaks, and leave an indented line,
+        such as a command to run or the installer's own layout, as written.
     :param backend_output: the output of pip or uv, which a result envelope carries when the terminal already showed it.
-    :ivar raw_message: the message as given, without wrapping.
+    :ivar raw_message: the message without wrapping; a message given for wrapping is joined into one line, as the
+        wrapped text joins it, unless ``keep_newlines`` keeps its lines.
     """
 
-    def __init__(self, message: str, *, wrap_message: bool = True, backend_output: str = "") -> None:
-        self.raw_message: Final[str] = message
+    def __init__(
+        self, message: str, *, wrap_message: bool = True, keep_newlines: bool = False, backend_output: str = ""
+    ) -> None:
+        # a message written as an indented triple-quoted string must not carry its source layout into a JSON envelope
+        self.raw_message: Final[str] = (
+            " ".join(line for raw_line in message.splitlines() if (line := raw_line.strip()))
+            if wrap_message and not keep_newlines
+            else message
+        )
         # what pip or uv said, for a result envelope to carry when the terminal already showed it live
         self.backend_output: Final[str] = backend_output
-        super().__init__(pipx_wrap(message) if wrap_message else message)
+        if not wrap_message:
+            super().__init__(message)
+        elif keep_newlines:
+            super().__init__("\n".join(map(self._wrap_prose, message.splitlines())))
+        else:
+            super().__init__(pipx_wrap(message))
+
+    @staticmethod
+    def _wrap_prose(line: str) -> str:
+        # wrapping an indented line would split a command a user copies, or redo the layout pip or uv chose
+        return line if line[:1].isspace() else pipx_wrap(line)
 
 
 class InstalledNameMismatchError(PipxError):
@@ -55,6 +81,41 @@ def mkdir(path: Path) -> None:
         return
     _LOGGER.info("creating directory %s", path)
     path.mkdir(parents=True, exist_ok=True)
+
+
+def which_on_path(executable: str) -> str | None:
+    """Find an executable by explicit path or in the directories on PATH.
+
+    :param executable: a program name or explicit path.
+    :returns: the executable path, if found.
+    """
+    if not WINDOWS or os.sep in executable or "/" in executable or Path(executable).drive:
+        return shutil.which(executable)
+    path: Final[str | None] = os.environ.get("PATH")
+    if path is None:
+        directories = [entry for entry in os.defpath.split(os.pathsep) if Path(entry).is_absolute()]
+    elif path:
+        directories = path.split(os.pathsep)
+    else:
+        return None
+    # Check full filenames because Python 3.11 only applies PATHEXT to bare commands, which also search the cwd.
+    extensions: Final[tuple[str, ...]] = tuple(
+        extension.rstrip(".") if sys.version_info >= (3, 12) else extension
+        for extension in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC").split(os.pathsep)
+        if extension and ":" not in extension and (extension == "." or extension == Path(extension).name)
+    )
+    names = tuple(executable + extension for extension in extensions)
+    if executable.casefold().endswith(tuple(extension.casefold() for extension in extensions)):
+        names = (executable,) if sys.version_info < (3, 12) else tuple(dict.fromkeys((executable, *names)))
+    for directory in directories:
+        # Path.absolute on Python 3.11 leaves a PATH entry relative to another drive unresolved.
+        base: Final[Path] = Path(os.path.abspath(directory))  # ruff:ignore[os-path-abspath]  # preserve Windows drive-relative lookup
+        for name in names:
+            candidate: Final[Path] = base / name
+            with suppress(OSError):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+    return None
 
 
 def get_pypackage_bin_path(binary_name: str) -> Path:
@@ -108,7 +169,41 @@ def open_owner_only(path: str | os.PathLike[str], flags: int) -> int:
     :returns: the file descriptor.
     """
     # logs record command lines that can carry secrets, and a global store keeps them under a world-readable /opt/pipx
-    return os.open(path, flags, 0o600)
+    return os.open(path, flags, _OWNER_ONLY_MODE)
+
+
+def owner_only_file_lock(path: Path) -> BaseFileLock:
+    """Return a lock with owner-only permissions on POSIX.
+
+    :param path: the path of the lock file.
+    :returns: the lock, which is not yet held.
+    """
+    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    if WINDOWS:
+        return FileLock(path)
+    _restrict_existing_lock(path)
+    return FileLock(path, mode=_OWNER_ONLY_MODE)
+
+
+def _restrict_existing_lock(path: Path) -> None:
+    from os import O_NOFOLLOW, O_NONBLOCK, fchmod, fstat, geteuid  # ruff:ignore[import-outside-top-level]  # POSIX only
+
+    try:
+        descriptor: Final[int] = os.open(path, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    except OSError:
+        return  # FileLock handles missing, inaccessible and invalid lock files.
+    try:
+        details: Final[os.stat_result] = fstat(descriptor)
+        if (
+            details.st_uid == geteuid()
+            and details.st_nlink == 1
+            and stat.S_ISREG(details.st_mode)
+            and stat.S_IMODE(details.st_mode) != _OWNER_ONLY_MODE
+        ):
+            fchmod(descriptor, _OWNER_ONLY_MODE)
+    finally:
+        os.close(descriptor)
 
 
 def read_pth_file(path: Path) -> str:
@@ -138,13 +233,14 @@ def full_package_description(package_name: str, package_spec: str) -> str:
 
 
 def is_file_name(name: str) -> bool:
-    """Return whether a name is a plain file name, which stays inside the directory it is joined to.
+    """Return whether a name is a printable plain file name, which stays inside the directory it is joined to.
 
     :param name: the name to check.
-    :returns: whether the name is a plain file name.
+    :returns: whether the name is a printable plain file name.
     """
-    # joined to a directory, ".." names its parent and a separator or a drive leads anywhere
-    return name not in {"", ".."} and Path(name).name == name
+    # joined to a directory, ".." names its parent and a separator or a drive leads anywhere; a control or other
+    # non-printable character, printed by pipx list or an install summary, can rewrite what the terminal shows
+    return name not in {"", ".."} and Path(name).name == name and name.isprintable()
 
 
 def reject_empty_index(pip_args: Sequence[str]) -> None:
@@ -166,15 +262,29 @@ def reject_empty_index(pip_args: Sequence[str]) -> None:
             raise PipxError(msg)
 
 
+def cli_operand_path(path: Path) -> str:
+    """Return ``path`` in a form a command-line parser will not treat as an option.
+
+    :param path: the filesystem path to pass as a command operand.
+    :returns: the path with a relative prefix added when its first character is a dash.
+    """
+    rendered: Final[str] = str(path)
+    # pathlib drops the current-directory prefix, which keeps a dash from being parsed as an option.
+    return f".{os.sep}{rendered}" if rendered.startswith("-") else rendered
+
+
 __all__ = [
     "InstalledNameMismatchError",
     "PipxError",
+    "cli_operand_path",
     "full_package_description",
     "get_pypackage_bin_path",
     "get_venv_paths",
     "is_file_name",
     "mkdir",
     "open_owner_only",
+    "owner_only_file_lock",
     "read_pth_file",
     "reject_empty_index",
+    "which_on_path",
 ]

@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   analyze:
     name: 🛡️ Analyze
-    uses: tox-dev/github-workflows/.github/workflows/codeql.yaml@b34c57a8a06e7b043c2ddd0b6b7a8a778d7aa8f7 # 6.8.5
+    uses: tox-dev/github-workflows/.github/workflows/codeql.yaml@b9f1edf8ded87a4b7cf02bf504b23b3deac0309f # 6.9.0
     permissions:
       contents: read
       security-events: write

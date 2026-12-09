@@ -33,7 +33,7 @@ The envelope is a JSON object with these keys (serialized with sorted keys):
       - Command-specific payload object. Its fields depend on the command.
     - - ``errors``
       - List of error objects. Each has ``code``, ``message``, and the optional identity fields ``environment`` and
-        ``package``. When ``pip`` or ``uv`` fails an ``install``, its ``message`` ends with the installer's error
+        ``package``. When ``pip``, ``uv`` or another command pipx runs fails, the ``message`` ends with its error
         output.
 
 .. code-block:: json
@@ -62,7 +62,15 @@ option or a missing argument, print plain text instead: the usage message goes t
 ``reinstall-all``, ``reset``, ``health``, ``repair``, ``manifest lock``, ``manifest sync``, ``interpreter list``,
 ``interpreter prune``, ``interpreter upgrade``, ``cache dir``, ``cache purge``, and ``list --outdated``.
 
-It is not available on ``install-all``, ``run``, ``exec``, ``runpip``, ``ensurepath``, ``environment``,
+The ``upgrade`` and ``upgrade-all`` payloads give each package result a ``suffix`` field. Its value is the recorded
+suffix, or an empty string for a package installed without one.
+
+For ``cache purge``, ``data.removed`` lists the environments removed from the cache, including any moved to the trash.
+An environment that remains after pipx attempts to delete it or move it to the trash has a ``cache_purge_failed`` error.
+If any such error occurs, the status is ``"partial"`` when at least one environment was removed and ``"error"``
+otherwise.
+
+``--output json`` is unavailable on ``install-all``, ``run``, ``exec``, ``runpip``, ``ensurepath``, ``environment``,
 ``completions``, or ``help``.
 
 ***********************
@@ -76,6 +84,9 @@ the installed-package snapshot that ``install-all`` reads back: an object with `
 the snapshot gives ``source_interpreter`` as ``null`` once the recorded interpreter no longer leads to the one its
 environment runs on, for example a ``python3`` from a bootstrap environment you removed, so ``install-all`` uses the
 default Python there.
+
+Recorded uv ``--project`` and ``--config-file`` options must use absolute paths. To use a relative path, pass the option
+through ``install-all --pip-args`` so pipx resolves it from the current directory.
 
 .. code-block:: console
 

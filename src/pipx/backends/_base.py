@@ -205,6 +205,14 @@ class Backend(ABC):
         """
 
 
+def installed_packages_from_process(process: CompletedProcess[str]) -> set[str]:
+    try:
+        return {entry["name"] for entry in cast("list[_InstalledEntry]", json.loads(process.stdout.strip()))}
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        msg = "Package backend returned invalid JSON for an installed-packages query."
+        raise PipxError(msg, wrap_message=False) from error
+
+
 def outdated_packages_from_process(process: CompletedProcess[str]) -> tuple[OutdatedPackage, ...]:
     if process.returncode:
         msg = f"Package backend exited with code {process.returncode}.\nstderr: {process.stderr}"
@@ -233,6 +241,10 @@ class OutdatedPackage:
     latest_version: str
 
 
+class _InstalledEntry(TypedDict):
+    name: str
+
+
 class _OutdatedEntry(TypedDict):
     name: str
     version: str
@@ -245,5 +257,6 @@ __all__ = [
     "UV",
     "Backend",
     "OutdatedPackage",
+    "installed_packages_from_process",
     "outdated_packages_from_process",
 ]

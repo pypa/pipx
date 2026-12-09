@@ -1,32 +1,51 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import platform
 import shutil
+import stat
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 from venv import EnvBuilder
 
 import pytest
 
-from harness import LEGACY_MAIN_PACKAGE, CurrentMetadata, run_pipx_cli
+from harness import LEGACY_MAIN_PACKAGE, ONLY_LINUX, SKIP_IF_WINDOWS, CurrentMetadata, own_primary_group, run_pipx_cli
 from package_info import PKG
 from pipx.backends import UV, Backend
 from pipx.options import BackendOptions, ExposureOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.redact import redact_url_credentials
-from pipx.util import PipxError, get_venv_paths
-from pipx.venv import Venv, reset_backend_override_warnings
+from pipx.util import InstalledNameMismatchError, PipxError, get_venv_paths
+from pipx.venv import Venv, VenvContainer, require_trusted_venv_python, reset_backend_override_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
 
     from pipx.constants import ExitCode
+
+
+@SKIP_IF_WINDOWS
+def test_new_environment_lock_has_owner_only_permissions(tmp_path: Path) -> None:
+    lock = VenvContainer(tmp_path).venv_lock(tmp_path / "demo")
+
+    with lock:
+        assert stat.S_IMODE(Path(lock.lock_file).stat().st_mode) == 0o600
+
+
+@SKIP_IF_WINDOWS
+def test_existing_environment_lock_is_made_private(tmp_path: Path) -> None:
+    lock_file: Final[Path] = tmp_path / ".demo.lock"
+    lock_file.touch(mode=0o644)
+
+    with VenvContainer(tmp_path).venv_lock(tmp_path / "demo"):
+        assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
 
 
 @pytest.fixture
@@ -45,18 +64,20 @@ def venv_with_site_packages(tmp_path: Path, mocker: MockerFixture) -> _SitePacka
     platlib_demo.mkdir(parents=True)
     (platlib_demo / "METADATA").write_text("Name: demo2\nVersion: 1.0\n", encoding="utf-8")
 
-    run_subprocess: Final[MockType] = mocker.patch(
-        "pipx.subprocess_runner.run_subprocess",
+    run_probe: Final[MockType] = mocker.patch(
+        "pipx.subprocess_runner._run_captured",
         autospec=True,
-        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout=f"{purelib}\n{platlib}\n", stderr=""),
+        return_value=subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=json.dumps([str(purelib), str(platlib)]), stderr=""
+        ),
     )
-    return _SitePackagesVenv(venv, (purelib_demo, platlib_demo), run_subprocess)
+    return _SitePackagesVenv(venv, (purelib_demo, platlib_demo), run_probe)
 
 
 class _SitePackagesVenv(NamedTuple):
     venv: Venv
     site_packages: tuple[Path, Path]
-    run_subprocess: MockType
+    run_probe: MockType
 
 
 def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
@@ -64,15 +85,194 @@ def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
     assert (venv.has_package("demo"), venv.has_package("demo2")) == (True, True)
 
 
+@SKIP_IF_WINDOWS
+def test_require_trusted_venv_python_suggests_reinstall_for_a_missing_interpreter(tmp_path: Path) -> None:
+    with pytest.raises(PipxError) as error:
+        require_trusted_venv_python(tmp_path / "gone" / "python", "demo")
+
+    assert error.value.raw_message == (
+        f"demo: cannot trust the Python interpreter at {tmp_path / 'gone'}. "
+        "Run `pipx reinstall demo` with a trusted Python interpreter."
+    )
+
+
+@SKIP_IF_WINDOWS
+def test_interpreter_probe_refuses_a_changeable_target(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    (target := tmp_path / "python").touch(mode=0o600)
+    target.chmod(0o666)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
+
+    with pytest.raises(PipxError, match="cannot trust the Python interpreter"):
+        Venv(venv.root).has_package("demo")
+
+    run_probe.assert_not_called()
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "admin_offset", "probe_count", "expected"),
+    [
+        pytest.param(0o775, 0, 1, contextlib.nullcontext(), id="macos-admin"),
+        pytest.param(0o775, 1, 0, pytest.raises(PipxError, match="cannot trust"), id="other-group"),
+        pytest.param(0o777, 0, 0, pytest.raises(PipxError, match="cannot trust"), id="public-write"),
+    ],
+)
+def test_interpreter_probe_checks_macos_group_write(
+    venv_with_site_packages: _SitePackagesVenv,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    mode: int,
+    admin_offset: int,
+    *,
+    probe_count: int,
+    expected: contextlib.AbstractContextManager[None] | pytest.RaisesExc[PipxError],
+) -> None:
+    from grp import struct_group  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    venv, _, run_probe = venv_with_site_packages
+    directory: Final[Path] = tmp_path / "python-installation"
+    directory.mkdir()
+    directory.chmod(mode)
+    (target := directory / "python").touch(mode=0o700)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
+    mocker.patch("pipx.venv.MACOS", True)
+    mocker.patch(
+        "grp.getgrnam",
+        return_value=struct_group(("admin", "", directory.stat().st_gid + admin_offset, [])),
+        autospec=True,
+    )
+
+    with expected:
+        assert Venv(venv.root).has_package("demo")
+    assert run_probe.call_count == probe_count
+
+
+@ONLY_LINUX
+def test_interpreter_probe_trusts_a_per_user_group(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    (directory := tmp_path / "python-installation").mkdir()
+    directory.chmod(0o775)
+    (target := directory / "python").touch(mode=0o700)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
+    own_primary_group(mocker, directory.stat().st_gid)
+
+    assert Venv(venv.root).has_package("demo")
+    run_probe.assert_called_once()
+
+
+@SKIP_IF_WINDOWS
+def test_interpreter_probe_checks_intermediate_link_locations(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    (target := tmp_path / "python").touch(mode=0o600)
+    (directory := tmp_path / "shared").mkdir()
+    directory.chmod(0o777)
+    (link := directory / "python").symlink_to(target)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(link)
+
+    with pytest.raises(PipxError) as error:
+        Venv(venv.root).has_package("demo")
+
+    assert error.value.raw_message == (
+        f"{venv.root.name}: cannot trust the Python interpreter at {directory}. Another account can change it. "
+        f"Remove that access with `chmod g-w,o-w {directory}`, "
+        f"or run `pipx reinstall {venv.root.name}` with a trusted Python interpreter."
+    )
+    run_probe.assert_not_called()
+
+
+def test_install_package_ignores_existing_local_source(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    venv, (existing, _), _ = venv_with_site_packages
+    (venv.root / "pyvenv.cfg").touch()
+    (source := tmp_path / "project").mkdir()
+    (existing / "direct_url.json").write_text(json.dumps({"url": source.as_uri()}), encoding="utf-8")
+    mocker.patch.object(venv.backend, "install", autospec=True, return_value=subprocess.CompletedProcess([], 0))
+    mocker.patch(
+        "pipx.venv_inspect.fetch_info_in_venv",
+        autospec=True,
+        return_value=([str(existing.parent)], {}, platform.python_version()),
+    )
+
+    with pytest.raises(PipxError, match="cannot find package 'missing' metadata"):
+        venv.install_package("missing", str(source), [], exposure=ExposureOptions(), is_main_package=True)
+
+
+def test_install_package_recovers_name_after_same_version_reinstall(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    venv, (existing, _), _ = venv_with_site_packages
+    (venv.root / "pyvenv.cfg").touch()
+    (source := tmp_path / "project").mkdir()
+    (record := existing / "direct_url.json").write_text("{}", encoding="utf-8")
+
+    def install(**_options: Path | list[str] | bool) -> subprocess.CompletedProcess[str]:
+        record.write_text(json.dumps({"url": source.as_uri()}), encoding="utf-8")
+        return subprocess.CompletedProcess([], 0)
+
+    mocker.patch.object(venv.backend, "install", autospec=True, side_effect=install)
+    mocker.patch("pipx.venv_inspect.fetch_info_in_venv", autospec=True, return_value=([], {}, "3.15"))
+
+    with pytest.raises(InstalledNameMismatchError) as raised:
+        venv.install_package("missing", str(source), [], exposure=ExposureOptions(), is_main_package=True)
+
+    assert raised.value.installed_name == "demo"
+
+
+@pytest.mark.parametrize(
+    ("record", "metadata"),
+    [
+        pytest.param(b"{", b"Name: other\n", id="malformed-json"),
+        pytest.param(b"[]", b"Name: other\n", id="unexpected-json-type"),
+        pytest.param(b'{"url":"file://["}', b"Name: other\n", id="malformed-url"),
+        pytest.param(b'{"url":"https://example.invalid"}', b"Name: other\n", id="remote-source"),
+        pytest.param(b'{"url":"{source}"}', b"Name: two words\n", id="invalid-name"),
+        pytest.param(b'{"url":"{source}"}', b"Name: different\n", id="different-name"),
+        pytest.param(b'{"url":"{source}"}', b"Version: 1.0\n\n", id="missing-name"),
+        pytest.param(b'{"url":"{source}"}', b"", id="empty-metadata"),
+        pytest.param(b'{"url":"{source}"}', b"\xff", id="invalid-metadata-encoding"),
+    ],
+)
+def test_install_package_ignores_invalid_local_source(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture, record: bytes, metadata: bytes
+) -> None:
+    venv, (existing, _), _ = venv_with_site_packages
+    (venv.root / "pyvenv.cfg").touch()
+    (source := tmp_path / "project").mkdir()
+
+    def install(**_options: Path | list[str] | bool) -> subprocess.CompletedProcess[str]:
+        (directory := existing.parent / "other-1.0.dist-info").mkdir()
+        (directory / "direct_url.json").write_bytes(record.replace(b"{source}", source.as_uri().encode()))
+        (directory / "METADATA").write_bytes(metadata)
+        return subprocess.CompletedProcess([], 0)
+
+    mocker.patch.object(venv.backend, "install", autospec=True, side_effect=install)
+    mocker.patch("pipx.venv_inspect.fetch_info_in_venv", autospec=True, return_value=([], {}, "3.15"))
+
+    with pytest.raises(PipxError, match="cannot find package 'missing' metadata"):
+        venv.install_package("missing", str(source), [], exposure=ExposureOptions(), is_main_package=True)
+
+
 def test_get_venv_paths_returns_tuple(tmp_path: Path) -> None:
     assert type(get_venv_paths(tmp_path)) is tuple
 
 
 def test_has_app_caches_site_packages(venv_with_site_packages: _SitePackagesVenv) -> None:
-    venv, (purelib_demo, _), run_subprocess = venv_with_site_packages
+    venv, (purelib_demo, _), run_probe = venv_with_site_packages
     (purelib_demo / "entry_points.txt").write_text("[pipx.run]\ndemo = demo:main\n", encoding="utf-8")
 
-    assert (venv.has_app("demo", "demo"), venv.has_app("demo", "demo"), run_subprocess.call_count) == (True, True, 1)
+    assert (venv.has_app("demo", "demo"), venv.has_app("demo", "demo"), run_probe.call_count) == (True, True, 1)
 
 
 def test_run_app_rejects_python_args_without_entry_point(
@@ -128,6 +328,22 @@ def test_install_unmanaged_packages_logs_without_url_credentials(
         venv_failing_install.install_unmanaged_packages([_CREDENTIALED_REQUIREMENT], [], cooldown_days=None)
 
     assert f"Installing {redact_url_credentials(_CREDENTIALED_REQUIREMENT)}" in caplog.messages
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_legacy_environment_with_its_own_pip(tmp_path: Path, package_cache_dir: Path) -> None:
+    EnvBuilder(with_pip=True).create(root := tmp_path / "standalone")
+    venv = Venv(root, backend=BackendOptions(cli="pip"))
+    old_wheel = next(package_cache_dir.glob("pip-26.1.2-*.whl"))
+    subprocess.run([venv.python_path, "-m", "pip", "install", "--no-index", str(old_wheel)], check=True)
+
+    shutil.copy(next(package_cache_dir.glob("pip-26.2.2-*.whl")), tmp_path)
+    venv.upgrade_packaging_libraries(["--no-index", "--find-links", str(tmp_path)])
+
+    version = subprocess.check_output(
+        [venv.python_path, "-c", "from importlib.metadata import version; print(version('pip'))"], text=True
+    )
+    assert version.strip() == "26.2.2"
 
 
 @pytest.mark.parametrize(
@@ -249,6 +465,7 @@ def test_package_name_determination_preserves_install_error(mocker: MockerFixtur
 @pytest.mark.parametrize(
     "dist_info_dirs",
     [
+        pytest.param(["blacken-1.0.dist-info"], id="wheel-filename"),
         pytest.param(["cooltool-1.0.dist-info"], id="rewritten-metadata"),
         pytest.param(["cooltool-1.0.dist-info", "blacken-9.0.dist-info"], id="added-distribution"),
     ],
@@ -280,10 +497,20 @@ def _probe_venv(mocker: MockerFixture, site_packages: Path, listed_name: str, di
     return venv
 
 
-def test_package_name_determination_accepts_normalized_dist_info_name(mocker: MockerFixture, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("https://example.com/cool_tool-1.0-py3-none-any.whl", id="wheel"),
+        pytest.param("git+https://example.com/source.whl", id="repository"),
+        pytest.param("Cool.Tool", id="distribution"),
+    ],
+)
+def test_package_name_determination_accepts_normalized_dist_info_name(
+    mocker: MockerFixture, tmp_path: Path, spec: str
+) -> None:
     venv: Final[Venv] = _probe_venv(mocker, tmp_path, "Cool.Tool", ["cool_tool-1.0.dist-info"])
 
-    assert venv.install_package_no_deps("https://example.com/cool_tool-1.0-py3-none-any.whl", [], None) == "Cool.Tool"
+    assert venv.install_package_no_deps(spec, [], None) == "Cool.Tool"
 
 
 @pytest.mark.parametrize(
@@ -305,3 +532,27 @@ def test_install_from_bootstrap_venv_records_interpreter_outside_it(tmp_path: Pa
     recorded: Final[Path | None] = PipxMetadata(CTX.venvs / "pycowsay").source_interpreter
     assert recorded is not None
     assert (recorded.is_file(), recorded.is_relative_to(bootstrap)) == (True, False)
+
+
+def test_install_locked_package_drops_editable_with_value(mocker: MockerFixture, tmp_path: Path) -> None:
+    (root := tmp_path / "venv").mkdir()
+    (root / "pyvenv.cfg").touch()
+    (project := tmp_path / "project").mkdir()
+    (lock_file := tmp_path / "pylock.toml").write_text("", encoding="utf-8")
+    venv: Final[Venv] = Venv(root)
+    backend: Final[MockType] = mocker.create_autospec(Backend, instance=True)
+    backend.cooldown_args.return_value = []
+    backend.install_lock.return_value = subprocess.CompletedProcess(["pip", "install"], 1, stdout="", stderr="")
+    mocker.patch("pipx.venv.get_backend", autospec=True, return_value=backend)
+
+    with pytest.raises(PipxError, match="Error installing packages from"):
+        venv.install_package(
+            package_name="project",
+            package_or_url=str(project),
+            pip_args=["--editable", "--pre"],
+            exposure=ExposureOptions(),
+            is_main_package=True,
+            lock_file=lock_file,
+        )
+
+    assert backend.install_lock.call_args.kwargs["pip_args"] == []

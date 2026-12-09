@@ -2,8 +2,10 @@ from __future__ import annotations
 
 __lazy_modules__ = [
     "locale",
+    "packaging.utils",
     "packaging.version",
     "pathlib",
+    "pipx.backends",
     "pipx.fanout",
     "pipx.interpreter",
     "pipx.package_specifier",
@@ -11,37 +13,55 @@ __lazy_modules__ = [
     "pipx.requires_python",
     "pipx.subprocess_runner",
     "pipx.util",
+    "tempfile",
     "threading",
+    "urllib.parse",
 ]
 
 import datetime as dt
 import locale
 import logging
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import RLock
 from time import time
 from typing import TYPE_CHECKING, Final
+from urllib.parse import urlsplit
 
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
 from pipx.animate import animate
+from pipx.backends import PIP
 from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.emojis import strtobool
 from pipx.fanout import in_turn
 from pipx.interpreter import get_default_python, read_pyvenv_cfg
-from pipx.package_specifier import absolute_path_pip_args
+from pipx.package_specifier import (
+    absolute_path_pip_args,
+    changeable_advice,
+    changeable_by_others,
+    find_links_locations,
+    installer_source_environment,
+    without_requirements,
+)
 from pipx.paths import CTX
+
+from pipx.package_specifier import split_pip_upload_cutoff  # isort: skip
 from pipx.requires_python import unsatisfied_by_interpreter
-from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
-from pipx.util import PipxError, get_venv_paths
+from pipx.subprocess_runner import get_site_packages, private_installer_staging, run_subprocess, subprocess_post_check
+from pipx.util import PipxError, get_venv_paths, read_pth_file
+
+from pipx.package_specifier import without_editable_pip_args  # isort: skip
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from contextvars import Token
     from subprocess import CompletedProcess
+    from urllib.parse import SplitResult
 
     from filelock import BaseFileLock
 
@@ -122,13 +142,19 @@ class _SharedLibs:
     def root(self) -> Path:
         return CTX.shared_libs
 
-    def _pip_below_floor(self) -> bool:
+    def _pip_below_floor(self, site_packages: list[Path] | None = None) -> bool:
         from importlib.metadata import distributions  # ruff:ignore[import-outside-top-level]  # slows startup
 
-        return any(
-            Version(dist.version) < Version(_PIP_FLOOR)
-            for dist in distributions(name="pip", path=[str(path) for path in self.site_packages])
-        )
+        try:
+            locations: Final[list[str]] = [
+                str(path) for path in (self.site_packages if site_packages is None else site_packages)
+            ]
+            versions: Final[list[Version]] = [
+                Version(dist.version) for dist in distributions(name="pip", path=locations)
+            ]
+        except (InvalidVersion, KeyError, OSError, PipxError, TypeError, UnicodeError):
+            return True
+        return not versions or min(versions) < Version(_PIP_FLOOR)
 
     @property
     def site_packages(self) -> list[Path]:
@@ -144,80 +170,31 @@ class _SharedLibs:
 
     def create(self, pip_args: list[str], *, verbose: bool) -> None:
         with in_turn(lambda: self._is_valid is True), self._lock, self._maintenance_lock():
+            if not self.python_path.is_file():
+                self._is_valid = None
+            if self.is_valid:
+                self._repair_pip_floor(pip_args)
             self._create(pip_args, verbose=verbose)
 
     def _maintenance_lock(self) -> BaseFileLock:
-        from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+        from pipx.util import owner_only_file_lock  # ruff:ignore[import-outside-top-level]  # shared setup only
 
         self.root.parent.mkdir(parents=True, exist_ok=True)
-        return FileLock(self.root.with_name(f".{self.root.name}.lock"))
-
-    def _create(self, pip_args: list[str], *, verbose: bool, reinstall_pip: bool | None = None) -> None:
-        if not self.is_valid:
-            python: Final[str] = get_default_python()
-            if unsatisfied_by_interpreter(">=3.10", python) is not None:
-                msg = (
-                    "Shared pip requires Python 3.10 or newer. Set PIPX_DEFAULT_PYTHON to a compatible interpreter "
-                    "and run pipx upgrade-shared."
-                )
-                raise PipxError(msg)
-            # Run the venv CLI, then print the pip wheel the base interpreter's ensurepip would install, checking the
-            # distro wheel directory first as ensurepip does. Debian strips both locations, which prints an empty line.
-            script: Final[str] = (
-                "import sys, sysconfig, venv; from pathlib import Path; venv.main(sys.argv[1:]); "
-                "wheel_dirs = [sysconfig.get_config_var('WHEEL_PKG_DIR'), "
-                "Path(sysconfig.get_path('stdlib'), 'ensurepip', '_bundled')]; "
-                "wheels = (str(wheel) for folder in wheel_dirs if folder "
-                "for wheel in sorted(Path(folder).glob('pip-*.whl'), reverse=True)); "
-                "print(next(wheels, ''))"
-            )
-            with animate("creating shared libraries", do_animation=not verbose):
-                create_process: Final[CompletedProcess[str]] = run_subprocess(
-                    [python, "-c", script, "--without-pip", "--clear", self.root], run_dir=str(self.root)
-                )
-            subprocess_post_check(create_process)
-            self._site_packages.clear()
-            self._is_valid = None
-
-            should_reinstall_pip: Final[bool] = (
-                not shared_libs_auto_upgrade_disabled() if reinstall_pip is None else reinstall_pip
-            )
-            # Reinstall pip so OS-vendor patches cannot enter the shared environment. Importing pip straight from the
-            # base interpreter's bundled wheel skips the ensurepip install that the reinstall would replace anyway; it
-            # goes through PYTHONPATH and -m because pip on Windows refuses to replace itself when started by path.
-            if should_reinstall_pip and (bundled_pip := create_process.stdout.strip()):
-                try:
-                    self._install_pip(
-                        pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True, pythonpath=bundled_pip
-                    )
-                except PipxError:
-                    # keep a working pip so a later offline run can still use the shared venv
-                    self._bootstrap_pip()
-                    raise
-                self._is_valid = True
-            else:
-                self._bootstrap_pip()
-                if should_reinstall_pip:
-                    self._upgrade(pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True)
-                else:
-                    _LOGGER.info("Skipping the shared pip reinstall because maintenance is disabled")
-
-            # Remove setuptools before the .pth file exposes shared libraries to apps. Python <3.12 ensurepip installs
-            # a copy that fails under 3.12+ because the standard library no longer includes distutils.
-            if any(self.root.glob("*/site-packages/setuptools")) or any(self.root.glob("*/*/site-packages/setuptools")):
-                run_subprocess([self.python_path, "-m", "pip", "--no-input", "uninstall", "-y", "setuptools"])
+        return owner_only_file_lock(self.root.with_name(f".{self.root.name}.lock"))
 
     @property
     def is_valid(self) -> bool:
         with self._lock:
             if self._is_valid is None:
-                self._is_valid = (
-                    self.python_path.is_file()
-                    and self._python_supports_pip()
-                    and self._base_interpreter_exists(self.python_path)
-                    and self.pip_path.is_file()
-                    and (self.site_packages[0] / "pip" / "_internal" / "cli" / "main.py").is_file()
-                )
+                self._is_valid = False
+                with suppress(PipxError):  # a failed site-packages lookup requires rebuilding shared pip
+                    self._is_valid = (
+                        self.python_path.is_file()
+                        and self._python_supports_pip()
+                        and self._base_interpreter_exists(self.python_path)
+                        and self.pip_path.is_file()
+                        and (self.site_packages[0] / "pip" / "_internal" / "cli" / "main.py").is_file()
+                    )
             return self._is_valid
 
     def _python_supports_pip(self) -> bool:
@@ -248,23 +225,157 @@ class _SharedLibs:
             return False
         return True
 
+    def _repair_pip_floor(self, pip_args: list[str]) -> None:
+        if self._pip_below_floor():
+            if not self._pip_imports():
+                self._is_valid = False
+                return
+            if not self._install_floor_wheel(pip_args):
+                # Only use ensurepip's offline upgrade when the bundled version can repair the shared environment.
+                probe = run_subprocess([self.python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
+                with suppress(InvalidVersion, PipxError):
+                    if not probe.returncode and Version(probe.stdout.removeprefix("pip ").strip()) >= Version(
+                        _PIP_FLOOR
+                    ):
+                        self._bootstrap_pip()
+                        self._remove_setuptools()
+            self._require_pip_floor()
+
+    def _pip_imports(self) -> bool:
+        return (
+            self.python_path.is_file()
+            and not run_subprocess(
+                [self.python_path, "-c", "from pip._internal.cli.main import main"],
+                log_cmd_str="<checking pip's availability>",
+                log_stdout=False,
+                log_stderr=False,
+            ).returncode
+        )
+
+    def _install_floor_wheel(self, pip_args: list[str]) -> bool:
+        if (wheel := _local_floor_wheel(pip_args)) is None:
+            return False
+        subprocess_post_check(
+            run_subprocess(
+                [
+                    self.python_path,
+                    "-I",
+                    "-m",
+                    "pip",
+                    "--isolated",
+                    "--disable-pip-version-check",
+                    "install",
+                    "--no-index",
+                    "--no-deps",
+                    "--only-binary=:all:",
+                    wheel,
+                ],
+                env_overrides={"PIP_CONFIG_FILE": os.devnull},
+            )
+        )
+        return True
+
+    def _bootstrap_pip(self) -> None:
+        subprocess_post_check(run_subprocess([self.python_path, "-m", "ensurepip", "--upgrade", "--default-pip"]))
+
+    def _remove_setuptools(self) -> None:
+        if any(self.root.glob("*/site-packages/setuptools")) or any(self.root.glob("*/*/site-packages/setuptools")):
+            run_subprocess([self.python_path, "-m", "pip", "--no-input", "uninstall", "-y", "setuptools"])
+
+    def _require_pip_floor(self, site_packages: list[Path] | None = None) -> None:
+        if self._pip_below_floor(site_packages):
+            msg = (
+                f"Shared pip at {self.root if site_packages is None else site_packages[0]} "
+                f"must be at least version {_PIP_FLOOR}. "
+                "Install an updated pip from a trusted local wheel, or select the uv backend."
+            )
+            raise PipxError(msg)
+
+    def _create(self, pip_args: list[str], *, verbose: bool, reinstall_pip: bool | None = None) -> None:
+        if not self.is_valid:
+            from pipx.interpreter import absolute_python_path  # ruff:ignore[import-outside-top-level]  # shared setup only
+
+            python: Final[str] = absolute_python_path(get_default_python())
+            if unsatisfied_by_interpreter(">=3.10", python) is not None:
+                msg = (
+                    "Shared pip requires Python 3.10 or newer. Set PIPX_DEFAULT_PYTHON to a compatible interpreter "
+                    "and run pipx upgrade-shared."
+                )
+                raise PipxError(msg)
+            # Run the venv CLI, then print the pip wheel the base interpreter's ensurepip would install, checking the
+            # distro wheel directory first as ensurepip does. Debian strips both locations, which prints an empty line.
+            script: Final[str] = (
+                "import sys, sysconfig, venv; from pathlib import Path; venv.main(sys.argv[1:]); "
+                "wheel_dirs = [sysconfig.get_config_var('WHEEL_PKG_DIR'), "
+                "Path(sysconfig.get_path('stdlib'), 'ensurepip', '_bundled')]; "
+                "wheels = (str(wheel) for folder in wheel_dirs if folder "
+                "for wheel in sorted(Path(folder).glob('pip-*.whl'), reverse=True)); "
+                "print(next(wheels, ''))"
+            )
+            with animate("creating shared libraries", do_animation=not verbose):
+                create_process: Final[CompletedProcess[str]] = run_subprocess(
+                    [python, "-c", script, "--without-pip", "--clear", self.root], run_dir=str(self.root)
+                )
+            subprocess_post_check(create_process)
+            self._site_packages.clear()
+            self._is_valid = None
+
+            should_reinstall_pip: Final[bool] = (
+                not shared_libs_auto_upgrade_disabled() if reinstall_pip is None else reinstall_pip
+            )
+            pip_args = without_editable_pip_args(pip_args)
+            # Reinstall pip so OS-vendor patches cannot enter the shared environment. Importing pip straight from the
+            # base interpreter's bundled wheel skips the ensurepip install that the reinstall would replace anyway; it
+            # goes through PYTHONPATH and -m because pip on Windows refuses to replace itself when started by path.
+            if should_reinstall_pip and (bundled_pip := create_process.stdout.strip()):
+                try:
+                    self._install_pip(
+                        pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True, pythonpath=bundled_pip
+                    )
+                except PipxError:
+                    # keep a working pip so a later offline run can still use the shared venv
+                    self._bootstrap_pip()
+                    raise
+                self._is_valid = True
+            else:
+                self._bootstrap_pip()
+                if should_reinstall_pip:
+                    self._install_pip(pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True)
+                else:
+                    _LOGGER.info("Skipping the shared pip reinstall because maintenance is disabled")
+                    if self._pip_below_floor():
+                        self._install_floor_wheel(pip_args)
+
+            # Remove setuptools before the .pth file exposes shared libraries to apps. Python <3.12 ensurepip installs
+            # a copy that fails under 3.12+ because the standard library no longer includes distutils.
+            self._remove_setuptools()
+
     def _install_pip(self, *, pip_args: list[str], verbose: bool, raises: bool, pythonpath: str | None = None) -> None:
+        pip_args = without_editable_pip_args(pip_args)
         cooldown_days: Final[int | None] = _COOLDOWN_DAYS.get()
+        floor_args, has_cutoff = split_pip_upload_cutoff(pip_args)
         # pip before 26.1 rejects --uploaded-prior-to, and a reinstall under a cooldown fails when no release is old
         # enough, so first lay down the oldest pip pipx accepts; the cooldown upgrade then keeps it as a candidate
-        if floor_first := bool(cooldown_days) and (
-            pythonpath is not None or "--force-reinstall" in pip_args or self._pip_below_floor()
-        ):
+        if cooldown_days:
+            floor_first = pythonpath is not None or "--force-reinstall" in pip_args or self._pip_below_floor()
+        else:
+            floor_first = has_cutoff and (
+                _bundled_pip_lacks_cutoff(pythonpath) if pythonpath is not None else self._pip_below_floor()
+            )
+        if floor_first:
             self._run_pip_install(
-                pip_args, f"pip == {_PIP_FLOOR}", verbose=verbose, raises=raises, pythonpath=pythonpath
+                floor_args, f"pip == {_PIP_FLOOR}", verbose=verbose, raises=raises, pythonpath=pythonpath
             )
             pip_args = [arg for arg in pip_args if arg != "--force-reinstall"]
+            floor_args = [arg for arg in floor_args if arg != "--force-reinstall"]
             pythonpath = None
+        if cooldown_days:
+            pip_args = [*floor_args, "--uploaded-prior-to", f"P{cooldown_days}D"]
         self._run_pip_install(
-            [*pip_args, *(["--uploaded-prior-to", f"P{cooldown_days}D"] if cooldown_days else [])],
+            pip_args,
             f"pip >= {_PIP_FLOOR}",
             verbose=verbose,
-            raises=raises and not floor_first,
+            raises=raises and not (floor_first and cooldown_days),
             pythonpath=pythonpath,
         )
 
@@ -274,9 +385,7 @@ class _SharedLibs:
         _LOGGER.info("Upgrading shared libraries in %s", self.root)
 
         # pip runs inside the shared venv, so relative path values such as --cert must not follow that directory
-        filtered_pip_args: Final[list[str]] = [
-            arg for arg in absolute_path_pip_args(pip_args, Path.cwd()) if arg != "--editable"
-        ]
+        filtered_pip_args: Final[list[str]] = absolute_path_pip_args(pip_args, Path.cwd())
         if not verbose:
             filtered_pip_args.append("-q")
 
@@ -295,7 +404,7 @@ class _SharedLibs:
                         requirement,
                     ],
                     run_dir=str(self.root),
-                    env_overrides={"PYTHONPATH": pythonpath},
+                    env_overrides={**installer_source_environment(PIP), "PYTHONPATH": pythonpath},
                 )
             subprocess_post_check(upgrade_process)
 
@@ -306,20 +415,6 @@ class _SharedLibs:
             _LOGGER.exception("Failed to upgrade shared libraries", exc_info=not raises)
             if raises:
                 raise
-
-    def _bootstrap_pip(self) -> None:
-        subprocess_post_check(run_subprocess([self.python_path, "-m", "ensurepip", "--upgrade", "--default-pip"]))
-
-    def _upgrade(self, *, pip_args: list[str], verbose: bool, raises: bool) -> None:
-        if not self.is_valid:
-            self._create(verbose=verbose, pip_args=pip_args, reinstall_pip=True)
-            return
-
-        if self.has_been_updated_this_run:
-            _LOGGER.info("Already upgraded libraries in %s", self.root)
-            return
-
-        self._install_pip(pip_args=pip_args, verbose=verbose, raises=raises)
 
     def run_repairing_pip(
         self, run: Callable[[], CompletedProcess[str]], *, pip_args: list[str], verbose: bool
@@ -343,28 +438,106 @@ class _SharedLibs:
             if self._rebuilds == rebuilds and not self._pip_imports():
                 _LOGGER.warning("pip in the shared libraries at %s does not import, rebuilding them", self.root)
                 self._is_valid = False
-                self._create(pip_args, verbose=verbose)
+                with private_installer_staging(None):
+                    self._create(without_requirements(pip_args), verbose=verbose)
                 self._rebuilds += 1
         return True
-
-    def _pip_imports(self) -> bool:
-        return (
-            self.python_path.is_file()
-            and not run_subprocess(
-                [self.python_path, "-c", "from pip._internal.cli.main import main"],
-                log_cmd_str="<checking pip's availability>",
-                log_stdout=False,
-                log_stderr=False,
-            ).returncode
-        )
 
     def upgrade(self, *, pip_args: list[str], verbose: bool, raises: bool = False) -> None:
         with in_turn(lambda: self.has_been_updated_this_run), self._lock, self._maintenance_lock():
             self._upgrade(pip_args=pip_args, verbose=verbose, raises=raises)
 
+    def _upgrade(self, *, pip_args: list[str], verbose: bool, raises: bool) -> None:
+        if not self.python_path.is_file():
+            self._is_valid = None
+        if self.is_valid:
+            self._repair_pip_floor(pip_args)
+        if not self.is_valid:
+            self._create(verbose=verbose, pip_args=pip_args, reinstall_pip=True)
+            return
+
+        if self.has_been_updated_this_run:
+            _LOGGER.info("Already upgraded libraries in %s", self.root)
+            return
+
+        self._install_pip(pip_args=pip_args, verbose=verbose, raises=raises)
+
+    def refresh_pth(self, venv_root: Path, purelib: Path) -> None:
+        # Validate the shared pip used by an environment before invoking its installer.
+        pth: Final[Path] = purelib / PIPX_SHARED_PTH
+        if not pth.is_file():
+            return
+        with self._lock, self._maintenance_lock():
+            if self.python_path.is_file() and self.is_valid:
+                self._require_pip_floor()
+                write_shared_pth(venv_root, purelib)
+                return
+            # The app can still import pip if the launcher was removed or the configured shared directory changed.
+            try:
+                lines: Final[list[str]] = read_pth_file(pth).splitlines()
+            except FileNotFoundError:
+                return
+            except (OSError, UnicodeError) as error:
+                msg = f"Cannot read the shared pip path in {pth}."
+                raise PipxError(msg) from error
+            locations: Final[list[Path]] = [
+                path
+                for line in lines
+                if line
+                and not line.startswith(("#", "import ", "import\t"))
+                and ((path := purelib / line.rstrip()) / "pip" / "__init__.py").is_file()
+            ]
+            if locations:
+                self._require_pip_floor(locations)
+
 
 #: The shared libraries that pipx's environments use.
 SHARED_LIBS: Final[_SharedLibs] = _SharedLibs()
+
+
+def _bundled_pip_lacks_cutoff(pythonpath: str) -> bool:
+    try:
+        _, version, _, _ = parse_wheel_filename(Path(pythonpath).name)
+    except InvalidWheelFilename:
+        return True
+    return version < Version("26.1")
+
+
+def _local_floor_wheel(pip_args: list[str]) -> Path | None:
+    candidates: Final[list[tuple[Version, Path]]] = []
+    floor: Final[Version] = Version(_PIP_FLOOR)
+    for source in find_links_locations(pip_args):
+        if (path := _local_find_links_path(source)) is None or changeable_by_others(path) is not None:
+            continue
+        for wheel in path.glob("pip-*.whl") if path.is_dir() else (path,):
+            if wheel.is_file() and not wheel.is_symlink() and changeable_by_others(wheel) is None:
+                with suppress(InvalidWheelFilename):
+                    name, version, _, tags = parse_wheel_filename(wheel.name)
+                    if name == "pip" and version >= floor and any(str(tag) == "py3-none-any" for tag in tags):
+                        candidates.append((version, wheel))
+    return min(candidates)[1] if candidates else None
+
+
+def _local_find_links_path(source: str) -> Path | None:
+    path = Path(source)
+    if not path.is_absolute():
+        try:
+            url: Final[SplitResult] = urlsplit(source)
+            if url.scheme == "file" and url.netloc in {"", "localhost"} and not (url.query or url.fragment):
+                from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # imports HTTP clients
+
+                path = Path(url2pathname(url.path))
+            elif url.scheme:
+                return None
+        except (OSError, ValueError):
+            return None
+    if path.drive.startswith("\\\\"):
+        return None
+    try:
+        resolved: Final[Path] = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None if resolved.drive.startswith("\\\\") else resolved
 
 
 def write_shared_pth(venv_root: Path, purelib: Path) -> None:
@@ -372,12 +545,24 @@ def write_shared_pth(venv_root: Path, purelib: Path) -> None:
 
     :param venv_root: the environment to point at the shared libraries.
     :param purelib: the environment's site-packages directory.
+    :raises PipxError: when site-packages is outside the environment or another account can change it.
     """
+    directory: Final[Path] = purelib.resolve()
+    if not purelib.is_absolute() or not directory.is_relative_to(venv_root.resolve()):
+        msg = f"Cannot write the shared pip path in {purelib}."
+        raise PipxError(msg)
+    if (location := changeable_by_others(directory)) is not None:
+        msg = f"Cannot write the shared pip path in {purelib}. {changeable_advice(location)}"
+        raise PipxError(msg)
     data: Final[bytes] = "".join(f"{path}\n" for path in SHARED_LIBS.site_packages).encode(_pth_encoding(venv_root))
-    pth: Final[Path] = purelib / PIPX_SHARED_PTH
+    pth: Final[Path] = directory / PIPX_SHARED_PTH
     # an older pipx may have written the right paths in an encoding the environment's Python cannot read
-    if not pth.is_file() or pth.read_bytes() != data:
-        pth.write_bytes(data)
+    if not pth.is_symlink() and pth.is_file() and pth.read_bytes() == data:
+        return
+    with TemporaryDirectory(dir=directory) as temporary:
+        staged: Final[Path] = Path(temporary) / PIPX_SHARED_PTH
+        staged.write_bytes(data)
+        staged.replace(pth)
 
 
 def _pth_encoding(venv_root: Path) -> str:

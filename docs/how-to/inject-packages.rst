@@ -22,12 +22,22 @@ Inject several at once, from a requirements file, or both:
     $ pipx inject ipython -r useful-packages.txt
     $ pipx inject ipython extra-pkg -r more-packages.txt
 
+Save requirements files as UTF-8. A leading byte order mark is accepted. pipx reads every requirements file before
+installing packages, so an unreadable file stops the command before injection starts.
+
 Scripts can request the versioned result envelope from either command:
 
 .. code-block:: console
 
     $ pipx inject ipython matplotlib --output json
     $ pipx uninject ipython matplotlib --output json
+
+When forcing an injection from a source URL, use ``name @ URL`` if the environment's recorded index lacks the plugin's
+build dependencies. The installer checks the declared name and uses the index configured for the injection.
+
+.. code-block:: console
+
+    $ pipx inject --force ipython 'ipython-tools @ https://example.org/ipython-tools-1.2.0.tar.gz'
 
 ****************************************
  Add an extra to the environment's app
@@ -68,7 +78,8 @@ For exposing apps from an already-installed environment, see :doc:`expose-apps`.
  Other flags
 ************
 
-- ``--force`` / ``-f`` reinstalls the package even when it is already injected.
+- ``--force`` / ``-f`` reinstalls the injected package from the selected source. pipx keeps the main app and the other
+  injected packages at their installed versions. If they cannot satisfy the new package, pipx restores the environment.
 - ``--editable`` / ``-e`` installs the package in editable (development) mode.
 - ``--with-suffix`` gives the injected package's apps the environment's suffix (injecting ``black`` into
   ``ipython_3.11`` exposes ``black_3.11``).

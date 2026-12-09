@@ -28,6 +28,10 @@ cannot install the required ``pip`` version. Rebuilding uses the default Python 
 ``.pth`` references are refreshed before their next installer operation. When a ``pip`` command fails because ``pip``
 no longer imports, pipx rebuilds it and retries the command once.
 
+Before reusing a shared ``pip`` below the minimum version, pipx tries a suitable local wheel from ``--find-links`` or
+the interpreter's ``ensurepip`` bundle. For an offline install, put an up-to-date ``pip`` wheel in your wheelhouse along
+with the app's wheels. When neither source can repair shared ``pip``, you can select the uv backend.
+
 After installing the package, pipx exposes the application's resources so you can reach them from any directory. It
 handles three kinds:
 
@@ -40,9 +44,18 @@ pipx symlinks each resource into place. On Windows it copies the file instead wh
 support symlinks. As long as ``PIPX_BIN_DIR`` is on your ``PATH`` the commands are available globally, and on systems
 with ``man`` support the pages are too.
 
+pipx reserves ``pyvenv.cfg``, ``pybuilddir.txt``, ``lib``, and names ending in ``._pth`` when exposing apps. Rename an
+affected script or entry point in the package. If an earlier version of pipx exposed an affected app in
+``PIPX_BIN_DIR``, confirm it belongs to that package before removing the existing link or copy.
+
+When pipx copies a resource, it records the source and the exposed file's identity. Upgrade, reinstall, and uninstall
+use that record to recognize the copy. If you edit or replace the copy, or it was created by an older pipx release
+without a record, pipx leaves it in place. After confirming which environment owns an older copy, remove the file and run
+``pipx expose ENVIRONMENT`` to publish a new copy.
+
 pipx records what it installed and exposed in a per-venv ``pipx_metadata.json`` file. Later commands (``upgrade``,
 ``reinstall``, ``expose``) read it to reproduce the same state. When an upgrade or reinstall changes the resources a
-package ships, pipx exposes the new ones and deletes the links or copies of the ones the package dropped.
+package ships, pipx exposes the new ones and removes the links and recorded copies the package dropped.
 
 Adding ``--global`` to any command targets a system-wide location shared by all users instead of your home directory;
 the concrete paths and overrides live in :doc:`../how-to/configure-paths`. It is not available on Windows.
@@ -197,10 +210,11 @@ installer output.
 
 pipx prefers a real system Python and only downloads a standalone build as a fallback.
 
-When you pass ``--python``, it
-tries the value as a literal path, then as a command on ``PATH``, then as a ``pythonX.Y`` command, then through the
-``py`` launcher when one is on ``PATH``. Outside Windows pipx asks the launcher only for an ``X`` or ``X.Y`` version,
-the one form the Python Launcher for Unix reads as a version request. Only if every step fails, and
+When you pass ``--python``, pipx accepts an explicit file path or searches ``PATH`` for a command name. A numeric version
+selects an installed interpreter. On Windows, pipx asks the ``py`` launcher first. If it cannot supply a major or minor
+version, pipx looks for the corresponding command on ``PATH``, such as ``python3.13.exe``. On Unix, pipx tries the
+versioned command first. The Python Launcher for Unix accepts only ``X`` and ``X.Y`` version selectors.
+Only if every step fails, and
 ``--fetch-python=missing`` is set, does pipx fetch a build from `python-build-standalone
 <https://github.com/astral-sh/python-build-standalone>`_.
 ``--fetch-python=always`` skips these steps and downloads a build. The default, ``--fetch-python=never``, keeps pipx
@@ -214,15 +228,13 @@ system Python, see :doc:`../how-to/standalone-python`.
     flowchart TD
         S["--python VALUE"] --> AL{"--fetch-python<br/>=always?"}
         AL -- yes --> DL["download standalone build"]
-        AL -- no --> A{"file exists?"}
+        AL -- no --> A{"explicit file path?"}
         A -- yes --> USE["use interpreter"]
-        A -- no --> B{"on PATH?<br/>shutil.which"}
+        A -- no --> B{"command name<br/>on PATH?"}
         B -- yes --> USE
-        B -- no --> C{"pythonX.Y?<br/>(non-Windows)"}
+        B -- no --> C{"version available?<br/>Windows: py, then pythonX.Y<br/>Unix: pythonX.Y, then py"}
         C -- yes --> USE
-        C -- no --> D{"py launcher?"}
-        D -- yes --> USE
-        D -- no --> E{"--fetch-python<br/>=missing?"}
+        C -- no --> E{"--fetch-python<br/>=missing?"}
         E -- "yes" --> DL
         E -- "no (never, default)" --> ERR["error"]
 
@@ -231,6 +243,6 @@ system Python, see :doc:`../how-to/standalone-python`.
         classDef out fill:#388e3c,stroke:#256128,color:#fff
         classDef err fill:#b3261e,stroke:#7a1a15,color:#fff
         class S input
-        class AL,A,B,C,D,E decision
+        class AL,A,B,C,E decision
         class USE,DL out
         class ERR err

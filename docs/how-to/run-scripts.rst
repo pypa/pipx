@@ -4,8 +4,12 @@
 
 Run an app or a script in a temporary environment with ``pipx run``, without installing it first. pipx downloads the
 package, caches the environment, and runs the app. Under the `uv <https://github.com/astral-sh/uv>`__ backend, pipx
-hands packages to ``uv tool run`` and local scripts with inline metadata to ``uv run --script``. uv's cache applies to
-packages, while a script's environment stays in pipx's cache.
+hands packages to ``uv tool run``. It hands local scripts with inline metadata to ``uv run --script`` when neither
+``--with`` nor ``--python-args`` is given. When a local script has uv settings or a lockfile, ``--python-args`` uses
+``uv sync --script``. uv caches packages, while a script's environment stays in pipx's cache.
+
+Save local scripts as UTF-8. pipx accepts a leading UTF-8 byte order mark. If opening or decoding a script file or
+named pipe fails, pipx reports its path.
 
 ***********************
  Run a specific version
@@ -22,6 +26,9 @@ extras:
     $ pipx run --spec 'esptool>=4.5' esptool.py
 
 Quote any specifier that contains ``>``, ``<``, or spaces.
+
+When pipx hands a tool to uv, use an absolute URL for a direct reference, such as
+``name @ https://example.org/package.whl``. Use ``name==1.2`` to ask for a release by version.
 
 ***********************
  Add extra dependencies
@@ -40,6 +47,11 @@ dependencies:
 .. code-block:: console
 
     $ pipx run --with 'click<8.2' black --version
+
+With the uv backend, ``--with`` installs the script's dependencies and the extra packages together in one environment.
+For a local script that declares uv settings or has a uv lockfile, add the extra dependencies to the script instead
+and run it without ``--with`` so uv can apply those settings and the lock. Save a downloaded or piped script to a file
+before running it with inline uv settings.
 
 *************************
  Pass arguments to Python
@@ -69,13 +81,22 @@ Use ``--spec`` when the executable name differs from the package name or when in
 
     $ pipx run --spec https://github.com/psf/black/archive/18.9b0.zip black
 
+Use an absolute file URL in a named direct reference when running through ``uv tool run``.
+
+The app name after ``--spec`` selects the app from the package even if a file with that name exists in the working
+directory.
+
 ***************
  Run from a URL
 ***************
 
 pipx downloads a script with Python's ``urllib``, which cannot send credentials embedded in an HTTP URL. ``pipx run``
 and ``pipx install`` therefore refuse an ``http`` or ``https`` script URL with a ``user@`` or ``user:password@`` part.
-Otherwise you can run ``.py`` files hosted anywhere:
+The same check applies to redirect targets. An HTTPS download can redirect only to HTTPS. An HTTP download can
+redirect to HTTP or HTTPS.
+
+The server must send a ``Content-Length`` or use chunked transfer encoding so pipx can verify that the download is
+complete. For a server that sends neither, download and verify the script separately, then run the local file.
 
 .. code-block:: console
 
@@ -90,6 +111,9 @@ and for apps run with ``--python-args``.
 *****************************************
  Run a script with dependencies (PEP 723)
 *****************************************
+
+Use an explicit path such as ``./report=final.py`` or pass ``--path`` when a local script name resembles a requirement.
+Running a project directory selects an entry point from that project. The ``--pypackages`` option requires an app name.
 
 A script can declare its own dependencies with `inline script metadata
 <https://packaging.python.org/en/latest/specifications/inline-script-metadata/>`_. pipx reads the ``# /// script`` block
@@ -116,9 +140,13 @@ and installs the listed packages before running:
     1.9.0
 
 pipx caches an environment keyed to the script's dependency list. Changing the dependencies builds a fresh one. Under
-the uv backend pipx keys a local script's environment to the script's path instead, and uv syncs the dependencies into
-it on each run. Under both backends a changed ``--python``, ``--pip-args`` or ``--cooldown`` also builds a fresh one,
-and ``--refresh`` rebuilds it.
+the uv backend, when pipx can hand off to ``uv run --script``, it keys the environment to the script's path and uv
+syncs the dependencies into it on each run. Under both backends a changed ``--python``, ``--pip-args`` or
+``--cooldown`` also builds a fresh one. Use ``--refresh`` to rebuild it. When pipx manages the script environment, it
+reuses the environment only after installation completes. A retry after an interrupted install builds a fresh one.
+
+uv looks for a lockfile beside the resolved script. On POSIX, keep that location in a directory where another account
+cannot add or replace the lockfile.
 
 On Windows under the uv backend, a ``--refresh`` or ``--no-cache`` run of a script that another run is still executing
 leaves that run's environment alone: it builds a throwaway one for itself, and after ``--refresh`` the next run to find
@@ -127,6 +155,10 @@ the cached environment idle rebuilds it.
 When the block sets ``requires-python``, pipx keeps the default Python if it satisfies the constraint and otherwise
 looks for an interpreter that does, the same way ``pipx install`` does (see :doc:`standalone-python`). An explicit
 ``--python`` that fails the constraint is an error. Both backends follow this rule.
+
+On POSIX, use a per-user install for local scripts with restricted permissions, including scripts in a private
+directory. For example, ``pipx install ./test.py`` keeps the environment and installer staging files accessible only to
+your account. A global install requires a publicly readable source in a publicly traversable directory.
 
 **********
  Verify it

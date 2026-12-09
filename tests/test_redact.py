@@ -13,10 +13,93 @@ from pipx.redact import redact_url_credentials
             "pip --index-url https://****:****@host/simple",
             id="user-and-password",
         ),
+        pytest.param(
+            "-ihttps://example.invalid?token=fixture", "-ihttps://example.invalid?token=****", id="attached-index"
+        ),
         pytest.param("pip git+https://t0ken@host/repo.git", "pip git+https://****@host/repo.git", id="token"),
         pytest.param("pip foo @ https://host/a@b.whl", "pip foo @ https://host/a@b.whl", id="no-credentials"),
         pytest.param("https://host?x=a@b", "https://host?x=a@b", id="at-in-query"),
         pytest.param("https://host#egg=x@1", "https://host#egg=x@1", id="at-in-fragment"),
+        pytest.param(
+            "https://host/simple?name=example&private_token=placeholder&sort=asc#section",
+            "https://host/simple?name=example&private_token=****&sort=asc#section",
+            id="query-token",
+        ),
+        pytest.param(
+            "https://host?access%5Ftoken=first&X-Amz-Signature=second&token=",
+            "https://host?access%5Ftoken=****&X-Amz-Signature=****&token=",
+            id="encoded-and-signed-query",
+        ),
+        pytest.param(
+            "https://host?keep=sample;token=part;more&order=asc",
+            "https://host?keep=sample;token=****&order=asc",
+            id="semicolon-in-query-secret",
+        ),
+        pytest.param(
+            "https://user:blank/part@example.invalid/simple",
+            "https://****:****@example.invalid/simple",
+            id="slash-in-password",
+        ),
+        pytest.param(
+            "https://user:blank?part@example.invalid/simple",
+            "https://****:****@example.invalid/simple",
+            id="question-mark-in-password",
+        ),
+        pytest.param(
+            "https://user:blank#part@example.invalid:8443/simple",
+            "https://****:****@example.invalid:8443/simple",
+            id="hash-in-password",
+        ),
+        pytest.param(
+            "https://example.invalid:8443/file@tag",
+            "https://example.invalid:8443/file@tag",
+            id="port-and-at-in-path",
+        ),
+        pytest.param(
+            "'https://user:example@host?token=value' https://host?filter=ordinary",
+            "'https://****:****@host?token=****' https://host?filter=ordinary",
+            id="combined-userinfo-and-query",
+        ),
+        pytest.param(
+            "'https://example.invalid:' 'https://files.example.invalid/wheel@stable'",
+            "'https://example.invalid:' 'https://files.example.invalid/wheel@stable'",
+            id="quoted-urls-with-empty-port",
+        ),
+        pytest.param(
+            "https://user:blank/other@text part@example.invalid/file",
+            "https://****:****@example.invalid/file",
+            id="multiple-unescaped-password-characters",
+        ),
+        pytest.param(
+            "https://user:blank@example.invalid/wheel@latest",
+            "https://****:****@example.invalid/wheel@latest",
+            id="userinfo-and-at-in-path",
+        ),
+        pytest.param(
+            "https://host?token=blank,https://host?order=asc",
+            "https://host?token=****,https://host?order=asc",
+            id="comma-separated-urls",
+        ),
+        pytest.param(
+            "https://host?token=blank, https://host?order=asc",
+            "https://host?token=****, https://host?order=asc",
+            id="comma-and-space-separated-urls",
+        ),
+        pytest.param(
+            "https://host/s'o?token=one'two&order=asc",
+            "https://host/s'o?token=****&order=asc",
+            id="literal-apostrophe-in-url",
+        ),
+        pytest.param(
+            "https://host?next=https://mirror.invalid/path&token=placeholder",
+            "https://host?next=https://mirror.invalid/path&token=****",
+            id="url-valued-query-field",
+        ),
+        pytest.param(
+            "https://user:blank/part@[::ffff:192.0.2.1]/simple",
+            "https://****:****@[::ffff:192.0.2.1]/simple",
+            id="mixed-address-host",
+        ),
         pytest.param("https://u:p@w@host/x", "https://****:****@host/x", id="unescaped-at-in-password"),
         pytest.param("https://t0ken:@host/simple", "https://****:****@host/simple", id="token-with-empty-password"),
         pytest.param(

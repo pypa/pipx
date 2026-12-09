@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -23,6 +24,8 @@ from pipx.paths import CTX
 from pipx.util import get_venv_paths
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pytest_mock import MockerFixture, MockType, SpyType
 
 _METADATA_VERSIONS: Final[list[pytest.ParameterSet]] = [
@@ -166,6 +169,44 @@ def test_uninstall_ignores_disappearing_resources(
     ) == (0, False, True)
 
 
+@pytest.fixture(
+    params=[
+        pytest.param(False, id="target-below-a-file"),
+        pytest.param(True, id="target-below-unsearchable-dir"),
+    ]
+)
+def unreachable_parent(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Path]:
+    parent: Final[Path] = tmp_path / "parent"
+    if request.param:
+        parent.mkdir(mode=0o000)
+    else:
+        parent.touch()
+    try:
+        if request.param and os.access(parent, os.X_OK):
+            pytest.skip("the test user can search the directory despite its mode")
+        yield parent
+    finally:
+        if request.param:
+            parent.chmod(0o700)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninstall_skips_a_link_it_cannot_resolve(unreachable_parent: Path) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    app: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    assert app.is_symlink()
+    foreign_link: Final[Path] = CTX.bin_dir / "foreign-helper"
+    foreign_link.symlink_to(unreachable_parent / "sub" / "helper")
+
+    assert (
+        run_pipx_cli(["uninstall", "pycowsay"]),
+        (CTX.venvs / "pycowsay").exists(),
+        file_or_symlink(app),
+        foreign_link.is_symlink(),
+    ) == (0, False, False, True)
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_global() -> None:
@@ -236,6 +277,51 @@ def test_uninstall_removes_link_to_uv_symlinked_resource(exposure_dir: str, rela
     assert not run_pipx_cli(["uninstall", "foo-bar-x"])
 
     assert not file_or_symlink(path)
+
+
+@pytest.mark.parametrize(
+    ("exposure_dir", "relative"),
+    [
+        pytest.param("man_dir", "man1/tool.1", id="man-page"),
+        pytest.param("completion_dir", "bash-completion/completions/tool", id="completion"),
+    ],
+)
+@pytest.mark.usefixtures("uv_symlinked_install")
+def test_uninstall_keeps_personal_resource_alias(exposure_dir: str, relative: str) -> None:
+    exposed: Final[Path] = getattr(CTX, exposure_dir) / relative
+    alias: Final[Path] = exposed.with_name("personal-alias")
+    alias.symlink_to(exposed.readlink())
+
+    assert not run_pipx_cli(["uninstall", "foo-bar-x"])
+
+    assert (alias.is_symlink(), exposed.is_symlink()) == (True, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "kept"),
+    [pytest.param(0o777, True, id="shared"), pytest.param(0o1777, False, id="sticky")],
+)
+@pytest.mark.usefixtures("uv_symlinked_install")
+def test_uninstall_checks_shared_resource_directory(mode: int, *, kept: bool) -> None:
+    manual: Final[Path] = CTX.man_dir / "man1" / "tool.1"
+    manual.parent.chmod(mode)
+
+    assert not run_pipx_cli(["uninstall", "foo-bar-x"])
+
+    assert (manual.is_symlink(), (CTX.venvs / "foo-bar-x").exists()) == (kept, False)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("uv_symlinked_install")
+def test_uninstall_preserves_another_users_resource(monkeypatch: pytest.MonkeyPatch) -> None:
+    manual: Final[Path] = CTX.man_dir / "man1" / "tool.1"
+    owner: Final[int] = manual.lstat().st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+
+    assert not run_pipx_cli(["uninstall", "foo-bar-x"])
+
+    assert (manual.is_symlink(), (CTX.venvs / "foo-bar-x").exists()) == (True, False)
 
 
 @pytest.fixture

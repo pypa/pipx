@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-__lazy_modules__ = ["json", "shutil", "typing"]
+__lazy_modules__ = ["json", "packaging.utils", "shutil", "typing"]
 
 import json
 import os
@@ -8,6 +8,8 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Final, TypeAlias
+
+from packaging.utils import canonicalize_name
 
 _JsonValue: TypeAlias = bool | int | float | str | list["_JsonValue"] | dict[str, "_JsonValue"] | None
 #: The directory that pipx installs into when it runs as a global, self-managed installation.
@@ -30,10 +32,7 @@ def discover_self_managed_environment() -> dict[str, str]:
         metadata: Final[_JsonValue] = json.loads((venv / "pipx_metadata.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
-    if not isinstance(metadata, dict):
-        return {}
-    main_package: Final[_JsonValue] = metadata.get("main_package")
-    if not isinstance(main_package, dict) or main_package.get("package") != "pipx":
+    if not isinstance(metadata, dict) or not _matches_self_managed_name(venv.name, metadata):
         return {}
 
     environment: Final[dict[str, str]] = {}
@@ -57,10 +56,25 @@ def discover_self_managed_environment() -> dict[str, str]:
         isinstance(source_interpreter, dict)
         and source_interpreter.get("__type__") == "Path"
         and isinstance(source_path := source_interpreter.get("__Path__"), str)
-        and backs_self_managed_venv(Path(source_path), venv)
+        and (backing := _backing_interpreter(Path(source_path), venv)) is not None
     ):
-        environment["PIPX_DEFAULT_PYTHON"] = source_path
+        environment["PIPX_DEFAULT_PYTHON"] = str(backing)
     return environment
+
+
+def _matches_self_managed_name(name: str, metadata: dict[str, _JsonValue]) -> bool:
+    # Wheel data can include a metadata file, so check the directory name pipx would assign to its own environment.
+    main_package = metadata.get("main_package")
+    if not isinstance(main_package, dict) or main_package.get("package") != "pipx":
+        return False
+    if metadata.get("pipx_metadata_version") == "0.1" and "suffix" not in main_package:
+        # Version 0.1 stored the suffix only in the directory name.
+        return name.startswith("pipx")
+    if not isinstance(suffix := main_package.get("suffix", ""), str):
+        return False
+    expected = f"pipx{suffix}"
+    # Older installations used the suffix verbatim, even if the metadata has since been rewritten.
+    return name == expected or name == canonicalize_name(expected)
 
 
 def backs_self_managed_venv(source_interpreter: Path, venv: Path) -> bool:
@@ -70,8 +84,16 @@ def backs_self_managed_venv(source_interpreter: Path, venv: Path) -> bool:
     :param venv: the directory of the virtual environment.
     :returns: whether the interpreter is the Python of the environment.
     """
-    # a record pointing at a since-removed bootstrap venv must not outlive it or adopt whatever appears there later
-    return source_interpreter.resolve() == (venv / "bin" / "python").resolve()
+    return _backing_interpreter(source_interpreter, venv) is not None
+
+
+def _backing_interpreter(source_interpreter: Path, venv: Path) -> Path | None:
+    # Keep the checked target so discovery does not resolve an alias again when it selects the interpreter.
+    try:
+        backing: Final[Path] = (venv / "bin" / "python").resolve(strict=True)
+        return backing if source_interpreter.resolve(strict=True) == backing else None
+    except (OSError, RuntimeError, ValueError):  # Before Python 3.13, a symlink loop raises RuntimeError.
+        return None
 
 
 def _invoked_executable(executable: str) -> Path | None:

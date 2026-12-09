@@ -14,6 +14,391 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-19-4:
+
+`1.19.4 <https://github.com/pypa/pipx/tree/1.19.4>`_ - 2026-12-09
+=================================================================
+
+.. _release-1-19-4-changes:
+
+Changes
+-------
+
+- With ``--output json``, ``pipx upgrade``, ``pipx upgrade-all``, ``pipx reinstall-all``, ``pipx repair`` and ``pipx
+  manifest sync`` report unwrapped error messages that end with the failed installer's output, which now goes to stderr
+  so stdout holds only the JSON document. On the terminal, the errors of ``pipx upgrade --install``, ``pipx reinstall``
+  and ``pipx manifest sync`` read like those of ``pipx install`` (:pr:`2719`) by :user:`gaborbernat` and
+  :user:`vinilpolepalli`.
+- With ``--output json``, error messages from ``pipx install``, ``pipx inject``, ``pipx interpreter upgrade`` and
+  uncaught errors are no longer wrapped or indented, and a failed ``pipx inject`` ends its message with the installer's
+  output. On the terminal, ``pipx reinstall``, ``pipx upgrade-all`` and ``pipx interpreter upgrade`` print that output
+  on its own lines (:pr:`2710`) by :user:`vinilpolepalli` and :user:`gaborbernat`.
+
+.. _release-1-19-4-fixed:
+
+Fixed
+-----
+
+- On Linux, pipx again works in a ``PIPX_HOME`` that umask ``0002`` makes group-writable when the group holds only you,
+  as the per-user groups of Debian and Ubuntu do. When you own a folder that another account can change, the error names
+  it and the ``chmod g-w,o-w`` command that fixes it (:pr:`2723`) by :user:`gaborbernat`. (:issue:`2714`)
+- ``pipx expose`` and ``pipx unexpose`` leave the links unchanged when they cannot write ``pipx_metadata.json``, and
+  ``pipx expose`` on an already exposed environment no longer rewrites it (:pr:`2717`) by :user:`TranHoaiPhu` and
+  :user:`gaborbernat`.
+- ``pipx install`` and ``pipx runpip`` now exit with an error instead of a traceback when ``$PIPX_HOME/venvs/<package>``
+  is a file or a broken symlink, and leave it in place (:pr:`2715`) by :user:`Doooo4love` and :user:`gaborbernat`.
+- ``pipx install`` and other commands that expose resources no longer crash with ``FileExistsError`` when another task
+  or pipx run creates the same link after pipx found the name free; pipx treats the name as taken (:pr:`2722`) by
+  :user:`gaborbernat`.
+- ``pipx interpreter prune`` no longer removes a standalone Python build still in use when ``PIPX_HOME`` is a symlink or
+  the recorded interpreter path holds ``..``; ``pipx interpreter list`` and ``upgrade`` now see those environments too
+  (:pr:`2712`) by :user:`TranHoaiPhu` and :user:`gaborbernat`.
+- ``pipx reinstall-all`` and other commands that expose resources no longer crash when another task or pipx run changes
+  an exposed link while pipx checks it; pipx warns and skips it (:pr:`2721`) by :user:`gaborbernat`.
+- ``pipx reset --dry-run`` now lists the apps and manual pages of an environment left by an interrupted reinstall;
+  ``pipx reset`` and ``pipx uninstall-all`` remove them, and stop before uninstalling anything if restoring that
+  environment fails (:pr:`2713`) by :user:`TranHoaiPhu` and :user:`gaborbernat`.
+- ``pipx upgrade --install``, ``pipx reinstall`` and ``pipx manifest sync`` no longer print pip's or uv's errors twice
+  on the terminal (:pr:`2719`) by :user:`gaborbernat` and :user:`vinilpolepalli`.
+- ``pipx`` reports a package listing it cannot read, for example one a start-up hook prefixed with a line, as an error
+  instead of a ``JSONDecodeError`` traceback (:pr:`2711`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+
+.. _release-1-19-3:
+
+`1.19.3 <https://github.com/pypa/pipx/tree/1.19.3>`_ - 2026-12-06
+=================================================================
+
+.. _release-1-19-3-fixed:
+
+Fixed
+-----
+
+- Refuse to run an existing POSIX environment's interpreter during maintenance when another account can change it
+  (:pr:`2701`) by :user:`gaborbernat`. (:issue:`2540`)
+- Keep a package's recorded URL or local source during ``pipx install --upgrade NAME`` (:pr:`2689`) by
+  :user:`gaborbernat`. (:issue:`2541`)
+- Check the wheel record's digest before exposing console scripts from a package's entry-point metadata (:pr:`2697`) by
+  :user:`gaborbernat`. (:issue:`2544`)
+- Restore the previous environment when a forced install fails after changing it (:pr:`2682`) by :user:`gaborbernat`.
+  (:issue:`2547`)
+- Restore injected packages, pins, and exposed apps when an install rebuilds an environment with another Python
+  (:pr:`2705`) by :user:`gaborbernat`. (:issue:`2548`)
+- Require absolute uv configuration paths in installed-package snapshots (:pr:`2684`) by :user:`gaborbernat`.
+  (:issue:`2549`)
+- Preserve dangling app links owned by another account unless replacement is requested with ``--force`` (:pr:`2688`) by
+  :user:`gaborbernat`. (:issue:`2553`)
+- Track ownership of copied apps, man pages, and completions when exposing them so later commands preserve unrelated
+  files (:pr:`2705`) by :user:`gaborbernat`. (:issue:`2557`)
+- Keep the package path attached to ``--editable`` when an install also uses a cooldown (:pr:`2665`) by
+  :user:`gaborbernat`. (:issue:`2563`)
+- Keep commas in ``pipx run --with`` requirements intact under the uv backend (:pr:`2686`) by :user:`gaborbernat`.
+  (:issue:`2569`)
+- Apply a version specifier passed to ``pipx upgrade`` when the package is already installed (:pr:`2672`) by
+  :user:`gaborbernat`. (:issue:`2570`)
+- Report an incompatible Python when restoring a snapshot with a recorded interpreter (:pr:`2680`) by
+  :user:`gaborbernat`. (:issue:`2573`)
+- Mask credential query parameters and malformed URL passwords in pipx messages and logs (:pr:`2673`) by
+  :user:`gaborbernat`. (:issue:`2574`)
+- Keep pinned dependency versions when rebuilding an environment or restoring a snapshot (:pr:`2692`) by
+  :user:`gaborbernat`. (:issue:`2575`)
+- Refuse per-package and per-index uv upload cutoffs in scripts run with a pipx dependency cooldown (:pr:`2670`) by
+  :user:`gaborbernat`. (:issue:`2578`)
+- Keep exposed resources in place when an injected package fails to upgrade and pipx restores the environment
+  (:pr:`2693`) by :user:`gaborbernat`. (:issue:`2581`)
+- Make ``pipx run --with`` constrain a local script's own dependencies under the uv backend by resolving both lists
+  together (:pr:`2643`) by :user:`vivekghodekar001`, :user:`taewonKang1`, :user:`Decxly2`, :user:`tonycoder-hub`,
+  :user:`orshih6` and :user:`gaborbernat`. (:issue:`2582`)
+- Keep the recorded dependency cooldown when locking an installed environment so it applies again when the lock is
+  removed (:pr:`2669`) by :user:`gaborbernat`. (:issue:`2583`)
+- Keep ``--user`` out of recorded pip arguments and ignore it when replaying older records (:pr:`2679`) by
+  :user:`gaborbernat`. (:issue:`2588`)
+- Reject conflicting pip upload cutoffs when a pipx dependency cooldown is active (:pr:`2683`) by :user:`gaborbernat`.
+  (:issue:`2589`)
+- Stop installer processes and finish pipx cleanup on SIGQUIT (:pr:`2674`) by :user:`gaborbernat`. (:issue:`2590`)
+- Keep environments editable during repairs and skip them in bulk upgrade and outdated checks when their metadata
+  records pip's short ``-e`` option (:pr:`2668`) by :user:`iPriyadarshi` and :user:`gaborbernat`. (:issue:`2664`)
+- A repeated ``pipx run`` gives the ``pipx.run`` entry point named after the package priority over its sole console
+  script (:pr:`2643`) by :user:`vivekghodekar001`, :user:`taewonKang1`, :user:`Decxly2`, :user:`tonycoder-hub`,
+  :user:`orshih6` and :user:`gaborbernat`.
+- Apply an injected package's recorded cooldown when ``pipx inject --force`` reinstalls it without an explicit cooldown
+  (:pr:`2623`) by :user:`gaborbernat`.
+- Ignore apps, man pages and completions whose names contain control or other non-printable characters, and escape
+  non-printable characters in package names, resource names and versions printed by ``pipx list`` and install summaries
+  (:pr:`2648`) by :user:`zuromu` and :user:`gaborbernat`.
+- Ignore self-referential extras and shadowed distributions when inspecting non-required packages (:pr:`2708`) by
+  :user:`TranHoaiPhu` and :user:`gaborbernat`.
+- Keep injected packages pinned when ``pipx inject --force`` uses a different spelling of the same package name
+  (:pr:`2663`) by :user:`akash20-09` and :user:`gaborbernat`.
+- Limit the apps and manual pages that install, inject and reinstall summaries list as now available to those of the
+  package just installed: ``pipx inject --include-apps`` no longer lists the main package's apps and manual pages, and
+  ``pipx reinstall`` no longer lists an app the rebuilt package dropped (:pr:`2658`) by :user:`vinilpolepalli` and
+  :user:`gaborbernat`.
+- Make ``pipx upgrade`` and ``pipx upgrade-all`` apply their ``--cooldown``, ``PIPX_COOLDOWN``, ``--index-url`` and
+  ``--pip-args`` when they first rebuild an environment left half changed by an interrupted pipx run (:pr:`2637`) by
+  :user:`orshih6` and :user:`gaborbernat`.
+- On Windows, find versioned Python commands such as ``python3.13.exe`` on ``PATH`` when the ``py`` launcher cannot
+  provide the requested version (:pr:`2705`) by :user:`gaborbernat`.
+- Preserve the shared pip cooldown and maintenance settings when checking multiple environments for outdated packages
+  (:pr:`2635`) by :user:`WoWHellgarve-HolyDeeW` and :user:`gaborbernat`.
+- Reap the installer child when Ctrl-C arrives during subprocess startup (:pr:`2675`) by :user:`gaborbernat`.
+- Rebuild incomplete script environments managed by ``pipx run``. These caches rebuild once after upgrading (:pr:`2662`)
+  by :user:`zuromu` and :user:`gaborbernat`.
+- Refresh the source and version of explicitly installed injected packages after ``pipx runpip ENV install`` changes
+  them (:pr:`2694`) by :user:`jazib` and :user:`gaborbernat`.
+- Reject empty installer paths such as ``--find-links=`` before resolving them against the working directory
+  (:pr:`2639`) by :user:`orshih6`, :user:`anasdahani220` and :user:`gaborbernat`.
+- Report a local script or named pipe that pipx cannot read or decode as UTF-8 (:pr:`2521`) by :user:`JeremyL691` and
+  :user:`gaborbernat`.
+- Restore backups when ``venvs`` and the pipx trash are on different filesystems. If restoration fails, pipx reports the
+  path of the backup and keeps it for manual recovery (:pr:`2660`) by :user:`orshih6`.
+- Resume an upgrade or reinstall if publishing its rebuilt resources was interrupted (:pr:`2705`) by
+  :user:`gaborbernat`.
+- Run pip's installs and outdated checks from the pipx home to avoid resolving sources against files installed in the
+  environment. Relative index options passed as arguments continue to resolve from the environment directory
+  (:pr:`2666`) by :user:`phatstraws` and :user:`gaborbernat`.
+- Skip data file declarations in an editable project's ``pyproject.toml`` or ``setup.cfg`` with invalid UTF-8
+  (:pr:`2520`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+- When pipx drops an editable install option, it also drops the associated value so the installer cannot read that value
+  as a separate option (:pr:`2649`) by :user:`zuromu`, :user:`anasdahani220`, :user:`o-gojayev`, :user:`orshih6` and
+  :user:`gaborbernat`.
+- ``pipx inject --requirement`` accepts a leading UTF-8 byte order mark in a requirements file (:pr:`2517`) by
+  :user:`cansentay` and :user:`gaborbernat`.
+- ``pipx inject --requirement`` reports the path when opening or decoding a requirements file fails (:pr:`2517`) by
+  :user:`cansentay` and :user:`gaborbernat`.
+- ``pipx list`` marks interpreters inside the standalone Python cache as ``(standalone)`` even when ``PIPX_HOME`` is a
+  symlink. Interpreters in sibling directories such as ``pyenv`` lose the incorrect label (:pr:`2709`) by
+  :user:`TranHoaiPhu` and :user:`gaborbernat`.
+- ``pipx manifest sync`` reports and skips environments whose main package is pinned (:pr:`2606`) by :user:`vibhor-aggr`
+  and :user:`gaborbernat`.
+- ``pipx reinstall-all`` reports legacy environment names that collide with an existing environment. It leaves the
+  legacy environment at its current path (:pr:`2661`) by :user:`orshih6` and :user:`gaborbernat`.
+- ``pipx reinstall`` keeps its backup until an interrupted rebuild recovers, preserving injected packages after a kill
+  (:pr:`2659`) by :user:`udayraj1238` and :user:`gaborbernat`.
+- ``pipx run --no-cache`` rebuilds the environment even when the app is provided only by a ``pipx.run`` entry point
+  (:pr:`2643`) by :user:`vivekghodekar001`, :user:`taewonKang1`, :user:`Decxly2`, :user:`tonycoder-hub`, :user:`orshih6`
+  and :user:`gaborbernat`.
+- ``pipx run --spec PKG APP`` selects the named app even when a file named ``APP`` exists in the working directory
+  (:pr:`2643`) by :user:`vivekghodekar001`, :user:`taewonKang1`, :user:`Decxly2`, :user:`tonycoder-hub`, :user:`orshih6`
+  and :user:`gaborbernat`.
+- ``pipx runpip install`` removes exposed launchers for commands dropped by a new release of the main package
+  (:pr:`2613`) by :user:`o-gojayev`, :user:`anasdahani220` and :user:`gaborbernat`.
+- ``pipx uninstall``, ``pipx reinstall``, ``pipx inject``, and ``pipx uninject`` report an environment that does not
+  exist instead of raising ``NotADirectoryError`` when the path in ``$PIPX_HOME/venvs`` is not a directory. They exit
+  with status 1 and leave the entry in place (:pr:`2707`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+- ``pipx`` skips unresolvable symlinks when scanning its app, manual page or shell completion directories. An unrelated
+  link with an inaccessible target no longer interrupts commands such as ``pipx list`` and ``pipx uninstall``
+  (:pr:`2634`) by :user:`AnvitDevadiga` and :user:`gaborbernat`.
+
+.. _release-1-19-3-documentation:
+
+Documentation
+-------------
+
+- Explain how to configure keyring authentication for private indexes, including upgrades and rebuilding pipx
+  environments (:pr:`2519`) by :user:`compiler-segfault` and :user:`gaborbernat`.
+
+.. _release-1-19-3-security:
+
+Security
+--------
+
+- Before handing a tool to uv, ``pipx run`` checks that named direct references use absolute URLs. This prevents an
+  ambiguous requirement from selecting a directory in the working directory (:pr:`2653`) by :user:`romilp619` and
+  :user:`gaborbernat`. (:issue:`2542`)
+- ``pipx inject`` and ``pipx reinstall`` no longer install a different package because another distribution's
+  ``direct_url.json`` matches the requested name (:pr:`2652`) by :user:`romilp619` and :user:`gaborbernat`.
+  (:issue:`2577`)
+- On Windows, identify copied launchers by matching their interpreter directory to the pipx environment path. This
+  avoids filesystem lookups on paths supplied by exposed files (:pr:`2642`) by :user:`vivekghodekar001` and
+  :user:`gaborbernat`. (:issue:`2580`)
+- Refuse to expose Windows app names that would shadow a standard library module after Windows normalizes the name.
+  Apply the check to the destination name used when copying the app into the bin directory (:pr:`2641`) by
+  :user:`vivekghodekar001` and :user:`gaborbernat`. (:issue:`2587`)
+- On Unix, pipx checks the environment directory name before using it as a self-managed installation (:pr:`2644`) by
+  :user:`Pakheria` and :user:`gaborbernat`. (:issue:`2592`)
+- Script downloads follow only HTTPS redirects from HTTPS URLs and HTTP or HTTPS redirects from HTTP URLs. They reject
+  redirect targets with embedded credentials before contacting them (:pr:`2638`) by :user:`a2499123744-del`, TUFYIK and
+  :user:`gaborbernat`. (:issue:`2595`)
+- Add only the local package library to the import path when launching apps from ``__pypackages__`` (:pr:`2700`) by
+  :user:`gaborbernat`.
+- Apply the same file permissions as the tar data filter when extracting standalone Python on early Python 3.11 releases
+  (:pr:`2699`) by :user:`gaborbernat`.
+- Check ownership along recorded local package and lock paths on POSIX before replay, including symbolic link targets.
+  Unlocked rebuilds with missing preinstall history require the original requirements in the snapshot (:pr:`2705`) by
+  :user:`gaborbernat`.
+- Create locks for package environments, shared pip, and standalone interpreters with owner-only permissions on POSIX
+  (:pr:`2702`) by :user:`gaborbernat`.
+- During Windows wheel inspection, pipx uses the installed-file record to select the distribution's launcher companion
+  files, such as ``APP-script.py`` and ``APP.exe.manifest`` (:pr:`2647`) by :user:`abedinm` and :user:`gaborbernat`.
+- Enforce the minimum trusted version before reusing a shared pip installation (:pr:`2671`) by :user:`gaborbernat`.
+- Find Windows helper executables on PATH and resolve numeric Python selections as versions (:pr:`2677`) by
+  :user:`gaborbernat`.
+- Install only runtime dependencies listed in ``pylock.toml`` when applying a lock file (:pr:`2676`) by
+  :user:`gaborbernat`.
+- Keep credentials from recorded HTTP package and index URLs out of installer command lines during rebuilds and update
+  checks (:pr:`2705`) by :user:`gaborbernat`.
+- Keep downloaded and piped script contents out of the interpreter command line (:pr:`2705`) by :user:`gaborbernat`.
+- Keep existing manifest locks readable until their replacements are ready. On POSIX, reject lock output paths that
+  another account can change (:pr:`2705`) by :user:`gaborbernat`.
+- Keep files private while pipx copies a POSIX environment for rollback (:pr:`2687`) by :user:`gaborbernat`.
+- Keep local uv installs from inheriting dependency sources through a shared parent directory (:pr:`2705`) by
+  :user:`gaborbernat`.
+- Keep private local script installations and their temporary files accessible only to the installing account on POSIX.
+  Use a per-installation key for script wheel versions (:pr:`2705`) by :user:`gaborbernat`.
+- Keep recorded package indexes when ``pipx runpip`` changes only a trusted host, keyring provider, or uv index strategy
+  (:pr:`2705`) by :user:`gaborbernat`.
+- Keep requirements from an app's ``--pip-args`` out of shared pip when pipx creates, upgrades, or repairs it
+  (:pr:`2612`) by :user:`o-gojayev` and :user:`gaborbernat`.
+- Keep the installation record outside the environment during installer runs. Restore it after an interruption and
+  require a recorded source before updating an existing environment (:pr:`2705`) by :user:`gaborbernat`.
+- Keep the resolved source path when upgrading a local Python script (:pr:`2690`) by :user:`gaborbernat`.
+- Load uv configuration from the working directory explicitly selected with ``--pip-args=--directory`` (:pr:`2696`) by
+  :user:`gaborbernat`.
+- Make relative interpreter paths absolute before starting installer subprocesses in an environment directory
+  (:pr:`2698`) by :user:`gaborbernat`.
+- Preserve local package sources in uv tool runs. Scripts run with interpreter arguments now use their inline uv
+  settings and lockfiles. On POSIX, uv reads script locks only from locations protected against changes by other
+  accounts (:pr:`2705`) by :user:`gaborbernat`.
+- Preserve the installer source settings recorded for existing environments (:pr:`2705`) by :user:`gaborbernat`.
+- Rebuilds install each injected package from its recorded source, including packages the main app also depends on.
+  Forcing an injection refreshes that package and preserves the other managed packages (:pr:`2705`) by
+  :user:`gaborbernat`.
+- Refuse to replay a recorded installation source that another account can change through group write permissions.
+  ``pipx install-all`` also skips an exported interpreter with those permissions and uses the default Python
+  (:pr:`2610`) by :user:`o-gojayev` and :user:`gaborbernat`.
+- Reject local package paths containing a literal hash when using uv. Use the pip backend for those paths (:pr:`2703`)
+  by :user:`gaborbernat`.
+- Replay recorded ``--preinstall`` requirements when rebuilding an environment. Automatic rebuilds accept local
+  requirements only as trusted wheels (:pr:`2654`) by :user:`romilp619` and :user:`gaborbernat`.
+- Require a declared length or chunked transfer encoding for scripts downloaded over HTTP (:pr:`2685`) by
+  :user:`gaborbernat`.
+- Reserve Python startup configuration names when exposing installed apps (:pr:`2646`) by :user:`abedinm`,
+  :user:`vivekghodekar001` and :user:`gaborbernat`.
+- Resolve a relative ``--find-links`` directory when preinstalling packages (:pr:`2681`) by :user:`gaborbernat`.
+- Resolve explicit relative uv index paths before starting the installer in an environment directory (:pr:`2691`) by
+  :user:`gaborbernat`.
+- Resolve relative direct references from the caller's directory and keep extras attached to their project. ``pipx run``
+  selects the installed entry point for a project directory and rejects malformed requirement syntax (:pr:`2705`) by
+  :user:`gaborbernat`.
+- Resolve relative package sources in pip and uv environment variables from the caller's working directory (:pr:`2705`)
+  by :user:`gaborbernat`.
+- Run the Python compatibility probe in isolated mode without loading site configuration (:pr:`2695`) by
+  :user:`gaborbernat`.
+- Use isolated interpreter version checks and keep lock files private on POSIX (:pr:`2705`) by :user:`gaborbernat`.
+- Use the interpreter's platform layout when locating an environment's installed packages (:pr:`2678`) by
+  :user:`gaborbernat`.
+- When pipx re-exposes a package, it removes links and recorded copies it owns under app names it now refuses. On POSIX,
+  cleanup preserves entries owned by another account and entries another account can replace (:pr:`2705`) by
+  :user:`gaborbernat`.
+- ``--pip-args`` that name no index, such as ``--pip-args=--no-cache-dir``, no longer drop the recorded index options on
+  ``pipx upgrade``, ``pipx upgrade-all``, ``pipx install --upgrade``, ``pipx install-all`` and a ``pipx inject`` of the
+  main package. The package name went to the default index, where anyone can register it, and the record lost the index,
+  so later upgrades stayed there. An explicit default index or ``--no-index`` now replaces the recorded index
+  (:pr:`2625`) by :user:`gaborbernat`.
+- ``pipx expose`` and ``pipx exec`` now refuse recorded resource paths outside the current environment, such as paths
+  left behind after moving the pipx home directory (:pr:`2650`) by :user:`ronavkarumsi04` and :user:`gaborbernat`.
+- ``pipx install-all`` keeps the recorded package index when switching backends and an installer option has an empty
+  value (:pr:`2656`) by :user:`orshih6` and :user:`gaborbernat`.
+- ``pipx list --outdated`` and the update check in ``pipx upgrade-all`` now pass proxy, certificate, timeout, and retry
+  options to pip. Previously the check could connect directly to an index configured to use a proxy (:pr:`2639`) by
+  :user:`orshih6`, :user:`anasdahani220` and :user:`gaborbernat`.
+- ``pipx run`` preserves local script paths beginning with a dash when passing them to Python or uv (:pr:`2643`) by
+  :user:`vivekghodekar001`, :user:`taewonKang1`, :user:`Decxly2`, :user:`tonycoder-hub`, :user:`orshih6` and
+  :user:`gaborbernat`.
+- pipx checks that a wheel's filename and package metadata name the same distribution before choosing an environment
+  (:pr:`2705`) by :user:`gaborbernat`.
+- pipx no longer exposes apps that would shadow platform-specific ``_sysconfigdata_*`` modules or standard-library
+  modules from another supported Python version (:pr:`2651`) by :user:`ronavkarumsi04` and :user:`gaborbernat`.
+
+.. _release-1-19-2:
+
+`1.19.2 <https://github.com/pypa/pipx/tree/1.19.2>`_ - 2026-11-28
+=================================================================
+
+.. _release-1-19-2-fixed:
+
+Fixed
+-----
+
+- A manifest that is not valid UTF-8 now reports that pipx cannot read it, instead of ending in a traceback (:pr:`2512`)
+  by :user:`qianeric-backup` and :user:`gaborbernat`.
+- Report invalid PEP 723 script command names before installation and suggest using ``--app`` with a valid name
+  (:pr:`2511`) by :user:`xixi-box` and :user:`gaborbernat`.
+- Run a script from a URL or a named pipe that starts with a UTF-8 byte order mark, instead of failing with a
+  ``SyntaxError`` (:pr:`2513`) by :user:`DheerajPiduru52` and :user:`gaborbernat`.
+- Stop pipx from crashing with ``InterpolationSyntaxError`` when the pipx home, or the virtual environment given to
+  ``--python``, has a ``%`` in its path (:pr:`2504`) by :user:`DheerajPiduru52` and :user:`gaborbernat`.
+- Treat an empty ``PIPX_DEFAULT_PYTHON`` as unset again, as pipx does for its path variables, instead of failing every
+  command with an interpreter error (:pr:`2505`) by :user:`DheerajPiduru52`.
+- ``pipx run`` now infers entry points for local project paths whose names contain no normalization characters (such as
+  ``dist/my-app``) on both the ``pip`` and ``uv`` backends (:pr:`2502`) by :user:`Cyber-Marty` and :user:`gaborbernat`.
+
+.. _release-1-19-2-documentation:
+
+Documentation
+-------------
+
+- Move the package author guide to the how-to section as ``Make packages compatible`` and document shipping man pages
+  and shell completion scripts with setuptools, pdm-backend, uv_build and hatchling (:pr:`2514`) by :user:`Vrihub` and
+  :user:`gaborbernat`.
+
+.. _release-1-19-1:
+
+`1.19.1 <https://github.com/pypa/pipx/tree/1.19.1>`_ - 2026-11-23
+=================================================================
+
+.. _release-1-19-1-fixed:
+
+Fixed
+-----
+
+- Return a nonzero exit code and report failed removals when ``pipx cache purge`` cannot remove a cached environment
+  (:pr:`2499`) by :user:`gaborbernat` and :user:`tolgacodes-dev`.
+
+.. _release-1-19-1-documentation:
+
+Documentation
+-------------
+
+- Preserve existing destinations in the Windows move guide and rebuild environments from the new pipx home (:pr:`2500`)
+  by :user:`gaborbernat` and :user:`xhl123XHL352`.
+
+.. _release-1-19-0:
+
+`1.19.0 <https://github.com/pypa/pipx/tree/1.19.0>`_ - 2026-11-23
+=================================================================
+
+.. _release-1-19-0-added:
+
+Added
+-----
+
+- ``pipx list`` shows each environment's shell completions and identifies missing or misplaced completion files
+  (:pr:`2495`) by :user:`gaborbernat` and :user:`kunalkshah1`.
+
+.. _release-1-19-0-fixed:
+
+Fixed
+-----
+
+- Continue ``pipx interpreter upgrade`` across remaining standalone builds and environments when upgrading one fails,
+  and report failed environments alongside any completed upgrades in ``--output json`` (:pr:`2481`) by
+  :user:`Cyber-Marty` and :user:`gaborbernat`.
+- Honor repeated ``--only-binary`` and ``--no-binary`` resets in ``pipx run --backend uv`` for apps and scripts
+  (:pr:`2483`) by :user:`xixi-box` and :user:`gaborbernat`.
+- The reinstall hint from ``pipx upgrade`` keeps ``--suffix`` when the package was installed from a local source. The
+  ``upgrade`` and ``upgrade-all`` JSON results include the recorded package ``suffix`` (:pr:`2489`) by
+  :user:`8hjkkwikl8` and :user:`gaborbernat`.
+- ``--fetch-python=always`` and ``PIPX_FETCH_PYTHON=always`` no longer reject the default interpreter when ``--python``
+  is omitted. Pipx can choose a compatible local interpreter based on the package's Python requirement (:pr:`2494`) by
+  :user:`aravsahni7` and :user:`gaborbernat`.
+- ``pipx list --short`` and ``pipx list --pinned`` print the environment name, including any suffix, such as
+  ``black@22``. This distinguishes side-by-side installations of the same package (:pr:`2487`) by :user:`mansur-akhmadi`
+  and :user:`gaborbernat`.
+- ``pipx pin`` and ``pipx unpin`` now update only the environment's metadata record, so both commands succeed even when
+  the environment's Python interpreter is broken or the original local package source has been removed (:pr:`2479`) by
+  :user:`JeremyL691` and :user:`gaborbernat`.
+
 .. _release-1-18-19:
 
 `1.18.19 <https://github.com/pypa/pipx/tree/1.18.19>`_ - 2026-11-17

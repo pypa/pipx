@@ -151,6 +151,26 @@ def test_self_managed_global_home_keeps_default_paths(
 
 
 @_SKIP_ON_WINDOWS
+def test_self_managed_default_python_uses_backing_interpreter(
+    self_managed_installation: _SelfManagedInstallation,
+    discover: Callable[[Path, str], dict[str, str]],
+    tmp_path: Path,
+) -> None:
+    (alias := tmp_path / "python-alias").symlink_to(self_managed_installation.source_interpreter)
+    (self_managed_installation.venv / PIPX_INFO_FILENAME).write_text(
+        json.dumps({
+            "main_package": {"package": "pipx"},
+            "source_interpreter": {"__type__": "Path", "__Path__": str(alias)},
+        }),
+        encoding="utf-8",
+    )
+
+    assert discover(self_managed_installation.venv, str(self_managed_installation.executable))[
+        "PIPX_DEFAULT_PYTHON"
+    ] == str(self_managed_installation.source_interpreter.resolve())
+
+
+@_SKIP_ON_WINDOWS
 @pytest.mark.parametrize(
     "recorded",
     [
@@ -210,6 +230,62 @@ def test_self_managed_invalid_metadata_is_ignored(
 ) -> None:
     (self_managed_installation.venv / PIPX_INFO_FILENAME).write_text(json.dumps(metadata), encoding="utf-8")
     assert discover(self_managed_installation.venv, str(self_managed_installation.executable)) == {}
+
+
+@_SKIP_ON_WINDOWS
+@pytest.mark.parametrize(
+    ("name", "metadata", "managed"),
+    [
+        pytest.param("web", {"main_package": {"package": "pipx"}}, False, id="unrelated-environment"),
+        pytest.param(
+            "pipx-tools",
+            {"main_package": {"package": "pipx", "suffix": "-dev"}},
+            False,
+            id="different-suffix",
+        ),
+        pytest.param("pipx", {"main_package": {"package": "pipx", "suffix": 42}}, False, id="invalid-suffix"),
+        pytest.param("pipx-tools", {"main_package": {"package": "pipx", "suffix": "-tools"}}, True, id="suffix"),
+        pytest.param(
+            "pipx-tools-dev",
+            {"main_package": {"package": "pipx", "suffix": ".Tools__Dev"}},
+            True,
+            id="normalized-suffix",
+        ),
+        pytest.param(
+            "pipx.Tools_Dev",
+            {"main_package": {"package": "pipx", "suffix": ".Tools_Dev"}, "pipx_metadata_version": "0.2"},
+            True,
+            id="raw-legacy-suffix",
+        ),
+        pytest.param(
+            "pipx.Tools_Dev",
+            {"main_package": {"package": "pipx", "suffix": ".Tools_Dev"}, "pipx_metadata_version": "0.12"},
+            True,
+            id="rewritten-legacy-record",
+        ),
+        pytest.param(
+            "pipx.Tools_Dev", {"main_package": {"package": "pipx"}, "pipx_metadata_version": "0.1"}, True, id="legacy"
+        ),
+        pytest.param(
+            "other-pipx",
+            {"main_package": {"package": "pipx"}, "pipx_metadata_version": "0.1"},
+            False,
+            id="unrelated-legacy",
+        ),
+    ],
+)
+def test_self_managed_checks_recorded_environment_name(
+    tmp_path: Path,
+    discover: Callable[[Path, str], dict[str, str]],
+    name: str,
+    metadata: Mapping[str, str | Mapping[str, str | int]],
+    *,
+    managed: bool,
+) -> None:
+    (venv := tmp_path / "home" / "venvs" / name).mkdir(parents=True)
+    (venv / PIPX_INFO_FILENAME).write_text(json.dumps(metadata), encoding="utf-8")
+
+    assert ("PIPX_HOME" in discover(venv, "pipx")) is managed
 
 
 @pytest.fixture

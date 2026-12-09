@@ -4,12 +4,14 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import sysconfig
 import threading
 import zipfile
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, TypedDict
 
 import pytest
@@ -25,7 +27,8 @@ from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
+
+    from pytest_mock import MockerFixture
 
 WIN: Final[bool] = sys.platform.startswith("win")
 
@@ -243,6 +246,19 @@ def remove_venv_interpreter(venv_name: str) -> None:
 SKIP_IF_WINDOWS: Final[pytest.MarkDecorator] = pytest.mark.skipif(WIN, reason="This behavior is undefined on Windows")
 
 
+def local_git_spec(project: Path) -> str:
+    git: Final[str | None] = shutil.which("git")
+    assert git is not None
+    config: Final[list[str]] = ["-c", "user.name=pipx tests", "-c", "user.email=pipx@example.invalid"]
+    for command in (
+        ["init", "--quiet", "--initial-branch", "pipx-test"],
+        ["add", "."],
+        [*config, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "test fixture"],
+    ):
+        subprocess.run([git, *command], cwd=project, check=True)
+    return f"git+{project.as_uri()}"
+
+
 def write_wheel(
     directory: Path,
     name: str,
@@ -251,12 +267,14 @@ def write_wheel(
     *,
     module_code: str = "",
     provides_extra: tuple[str, ...] = (),
+    requires_python: str = "",
 ) -> Path:
     dist_info: Final[str] = f"{name}-{version}.dist-info"
     members: Final[dict[str, str]] = {
         f"{name}.py": f"{module_code}VERSION = {version!r}\n",
         f"{dist_info}/METADATA": "".join([
             f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            f"Requires-Python: {requires_python}\n" if requires_python else "",
             *(f"Requires-Dist: {requirement}\n" for requirement in requires),
             *(f"Provides-Extra: {extra}\n" for extra in provides_extra),
         ]),
@@ -327,6 +345,60 @@ class _SetOnLogMatch(logging.Handler):
             self._logged.set()
 
 
+def own_primary_group(  # one keyword per way a group stops being private
+    mocker: MockerFixture,
+    gid: int,
+    *,
+    name: str = "me",
+    members: tuple[str, ...] = (),
+    shared: bool = False,
+    supplementary: bool = False,
+    other_name: str = "alice",
+    grouplist_error: UnicodeEncodeError | ValueError | None = None,
+    nsswitch: str | None = "passwd: files systemd\ngroup: files systemd\n",
+) -> None:
+    import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    account: Final[pwd.struct_passwd] = pwd.struct_passwd(("me", "x", os.geteuid(), gid, "", "/", "/bin/sh"))
+    other_gid: Final[int] = gid if shared else gid + 1
+    other: Final[pwd.struct_passwd] = pwd.struct_passwd((
+        other_name,
+        "x",
+        os.geteuid() + 1,
+        other_gid,
+        "",
+        "/",
+        "/bin/sh",
+    ))
+    mocker.patch("pwd.getpwuid", return_value=account, autospec=True)
+    mocker.patch("pwd.getpwall", return_value=[account, other], autospec=True)
+    mocker.patch("grp.getgrgid", return_value=grp.struct_group((name, "x", gid, list(members))), autospec=True)
+
+    def login_groups(user: str, base: int) -> list[int]:
+        if grouplist_error is not None:
+            raise grouplist_error
+        # the current account is always in its own group, so a lookup that does not skip it refuses every group
+        return [base, gid] if user == "me" or (user == other_name and supplementary) else [base]
+
+    mocker.patch("os.getgrouplist", autospec=True, side_effect=login_groups)
+
+    def read_nsswitch(path: Path, encoding: str | None = None) -> str:
+        if path != Path("/etc/nsswitch.conf"):
+            with path.open(encoding=encoding) as stream:
+                return stream.read()
+        if nsswitch is None:
+            raise FileNotFoundError(path)
+        return nsswitch
+
+    mocker.patch.object(Path, "read_text", autospec=True, side_effect=read_nsswitch)
+
+
+ONLY_LINUX: Final[pytest.MarkDecorator] = pytest.mark.skipif(
+    sys.platform != "linux", reason="pipx trusts a per-user group only on Linux"
+)
+
+
 def hold_first_venv_until_others_start(
     before_venv_subprocess: Callable[[Path, Callable[[], None]], None], venv_names: list[str]
 ) -> None:
@@ -342,6 +414,7 @@ def hold_first_venv_until_others_start(
 
 __all__ = [
     "LEGACY_MAIN_PACKAGE",
+    "ONLY_LINUX",
     "PACKAGE_CACHE_DIR_NAME",
     "PIPX_METADATA_LEGACY_VERSIONS",
     "SKIP_IF_WINDOWS",
@@ -357,8 +430,10 @@ __all__ = [
     "drop_extra_app",
     "file_or_symlink",
     "hold_first_venv_until_others_start",
+    "local_git_spec",
     "mock_legacy_venv",
     "module_version",
+    "own_primary_group",
     "pipx_subprocess_env",
     "remove_venv_interpreter",
     "run_pipx_cli",

@@ -1,33 +1,545 @@
 from __future__ import annotations
 
+import errno
+import os
 import re
+import shlex
+import shutil
+import stat
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
 
+from harness import ONLY_LINUX, SKIP_IF_WINDOWS, own_primary_group
+from pipx import package_specifier
+from pipx.backends import PIP, UV
 from pipx.package_specifier import (
+    absolute_pip_index_paths,
     add_extras,
+    changeable_advice,
+    changeable_by_others,
+    changeable_recorded_source,
+    extract_index_connection_options,
     extract_index_options,
     fix_package_name,
     get_extras,
+    installer_source_environment,
+    installs_editable,
+    kept_recorded_pip_args,
     package_spec_satisfied,
     parse_specifier_for_install,
     parse_specifier_for_metadata,
     parse_specifier_for_upgrade,
+    preserve_editable_install,
+    raw_install_index_args,
     replace_index_options,
+    resolve_local_path,
     source_without_extras,
     static_project_name,
+    translate_pip_args,
     valid_pypi_name,
+    validate_recorded_source,
+    validate_wheel_source_name,
     wheel_project_name,
+    with_editable_pip_args,
+    with_installer_options,
+    write_access_fix,
 )
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pytest_mock import MockerFixture
+
 _TEST_DATA_PATH: Final[str] = "./testdata/test_package_specifier"
 _ROOT: Final[Path] = Path(__file__).parents[1]
+
+
+def test_absolute_pip_indexes_preserve_option_values_and_positional_arguments(tmp_path: Path) -> None:
+    pip_args: Final[list[str]] = [
+        "-i",
+        "--",
+        "--pypi-url",
+        "~local",
+        "--extra-index-url=file:wheelhouse/simple",
+        "--extra-index-url=https://index.example/simple",
+        "--extra-index-url=http://[",
+        "--",
+        "--pypi-url",
+        "literal",
+    ]
+
+    assert absolute_pip_index_paths(pip_args, tmp_path) == [
+        "-i",
+        str(tmp_path / "--"),
+        "--pypi-url",
+        str(tmp_path / "~local"),
+        f"--extra-index-url={(tmp_path / 'wheelhouse' / 'simple').as_uri()}",
+        "--extra-index-url=https://index.example/simple",
+        "--extra-index-url=http://[",
+        "--",
+        "--pypi-url",
+        "literal",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "expected"),
+    [
+        pytest.param("UV_FIND_LINKS", "./wheels,,./other", "{base}/wheels,,{base}/other", id="empty-list-entry"),
+        pytest.param("PIP_REQUIREMENT", "- ./requirements.txt", "- {base}/requirements.txt", id="standard-input"),
+    ],
+)
+def test_installer_source_environment_keeps_special_locations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, expected: str
+) -> None:
+    monkeypatch.setenv(variable, value)
+    assert installer_source_environment(UV, tmp_path)[variable] == expected.format(base=tmp_path.as_uri())
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        pytest.param(Path("tool.lock"), "the recorded local source must be absolute: tool.lock", id="relative-lock"),
+        pytest.param("demo @ https://[host/source", "Unable to parse recorded source", id="invalid-reference"),
+    ],
+)
+def test_recorded_source_rejects_unusable_locations(tmp_path: Path, source: str | Path, message: str) -> None:
+    with pytest.raises(PipxError, match=re.escape(message)):
+        validate_recorded_source(source, tmp_path)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("method", [pytest.param("lstat", id="entry"), pytest.param("readlink", id="target")])
+def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: MockerFixture, method: str) -> None:
+    (target := tmp_path / "project").mkdir()
+    (alias := tmp_path / "checkout").symlink_to(target, target_is_directory=True)
+    mocker.patch.object(Path, method, autospec=True, side_effect=PermissionError)
+    traversal = mocker.spy(package_specifier, "_path_entries")
+
+    assert changeable_by_others(alias) == alias
+    assert list(traversal.spy_return) == []
+
+
+@ONLY_LINUX
+@pytest.mark.parametrize(
+    ("members", "nsswitch"),
+    [
+        pytest.param((), "passwd: files systemd\ngroup: files systemd\n", id="unlisted"),
+        pytest.param(("me",), "passwd: files systemd\ngroup: files systemd\n", id="listed-self"),
+        pytest.param((), "passwd:files\ngroup files\ninitgroups: files\n", id="glibc-separators"),
+        pytest.param((), "passwd: files\ngroup: sss\ngroup: files\n", id="last-line-wins"),
+        pytest.param((), "passwd: files\ngroup: files\nhosts: files dns", id="unterminated-other-line"),
+    ],
+)
+def test_changeable_by_others_trusts_a_per_user_group(
+    tmp_path: Path, mocker: MockerFixture, members: tuple[str, ...], nsswitch: str
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, members=members, nsswitch=nsswitch)
+
+    assert changeable_by_others(directory) is None
+
+
+_LOCAL_ACCOUNTS: Final[str] = "passwd: files systemd\ngroup: files systemd\n"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "name", "members", "shared", "nsswitch"),
+    [
+        pytest.param(0o775, "me", ("other",), False, _LOCAL_ACCOUNTS, id="listed-member"),
+        pytest.param(0o775, "me", (), True, _LOCAL_ACCOUNTS, id="primary-of-another"),
+        pytest.param(0o775, "staff", (), False, _LOCAL_ACCOUNTS, id="not-per-user"),
+        pytest.param(0o777, "me", (), False, _LOCAL_ACCOUNTS, id="public-write"),
+        pytest.param(0o775, "me", (), False, "passwd: files sss\ngroup: files sss\n", id="directory-service"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files [SUCCESS=merge] sss\n", id="merged-group"),
+        pytest.param(0o775, "me", (), False, "passwd: files\n", id="group-source-unset"),
+        pytest.param(0o775, "me", (), False, None, id="nsswitch-missing"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files\ngroup: sss\n", id="last-line-sss"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files", id="unterminated-group"),
+        pytest.param(0o775, "me", (), False, "passwd: files\ngroup: files\ninitgroups: sss\n", id="initgroups-sss"),
+    ],
+)
+def test_changeable_by_others_refuses_a_shared_group(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    mode: int,
+    name: str,
+    members: tuple[str, ...],
+    *,
+    nsswitch: str | None,
+    shared: bool,
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(mode)
+    own_primary_group(mocker, directory.stat().st_gid, name=name, members=members, shared=shared, nsswitch=nsswitch)
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
+def test_changeable_by_others_refuses_a_group_another_login_gets(tmp_path: Path, mocker: MockerFixture) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, supplementary=True)
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
+@pytest.mark.parametrize(
+    "grouplist_error",
+    [
+        pytest.param(UnicodeEncodeError("utf-8", "jos\udce9", 3, 4, "surrogates not allowed"), id="undecodable-name"),
+        pytest.param(ValueError("embedded null character"), id="embedded-nul"),
+    ],
+)
+def test_changeable_by_others_refuses_a_group_when_a_login_lookup_fails(
+    tmp_path: Path, mocker: MockerFixture, grouplist_error: UnicodeEncodeError | ValueError
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, grouplist_error=grouplist_error)
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
+def test_changeable_by_others_refuses_a_group_when_the_locale_spells_a_name_differently(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid, other_name="jos\u00e9")
+    mocker.patch("os.fsencode", autospec=True, side_effect=lambda name: name.encode("latin-1"))
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
+def test_changeable_by_others_refuses_a_per_user_group_widened_by_an_acl(
+    acl_directory: Path, mocker: MockerFixture
+) -> None:
+    own_primary_group(mocker, acl_directory.stat().st_gid)
+
+    assert (stat.S_IMODE(acl_directory.stat().st_mode), changeable_by_others(acl_directory)) == (0o775, acl_directory)
+
+
+@pytest.fixture
+def acl_directory(tmp_path: Path) -> Path:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o755)
+    if (setfacl := shutil.which("setfacl")) is None:
+        pytest.skip("setfacl is not installed")
+    granted: Final[subprocess.CompletedProcess[bytes]] = subprocess.run(
+        [setfacl, "-m", "u:nobody:rwx", str(directory)], check=False, capture_output=True
+    )
+    if granted.returncode:
+        pytest.skip(f"the filesystem does not take access control lists: {granted.stderr!r}")
+    return directory
+
+
+@ONLY_LINUX
+def test_changeable_by_others_refuses_a_per_user_group_with_unknown_acls(tmp_path: Path, mocker: MockerFixture) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    own_primary_group(mocker, directory.stat().st_gid)
+    mocker.patch("os.getxattr", autospec=True, side_effect=PermissionError(errno.EACCES, "denied"))
+
+    assert changeable_by_others(directory) == directory
+
+
+@ONLY_LINUX
+@pytest.mark.parametrize(
+    "missing", [pytest.param("pwd.getpwuid", id="account"), pytest.param("grp.getgrgid", id="group")]
+)
+def test_changeable_by_others_refuses_an_unknown_group(tmp_path: Path, mocker: MockerFixture, missing: str) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o775)
+    mocker.patch(missing, autospec=True, side_effect=KeyError)
+
+    assert changeable_by_others(directory) == directory
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("name", "mode"),
+    [pytest.param("it's open", 0o777, id="public-write"), pytest.param("shared", 0o770, id="group-write")],
+)
+def test_write_access_fix_quotes_the_location(tmp_path: Path, name: str, mode: int) -> None:
+    (directory := tmp_path / name).mkdir()
+    directory.chmod(mode)
+
+    assert write_access_fix(directory) == f"chmod g-w,o-w {shlex.quote(str(directory))}"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    "locate",
+    [
+        pytest.param(lambda tmp_path: tmp_path, id="not-writable"),
+        pytest.param(lambda _: Path("/"), id="owned-by-root"),
+        pytest.param(lambda tmp_path: tmp_path / "missing", id="missing"),
+    ],
+)
+def test_write_access_fix_skips_what_chmod_cannot_fix(tmp_path: Path, locate: Callable[[Path], Path]) -> None:
+    assert write_access_fix(locate(tmp_path)) is None
+
+
+@SKIP_IF_WINDOWS
+def test_write_access_fix_skips_a_symlink(tmp_path: Path) -> None:
+    (link := tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(link)
+
+    assert write_access_fix(link) is None
+
+
+@SKIP_IF_WINDOWS
+def test_changeable_advice_leaves_out_chmod_for_a_location_owned_by_another_account() -> None:
+    assert (
+        changeable_advice(Path("/"))
+        == "Another account can change /. Set PIPX_HOME to a directory only you can change."
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "previous"),
+    [
+        pytest.param(["--no-config"], ["--config-file", "uv.toml"], id="disable"),
+        pytest.param(["--config-file", "uv.toml"], ["--no-config"], id="select"),
+    ],
+)
+def test_uv_command_replaces_the_recorded_configuration(given: list[str], previous: list[str]) -> None:
+    recorded: Final[list[str]] = [*previous, "--index-strategy", "first-index"]
+    assert kept_recorded_pip_args(given, recorded, UV, UV) == ["--index-strategy", "first-index"]
+
+
+@pytest.mark.parametrize(
+    ("working_directory", "relative_base", "expected"),
+    [
+        pytest.param([], ".", [], id="caller"),
+        pytest.param(["--directory", "nested"], "nested", ["--directory", "{base}"], id="separate"),
+        pytest.param(["--directory=nested"], "nested", ["--directory={base}"], id="attached"),
+    ],
+)
+def test_raw_uv_normalizes_paths_from_the_install_working_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    working_directory: list[str],
+    relative_base: str,
+    expected: list[str],
+) -> None:
+    monkeypatch.delenv("UV_WORKING_DIR", raising=False)
+    monkeypatch.delenv("UV_WORKING_DIRECTORY", raising=False)
+    base: Final[Path] = tmp_path / relative_base
+
+    arguments, directory = raw_install_index_args(
+        [
+            *working_directory,
+            "--project=config",
+            "--config-file",
+            "uv.toml",
+            "-f",
+            "wheels,extra",
+            "--index=dev=./simple",
+            "--",
+            "--directory=operand",
+        ],
+        tmp_path,
+        backend=UV,
+    )
+    assert (arguments, directory) == (
+        [
+            *(argument.format(base=base) for argument in expected),
+            f"--project={base / 'config'}",
+            "--config-file",
+            str(base / "uv.toml"),
+            "-f",
+            f"{base / 'wheels'},{base / 'extra'}",
+            f"--index=dev={(base / 'simple').as_uri()}",
+        ],
+        base,
+    )
+
+
+@pytest.mark.parametrize("variable", ["UV_WORKING_DIR", "UV_WORKING_DIRECTORY"])
+def test_raw_uv_resolves_find_links_under_the_environment_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.delenv("UV_WORKING_DIR", raising=False)
+    monkeypatch.delenv("UV_WORKING_DIRECTORY", raising=False)
+    monkeypatch.setenv(variable, "scope,with-comma")
+
+    arguments, directory = raw_install_index_args(["--find-links=wheelhouse"], tmp_path, backend=UV)
+    assert (arguments, directory) == (
+        [f"--find-links={(directory / 'wheelhouse').as_uri()}"],
+        tmp_path / "scope,with-comma",
+    )
+
+
+def test_raw_uv_directory_takes_precedence_over_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UV_WORKING_DIR", "ignored")
+
+    selected: Final[Path] = tmp_path / "selected"
+    assert raw_install_index_args(["--directory=selected", "-fwheels"], tmp_path, backend=UV) == (
+        [f"--directory={selected}", f"-f{selected / 'wheels'}"],
+        selected,
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("option", ["--directory", "--project"])
+def test_checks_discovered_uv_config_before_replaying_index_options(
+    tmp_path: Path, mocker: MockerFixture, option: str
+) -> None:
+    (tmp_path / "project").mkdir()
+    (config := tmp_path / "uv.toml").write_text("offline = true\n", encoding="utf-8")
+    config.chmod(0o666)
+    # Keep pytest's temporary root from making the earlier ancestor check decide the result.
+    mocker.patch.object(
+        package_specifier,
+        "changeable_by_others",
+        autospec=True,
+        side_effect=lambda path, **_: changeable_by_others(path),
+    )
+
+    assert changeable_recorded_source([option, "project"], tmp_path) == (
+        f"the recorded {option} project: another account can change {config}"
+    )
+
+
+@SKIP_IF_WINDOWS
+def test_checks_explicit_uv_config_without_discovery(tmp_path: Path) -> None:
+    (project := tmp_path / "project").mkdir()
+    (config := tmp_path / "uv.toml").write_text("offline = true\n", encoding="utf-8")
+    config.chmod(0o666)
+
+    assert changeable_recorded_source(["--project", str(project), "--config-file", str(config)], tmp_path) == (
+        f"the recorded --config-file {config}: another account can change {config}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "backend", "expected"),
+    [
+        pytest.param(
+            ["--pypi-url", "https://index.example/simple"],
+            UV,
+            ["--default-index", "https://index.example/simple"],
+            id="index",
+        ),
+        pytest.param(["--no-cache-dir", "--require-hashes"], UV, ["--no-cache", "--require-hashes"], id="to-uv"),
+        pytest.param(["--no-cache", "--require-hashes"], PIP, ["--no-cache-dir", "--require-hashes"], id="to-pip"),
+    ],
+)
+def test_translate_pip_source_options(given: list[str], backend: str, expected: list[str]) -> None:
+    assert translate_pip_args(given, backend, "demo") == (expected, [])
+
+
+@pytest.mark.parametrize(
+    ("recorded", "backend", "option"),
+    [
+        pytest.param(["--uploaded-prior-to=P7D"], UV, "--uploaded-prior-to", id="pip"),
+        pytest.param(["--uploaded-prior", "P7D"], UV, "--uploaded-prior-to", id="pip-abbreviation"),
+        pytest.param(["--exclude-newer", "P7D"], PIP, "--exclude-newer", id="uv"),
+        pytest.param(["--exclude-newer-package=demo=P7D"], PIP, "--exclude-newer-package", id="uv-package"),
+    ],
+)
+def test_backend_translation_refuses_recorded_upload_cutoff(recorded: list[str], backend: str, option: str) -> None:
+    with pytest.raises(PipxError) as failure:
+        translate_pip_args(recorded, backend, "demo")
+    assert f"its recorded upload cutoff {option}" in failure.value.raw_message
+
+
+@pytest.mark.parametrize(
+    ("given", "recorded", "from_backend", "to_backend", "expected"),
+    [
+        pytest.param(
+            ["--no-cache"],
+            ["--uploaded-prior-to", "P7D", "--index-url=https://index.example/simple"],
+            PIP,
+            UV,
+            ["--index-url=https://index.example/simple", "--uploaded-prior-to", "P7D"],
+            id="unrelated-option",
+        ),
+        pytest.param(
+            ["--index-url=https://new-index.example/simple"],
+            ["--default-index=https://index.example/simple", "--exclude-newer=P7D"],
+            UV,
+            PIP,
+            ["--exclude-newer=P7D"],
+            id="new-index",
+        ),
+        pytest.param(["--exclude-newer=P2D"], ["--uploaded-prior-to=P7D"], PIP, UV, [], id="explicit-uv-global-cutoff"),
+        pytest.param(
+            ["--uploaded-prior-to=P2D"],
+            ["--exclude-newer=P7D", "--exclude-newer-package=demo=P14D"],
+            UV,
+            PIP,
+            ["--exclude-newer-package=demo=P14D"],
+            id="explicit-pip-cutoff-keeps-scoped-policy",
+        ),
+        pytest.param(
+            ["--exclude-newer-package=demo=P2D"],
+            ["--uploaded-prior-to=P7D"],
+            PIP,
+            UV,
+            ["--uploaded-prior-to=P7D"],
+            id="scoped-cutoff-keeps-global-policy",
+        ),
+        pytest.param(
+            ["--", "--exclude-newer=P2D"],
+            ["--uploaded-prior-to=P7D"],
+            PIP,
+            UV,
+            ["--uploaded-prior-to=P7D"],
+            id="operand-keeps-global-policy",
+        ),
+        pytest.param(["--no-cache-dir"], ["--uploaded-prior-to=P7D"], PIP, PIP, [], id="same-backend"),
+    ],
+)
+def test_keep_recorded_upload_cutoffs_when_switching_backends(
+    given: list[str], recorded: list[str], from_backend: str, to_backend: str, expected: list[str]
+) -> None:
+    assert kept_recorded_pip_args(given, recorded, from_backend, to_backend) == expected
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        pytest.param("demo==1.2", id="pin"),
+        pytest.param("demo @ https://packages.example/demo.whl", id="remote"),
+        pytest.param("demo @ file:///dist/demo.whl", id="file-url"),
+        pytest.param(r"demo @ C:\dist\demo.whl", id="windows-drive"),
+    ],
+)
+def test_metadata_working_directory_keeps_pins_and_absolute_urls(tmp_path: Path, requirement: str) -> None:
+    assert parse_specifier_for_metadata(requirement, base=tmp_path) == requirement
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "options", "expected"),
+    [
+        pytest.param(["--editable"], ["--pre"], ["--pre", "--editable"], id="editable-operand"),
+        pytest.param(["-e"], ["--pre"], ["--pre", "-e"], id="short-editable-operand"),
+        pytest.param(["-qe"], ["--pre"], ["--pre", "-qe"], id="combined-editable-operand"),
+        pytest.param(["--cert", "--editable"], ["--pre"], ["--cert", "--editable", "--pre"], id="option-value"),
+        pytest.param(["--editable", "./project"], ["--pre"], ["--editable", "./project", "--pre"], id="bound-editable"),
+        pytest.param(["--editable"], [], ["--editable"], id="no-options"),
+        pytest.param(["--", "-project"], ["--pre"], ["--pre", "--", "-project"], id="separator"),
+    ],
+)
+def test_with_installer_options_preserves_editable_operand(
+    pip_args: list[str], options: list[str], expected: list[str]
+) -> None:
+    assert with_installer_options(pip_args, options) == expected
 
 
 @pytest.mark.parametrize(
@@ -78,6 +590,100 @@ _ROOT: Final[Path] = Path(__file__).parents[1]
 )
 def test_extract_index_options(pip_args: list[str], expected: list[str]) -> None:
     assert extract_index_options(pip_args) == expected
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(
+            ["--no-cache-dir", "--proxy", "http://proxy.example:3128", "--cert", "/ca.pem", "--pre"],
+            ["--proxy", "http://proxy.example:3128", "--cert", "/ca.pem"],
+            id="separate-value",
+        ),
+        pytest.param(
+            ["--client-cert=/client.pem", "--timeout=30", "--default-timeout", "40", "--retries=2", "--prox=http://p"],
+            ["--client-cert=/client.pem", "--timeout=30", "--default-timeout", "40", "--retries=2", "--proxy=http://p"],
+            id="attached-value-and-prefix",
+        ),
+        pytest.param(
+            ["--index-url", "https://index.example/simple", "--trusted-host", "index.example", "--no-index", "-U"],
+            ["--index-url", "https://index.example/simple", "--trusted-host", "index.example", "--no-index"],
+            id="index-options",
+        ),
+        pytest.param(["--no-cache-dir", "--pre"], [], id="none"),
+        pytest.param(["--isolated", "--no-proxy-env", "--pre"], ["--isolated", "--no-proxy-env"], id="flags"),
+    ],
+)
+def test_extract_index_connection_options(pip_args: list[str], expected: list[str]) -> None:
+    assert extract_index_connection_options(pip_args) == expected
+
+
+def test_extract_index_connection_options_keeps_uv_directory() -> None:
+    assert extract_index_connection_options(["--no-cache-dir", "--directory=project"]) == ["--directory=project"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param(["--directory", "project"], id="directory"),
+        pytest.param(["--project", "project"], id="project"),
+        pytest.param(["--config-file", "uv.toml"], id="config-file"),
+        pytest.param(["--no-config"], id="no-config"),
+    ],
+)
+def test_uv_index_configuration_is_recorded_and_cannot_translate_to_pip(arguments: list[str]) -> None:
+    assert extract_index_options(["--no-cache", *arguments], backend="uv") == arguments
+    with pytest.raises(PipxError) as failure:
+        translate_pip_args(arguments, PIP, "demo")
+    assert f"{' '.join(arguments)} has no pip equivalent" in failure.value.raw_message
+
+
+@pytest.mark.parametrize("option", ["--proxy", "--cert", "--client-cert", "--timeout", "--retries", "--index-url"])
+def test_extract_index_connection_options_missing_value(option: str) -> None:
+    with pytest.raises(PipxError, match=re.escape(f"Missing value for {option!r} in --pip-args.")):
+        extract_index_connection_options(["--no-cache-dir", option])
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(["--editable"], True, id="long"),
+        pytest.param(["-e"], True, id="short"),
+        pytest.param(["--no-cache-dir", "-qe"], True, id="grouped-short"),
+        pytest.param(["--edit"], True, id="abbreviated-long"),
+        pytest.param(["-e", "./other"], False, id="editable-spec-of-its-own"),
+        pytest.param(["--editable=./other"], False, id="editable-spec-with-equals"),
+        pytest.param(["--no-editable"], False, id="no-editable"),
+        pytest.param(["--no-editable", "-e"], False, id="uv-disable-editable"),
+        pytest.param(["--no-editable-package=other-project demo_project", "-e"], False, id="uv-disable-this-package"),
+        pytest.param(["--no-editable-package=other-project", "-e"], True, id="uv-disable-another-package"),
+        pytest.param(["--", "-e"], False, id="positional"),
+        pytest.param(["--proxy", "-e"], False, id="another-options-value"),
+        pytest.param([], False, id="none"),
+    ],
+)
+def test_installs_editable(pip_args: list[str], expected: bool) -> None:
+    assert installs_editable(pip_args, "demo-project") is expected
+
+
+def test_preserve_editable_install_keeps_option_values_and_other_requirements() -> None:
+    assert preserve_editable_install(["--proxy", "--", "--", "./other"], ["-e"]) == [
+        "--proxy",
+        "--",
+        "./other",
+        "--editable",
+    ]
+
+
+def test_preserve_editable_install_honors_explicit_disable() -> None:
+    assert preserve_editable_install(["--no-editable"], ["-e"], "demo-project") == ["--no-editable"]
+
+
+def test_extract_index_options_leaves_connection_options() -> None:
+    assert extract_index_options(["--proxy", "http://proxy.example:3128", "-i", "https://index.example"]) == [
+        "-i",
+        "https://index.example",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -139,6 +745,27 @@ def test_add_extras_local_path(tmp_path: Path) -> None:
     ("pip_args", "index_args", "expected"),
     [
         pytest.param(
+            ["--project", "/workspace", "--allow-insecure-host=old", "--keyring-provider=disabled", "--", "operand"],
+            ["--trusted-host", "new", "--trusted-host=another"],
+            [
+                "--project",
+                "/workspace",
+                "--keyring-provider=disabled",
+                "--trusted-host",
+                "new",
+                "--trusted-host=another",
+                "--",
+                "operand",
+            ],
+            id="replace-connection-option-by-alias",
+        ),
+        pytest.param(
+            ["--index-url=old", "--keyring-provider", "disabled"],
+            ["--project=/workspace", "--keyring-provider=subprocess"],
+            ["--project=/workspace", "--keyring-provider=subprocess"],
+            id="project-selects-sources",
+        ),
+        pytest.param(
             ["--no-cache-dir", "--index-url", "https://old.example/simple", "--pre"],
             ["--find-links", "/wheels"],
             ["--no-cache-dir", "--pre", "--find-links", "/wheels"],
@@ -159,6 +786,32 @@ def test_add_extras_local_path(tmp_path: Path) -> None:
 )
 def test_replace_index_options(pip_args: list[str], index_args: list[str], expected: list[str]) -> None:
     assert replace_index_options(pip_args, index_args) == expected
+
+
+def test_connection_option_rejects_an_incomplete_recorded_source() -> None:
+    with pytest.raises(PipxError, match="Missing value for '--find-links' in --pip-args"):
+        replace_index_options(["--index-url=old", "--find-links"], ["--keyring-provider=disabled"])
+
+
+def test_replacing_recorded_index_keeps_a_delimiter_value_and_positional_tail() -> None:
+    pip_args: Final[list[str]] = ["--config-settings", "--", "--index-url", "old", "--", "side-package"]
+
+    assert replace_index_options(pip_args, ["--index-url", "new"]) == [
+        "--config-settings",
+        "--",
+        "--index-url",
+        "new",
+        "--",
+        "side-package",
+    ]
+
+
+def test_adding_editable_flag_keeps_dash_prefixed_operand_a_path() -> None:
+    pip_args: Final[list[str]] = ["--pre", "--", "-project/subdir"]
+
+    updated: Final[list[str]] = with_editable_pip_args(pip_args)
+
+    assert updated == ["--pre", f".{os.sep}{Path('-project/subdir')}", "--editable"]
 
 
 @pytest.mark.parametrize(
@@ -267,6 +920,63 @@ def test_parse_specifier_bare_archive_matches_explicit_path(bare_archive: Path, 
     assert parse_specifier_for_metadata(f"{bare_archive.name}{extras}") == parse_specifier_for_metadata(
         f"./{bare_archive.name}{extras.lstrip()}"
     )
+
+
+def test_local_path_extras_keep_the_project_directory(tmp_path: Path) -> None:
+    (project := tmp_path / "project").mkdir()
+    (tmp_path / "project[docs]").mkdir()
+    spec: Final[str] = f"{project}[docs]"
+
+    assert (source_without_extras(spec), get_extras(spec)) == (str(project), {"docs"})
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("../my%20project", id="path"),
+        pytest.param("file:../my%20project", id="file-url"),
+    ],
+)
+def test_named_local_reference_keeps_the_callers_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    (caller := tmp_path / "caller").mkdir()
+    monkeypatch.chdir(caller)
+    spec: Final[str] = f"demo[docs] @ {source}#subdirectory=app"
+    expected: Final[str] = f"demo[docs] @ {(tmp_path / 'my project').as_uri()}#subdirectory=app"
+
+    assert (parse_specifier_for_install(spec, []), resolve_local_path(spec)) == ((expected, []), expected)
+
+
+@SKIP_IF_WINDOWS
+def test_named_local_reference_preserves_filename_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert resolve_local_path("demo @ ./source%FF") == f"demo @ {tmp_path.as_uri()}/source%FF"
+
+
+def test_trailing_separator_keeps_a_literal_directory_name(tmp_path: Path) -> None:
+    (project := tmp_path / "project[docs]").mkdir()
+    spec: Final[str] = f"{project}{os.sep}"
+
+    assert (parse_specifier_for_metadata(spec), get_extras(spec)) == (spec, set())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive-relative paths are specific to Windows")
+def test_named_local_reference_on_current_drive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert resolve_local_path(f"demo @ {tmp_path.drive}project") == f"demo @ {(tmp_path / 'project').as_uri()}"
+
+
+@pytest.mark.parametrize(
+    ("reference", "message"),
+    [
+        pytest.param("#subdirectory=app", "must name a file or directory", id="empty-path"),
+        pytest.param("https://[host/project", "Unable to parse package spec", id="malformed-authority"),
+    ],
+)
+def test_named_local_reference_requires_a_valid_source(reference: str, message: str) -> None:
+    with pytest.raises(PipxError, match=message):
+        parse_specifier_for_install(f"project @ {reference}", [])
 
 
 def test_parse_specifier_bare_archive_extras_before_trailing_space(bare_archive: Path) -> None:
@@ -507,6 +1217,62 @@ def test_parse_specifier_for_install_warns(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     assert (parse_specifier_for_install(package_spec, pip_args), warning in caplog.text) == (expected, True)
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected"),
+    [
+        pytest.param(["--editable", "--pre"], [], id="long-separated"),
+        pytest.param(["--edit", "--"], [], id="abbreviated-with-dash-value"),
+        pytest.param(["--edit"], [], id="abbreviated-without-value"),
+        pytest.param(["--no-cache-dir", "--editable", "--pre", "--pre"], ["--no-cache-dir", "--pre"], id="middle"),
+    ],
+)
+def test_parse_specifier_for_install_drops_editable_with_value(
+    pip_args: list[str], expected: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    assert (parse_specifier_for_install("pycowsay", pip_args), "Ignoring --editable" in caplog.text) == (
+        ("pycowsay", expected),
+        True,
+    )
+
+
+def test_parse_specifier_for_install_keeps_editable_value_of_other_option(caplog: pytest.LogCaptureFixture) -> None:
+    assert (
+        parse_specifier_for_install("pycowsay", ["--config-settings", "--editable"]),
+        "Ignoring --editable" in caplog.text,
+    ) == (("pycowsay", ["--config-settings", "--editable"]), False)
+
+
+def test_parse_specifier_for_install_keeps_raw_editable_file_url(tmp_path: Path) -> None:
+    source: Final[str] = (tmp_path / "project").as_uri()
+
+    assert parse_specifier_for_install(source, ["-e"]) == (source, ["-e"])
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        pytest.param(["--editable=./side"], ["--editable=./side"], id="attached"),
+        pytest.param(["--edit", "./side"], ["--editable", "./side"], id="abbreviated"),
+        pytest.param(["--edit", "-side/subdir"], ["--editable", "-side/subdir"], id="abbreviated-dash-path"),
+        pytest.param(["--edit", "--side/subdir"], ["--editable", "--side/subdir"], id="abbreviated-two-dash-path"),
+        pytest.param(["--edit", "--side/"], ["--editable", "--side/"], id="abbreviated-path-with-trailing-slash"),
+    ],
+)
+def test_parse_specifier_for_install_keeps_explicit_editable_source(given: list[str], expected: list[str]) -> None:
+    assert parse_specifier_for_install("pycowsay", given) == ("pycowsay", expected)
+    assert parse_specifier_for_install("pycowsay", expected) == ("pycowsay", expected)
+
+
+@pytest.mark.parametrize("value", [pytest.param("--side", id="path"), pytest.param("--side[extra]", id="extras")])
+def test_parse_specifier_for_install_keeps_an_existing_editable_dash_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    (tmp_path / "--side").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    assert parse_specifier_for_install("pycowsay", ["--edit", value]) == ("pycowsay", ["--editable", value])
 
 
 @pytest.mark.parametrize(
@@ -782,6 +1548,33 @@ def test_wheel_project_name(
     make_wheel: Callable[[dict[str, str]], Path], entries: dict[str, str], expected: str | None
 ) -> None:
     assert wheel_project_name(f"{make_wheel(entries)}[extra]") == expected
+
+
+def test_wheel_project_name_rejects_other_distribution(make_wheel: Callable[[dict[str, str]], Path]) -> None:
+    wheel: Final[Path] = make_wheel({"notes-1.dist-info/METADATA": "Name: notes\n"})
+    with pytest.raises(PipxError, match=r"wheel filename specifies 'foo-bar-x'"):
+        wheel_project_name(str(wheel))
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("sample @ https://example.org/Sample%5FTool-1-py3-none-any.whl?download=1", id="named-url"),
+        pytest.param("https://example.org/Sample_Tool-1-py3-none-any.whl#sha256=abcd", id="url-fragment"),
+        pytest.param("file:///wheels/Sample_Tool-1-py3-none-any.whl", id="file-url"),
+        pytest.param('https://example.org/Sample_Tool-1-py3-none-any.whl; python_version >= "3"', id="url-marker"),
+        pytest.param("https://example.org/Sample_Tool-1-py3-none-any.whl/", id="trailing-slash"),
+        pytest.param("https://example.org/files%2FSample_Tool-1-py3-none-any.whl%2F", id="encoded-separators"),
+    ],
+)
+def test_wheel_source_name_checks_the_requested_filename(spec: str) -> None:
+    with pytest.raises(PipxError, match=r"wheel filename specifies 'sample-tool'"):
+        validate_wheel_source_name(spec, "notes")
+
+
+def test_wheel_source_name_reports_invalid_wheel_filename() -> None:
+    with pytest.raises(PipxError, match="Invalid wheel filename"):
+        validate_wheel_source_name("https://example.org/archive.whl", "sample")
 
 
 def test_wheel_project_name_not_a_zip(tmp_path: Path) -> None:

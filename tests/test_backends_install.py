@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 from typing import TYPE_CHECKING, Final
 
 import pytest
+from packaging.version import Version
 
-from harness import run_pipx_cli
+from harness import run_pipx_cli, write_wheel
+from pipx.backends.uv import resolve_uv_binary
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,6 +40,64 @@ def test_uv_backend_install_index_url_beats_uv_default_index(
     assert run_pipx_cli(["install", "pycowsay", "--backend", "uv", "--index-url", pipx_local_pypiserver]) == 0
 
 
+@_REQUIRES_UV
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_backend_install_reads_config_from_explicit_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory: Final[Path] = tmp_path / "project folder"
+    index: Final[Path] = directory / "simple"
+    wheel: Final[Path] = write_wheel(index / "mytool", "mytool", "1.0")
+    wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    (directory / "pyproject.toml").write_text('[project]\nname = "config-test"\nversion = "1"\n', encoding="utf-8")
+    (directory / "uv.toml").write_text(f'[[index]]\nurl = "{index.as_uri()}"\ndefault = true\n', encoding="utf-8")
+    for variable in ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    assert not run_pipx_cli(["install", "--backend", "uv", "mytool", f'--pip-args=--directory="{directory}"'])
+
+    assert PipxMetadata(CTX.venvs / "mytool").main_package.package_version == "1.0"
+
+
+@_REQUIRES_UV
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_uses_a_bare_directory_index_from_the_calling_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "shelf" / "mytool", "mytool", "1.0")
+    wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UV_DEFAULT_INDEX", "shelf")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    assert not run_pipx_cli(["install", "--backend", "uv", "mytool"])
+    assert PipxMetadata(CTX.venvs / "mytool").main_package.package_version == "1.0"
+
+
+@pytest.fixture
+def uv_supports_named_indexes() -> None:
+    if Version(subprocess.check_output([resolve_uv_binary(), "--version"], text=True).split()[1]) < Version("0.12.5"):
+        pytest.skip("uv added index selection by name in 0.12.5")
+
+
+@_REQUIRES_UV
+@pytest.mark.usefixtures("pipx_temp_env", "uv_supports_named_indexes")
+def test_uv_installs_from_a_configured_index_selected_by_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    index: Final[Path] = tmp_path / "simple"
+    wheel: Final[Path] = write_wheel(index / "mytool", "mytool", "1.0")
+    wheel.with_name("index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>', encoding="utf-8")
+    config: Final[Path] = tmp_path / "uv.toml"
+    config.write_text(f'[[index]]\nname = "shelf"\nurl = "{index.as_uri()}"\nexplicit = true\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UV_CONFIG_FILE", "uv.toml")
+    monkeypatch.setenv("UV_DEFAULT_INDEX", "shelf")
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    assert not run_pipx_cli(["install", "--backend", "uv", "mytool"])
+    assert PipxMetadata(CTX.venvs / "mytool").main_package.package_version == "1.0"
+
+
 @pytest.fixture
 def uv_installed_pycowsay(
     pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
@@ -44,6 +106,22 @@ def uv_installed_pycowsay(
     exit_code: Final[int] = run_pipx_cli(["install", "pycowsay", "--backend", "uv", "--python", sys.executable])
     assert exit_code == 0, capsys.readouterr().err
     return CTX.venvs / "pycowsay" / "pipx_metadata.json"
+
+
+@_REQUIRES_UV
+@pytest.mark.parametrize("form", [pytest.param("path", id="path"), pytest.param("url", id="file-url")])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uv_backend_refuses_a_local_wheel_under_a_hash_in_the_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], form: str
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path / "release #1", "demo", "1.0")
+
+    spec: Final[str] = {"path": str(wheel), "url": wheel.as_uri()}[form]
+    assert run_pipx_cli(["install", "--backend", "uv", spec]) == 1
+
+    error: Final[str] = " ".join(capsys.readouterr().err.split())
+    assert ("Use --backend pip." in error, (CTX.venvs / "demo").exists()) == (True, False)
+    assert not run_pipx_cli(["install", "--backend", "pip", spec])
 
 
 @_REQUIRES_UV

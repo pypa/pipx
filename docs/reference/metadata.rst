@@ -3,20 +3,23 @@
 ##################
 
 pipx has no user configuration file. You configure it only through :doc:`environment variables
-<environment-variables>`. The only per-installation state pipx keeps is a metadata file inside each managed virtual
-environment.
+<environment-variables>`. Each managed environment has an installation record.
 
 Every environment under ``$PIPX_HOME/venvs/<environment>/`` holds a ``pipx_metadata.json`` file. pipx writes it after
-each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uninstall``, and the rest. Treat it as
-pipx-owned; pipx rewrites it atomically and may change its shape between versions. pipx puts the file back after each
-installer run, including ``pipx runpip``, so a wheel's data file of the same name cannot replace it.
+each operation and reads it to drive ``list``, ``upgrade``, ``reinstall``, ``uninstall``, and the rest. pipx rewrites it atomically and may
+change its shape between versions. During installer runs, including ``pipx runpip``, pipx keeps a private copy outside the
+environment. An interrupted installer leaves that copy available for recovery. Reinstalling or updating an existing
+environment requires a readable record. If the record is lost, uninstall and install the package with its original
+source and options. An older, interrupted pipx install can leave a record whose origin pipx cannot verify. It needs the
+same manual recovery.
 
-pipx masks passwords and tokens in URLs it prints or logs, but keeps ``package_or_url`` and ``pip_args`` here as given,
+pipx masks passwords and tokens in URLs it prints or logs, but keeps credentials in ``package_or_url``, ``pip_args`` and
+``preinstall_packages`` here as given,
 since ``reinstall`` and ``upgrade`` need them. Those credentials stay in plain text in this file and in the ``pipx list
 --json`` snapshot, so prefer a keyring or a ``.netrc`` file over credentials embedded in a URL. pipx writes the file
 readable by its owner only, whatever the umask; for a ``--global`` environment that owner is root.
 
-The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrates older files forward on read.
+The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrates older files forward on read.
 
 ******************
  Top-level fields
@@ -29,7 +32,7 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
     - - Field
       - Meaning
     - - ``pipx_metadata_version``
-      - Schema version string, currently ``"0.12"``.
+      - Schema version string, currently ``"0.13"``.
     - - ``environment``
       - The environment (venv) name, or ``null``.
     - - ``main_package``
@@ -68,17 +71,19 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
     - - ``package_or_url``
       - The install source as given: a package name, path, or URL.
     - - ``package_version``
-      - Resolved installed version.
+      - Resolved installed version. For an inline script, pipx derives the version from the script contents and an
+        owner-only key in ``PIPX_HOME/.script-key``. Keep the key when migrating a pipx home to preserve script versions.
     - - ``pip_args``
       - Arguments forwarded to the backend at install time, replayed by later ``upgrade`` and ``reinstall`` runs. pipx
         reads them as `pip <https://pip.pypa.io>`_ does and stores each option under its full name, so it stores a
         clustered ``-qf wheels`` as ``-q -f wheels`` and an abbreviated ``--find-l wheels`` as ``--find-links wheels``.
         It stores a relative path given to a pip option, such as ``--cert ca.pem`` or ``--find-links wheels``, as an
-        absolute path, and resolves a relative one already on file against the environment's directory.
+        absolute path, and resolves a relative one already on file against the environment's directory. When a command drops
+        an editable install option, it drops that option's value too.
 
         Options naming a one-shot input or an output location (``-r``/``--requirement``,
         ``--requirements-from-script``, ``--group``, ``--report``, ``--log``, ``--log-file``, ``--local-log``,
-        ``--cache-dir``, ``-t``/``--target``, ``--prefix``, ``--root`` and ``--src``) apply only to the command they
+        ``--cache-dir``, ``-t``/``--target``, ``--prefix``, ``--root``, ``--user`` and ``--src``) apply only to the command they
         were given on, so pipx neither stores nor replays them. An abbreviation the current pip finds ambiguous but an
         older pip reads as one of these, such as ``--requirem`` before pip added ``--requirements-from-script``, counts
         as that option, and one that could name a source option goes through the replay check below. An abbreviation
@@ -89,9 +94,19 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
         ``-c``/``--constraint``, ``--build-constraint``, ``--cert``, ``--client-cert``, `uv
         <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
         ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
-        path another account could change, because it or a directory above it is writable by others or owned by another
-        user. The record stays as it is; passing the options again with ``--pip-args`` uses them for that run. ``pipx
-        list --outdated`` reports such an environment as failed rather than checking it against that path.
+        path that another account can change. pipx checks the path and its parents for group or world write permission
+        and ownership by someone other than you or root. On Linux, group write permission is allowed when the group is
+        named after you, is your primary group and has no other member, as the per-user groups of Debian and Ubuntu do.
+        pipx only trusts that list when ``/etc/nsswitch.conf`` lists only ``files`` or ``systemd`` for ``passwd``,
+        ``group`` and, when set, ``initgroups``, since a directory service such as LDAP can add members it cannot see,
+        and it refuses an entry with an access control list. pipx also asks the system's own group lookup which groups
+        every other account gets at login, and refuses the group when any of them gets it, when another account's name
+        is not valid UTF-8, or when the locale encoding is not UTF-8 and an account name is not ASCII. That lookup
+        includes members systemd adds, except while the systemd user database service is down: glibc then reports
+        success without them. A group password set with ``gpasswd`` lets other accounts join the group, so do not set
+        one on your own group. A sticky directory can protect an existing entry you or root own. Commands that accept
+        ``--pip-args`` can take those options again for a single run. ``pipx list --outdated`` reports the environment
+        as failed when a recorded source fails these checks.
     - - ``include_dependencies``
       - Whether pipx exposes apps and man pages from all dependencies.
     - - ``include_resources_from``
@@ -120,6 +135,14 @@ The current schema version is ``0.12`` (``pipx_metadata_version``). pipx migrate
       - Suffix appended to the environment and executable names, or empty.
     - - ``pinned``
       - Whether the package is pinned against upgrades.
+    - - ``preinstall_packages``
+      - Requirements given to ``pipx install --preinstall``, in the order given. ``reinstall``, ``reinstall-all``,
+        ``repair``, ``interpreter upgrade``, ``install-all``, and ``manifest sync`` replay them before installing the main package.
+        Use a built wheel at its canonical path for a local source that must be replayed. On POSIX, replay stops
+        if another account can change the wheel. Records written before pipx tracked preinstalls can omit this field.
+        Before rebuilding an unlocked environment with a missing field, run ``pipx list --json`` and set
+        ``main_package.preinstall_packages`` in the snapshot to the original requirements. Use ``[]`` if the install had
+        no preinstalls. Restore the snapshot with ``pipx install-all --force``.
 
 .. note::
 

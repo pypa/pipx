@@ -32,7 +32,7 @@ from flit_core.wheel import make_wheel_in
 
 import pipx
 from harness import PACKAGE_CACHE_DIR_NAME, WIN, MakePylock, app_name, run_pipx_cli, write_import_probe
-from pipx import paths, shared_libs, standalone_python, venv
+from pipx import package_specifier, paths, shared_libs, standalone_python, venv
 from pipx.backends import pip, uv
 from pipx.backends.registry import get_backend
 from pipx.backends.uv import find_uv_binary, uv_meets_minimum_version
@@ -43,6 +43,7 @@ from pipx.venv import reset_backend_override_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from types import FrameType
 
     from pytest_mock import MockerFixture
 
@@ -73,12 +74,23 @@ def signal_handlers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         lambda unraisable: None if issubclass(unraisable.exc_type, KeyboardInterrupt) else report(unraisable),
     )
     # an interrupted pipx ignores further signals, so each test starts from Python's default handlers
-    numbers = (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM))
+    numbers = {
+        signal.SIGINT,
+        signal.SIGTERM,
+        getattr(signal, "SIGHUP", signal.SIGTERM),
+        getattr(signal, "SIGQUIT", signal.SIGTERM),
+    }
     previous = {number: signal.getsignal(number) for number in numbers}
     signal.signal(signal.SIGINT, signal.default_int_handler)
+    if hasattr(signal, "SIGQUIT"):
+        signal.signal(signal.SIGQUIT, _unexpected_sigquit)
     yield
     for number, handler in previous.items():
         signal.signal(number, handler)
+
+
+def _unexpected_sigquit(_number: int, _frame: FrameType | None) -> None:
+    pytest.fail("SIGQUIT reached the fallback instead of the pipx signal handler.")
 
 
 @pytest.fixture
@@ -339,6 +351,22 @@ def _backend_test_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
     uv._run_uv_version.cache_clear()  # ruff:ignore[private-member-access]  # simplint: ignore[module-attribute-import]  # cache reset
     get_backend.cache_clear()
     reset_backend_override_warnings()
+
+
+@pytest.fixture(autouse=True)
+def _shared_primary_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    # tests make a folder group-writable to mean another account can change it, which a developer's own per-user group
+    # would otherwise contradict; tests of that group opt out by patching pwd.getpwall again
+    package_specifier._another_login_gets.cache_clear()  # ruff:ignore[private-member-access]  # simplint: ignore[module-attribute-import]  # cache reset
+    if WIN:
+        return
+    import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    accounts: Final[list[pwd.struct_passwd]] = [
+        *pwd.getpwall(),
+        pwd.struct_passwd(("other", "x", os.geteuid() + 1, os.getegid(), "", "/", "/bin/sh")),
+    ]
+    monkeypatch.setattr(pwd, "getpwall", lambda: accounts)
 
 
 @pytest.fixture(autouse=True)

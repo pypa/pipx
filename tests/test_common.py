@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import zipfile
@@ -10,12 +11,14 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, WIN, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, run_pipx_cli
 from pipx.commands import common
 from pipx.commands.common import (
     add_suffix,
     expose_resources_globally,
     get_exposed_paths_for_package,
+    get_venv_summary,
+    is_venv_resource_path,
     package_name_from_spec,
     remove_stale_venv_resources,
     reuse_resource_dir_scans,
@@ -24,6 +27,7 @@ from pipx.constants import MACOS
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
+from pipx.resource_copies import copy_source, publish_copy
 from pipx.util import PipxError
 from pipx.venv import Venv
 
@@ -42,6 +46,33 @@ def test_get_exposed_paths_ignores_recursive_symlink(tmp_path: Path) -> None:
     (loop := local_resource_dir / "recursiveexample").symlink_to("recursiveexample")
 
     assert loop not in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
+
+
+@pytest.mark.parametrize(
+    ("force", "original", "expected"),
+    [
+        pytest.param(False, "old/demo", "old/demo", id="preserve-missing"),
+        pytest.param(False, "bin/demo", "bin/demo", id="preserve-cyclic"),
+        pytest.param(True, "old/demo", "new/demo", id="replace-missing"),
+        pytest.param(True, "bin/demo", "new/demo", id="replace-cyclic"),
+    ],
+)
+@SKIP_IF_WINDOWS
+def test_expose_respects_the_owner_of_a_dangling_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, force: bool, original: str, expected: str
+) -> None:
+    app: Final[Path] = tmp_path / "new" / "demo"
+    app.parent.mkdir()
+    app.touch()
+    link: Final[Path] = tmp_path / "bin" / "demo"
+    link.parent.mkdir()
+    link.symlink_to(tmp_path / original)
+    link_owner: Final[int] = link.lstat().st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: link_owner + 1)
+
+    expose_resources_globally("app", link.parent, [app], force=force)
+
+    assert link.readlink() == tmp_path / expected
 
 
 @SKIP_IF_WINDOWS
@@ -150,6 +181,24 @@ def test_expose_refuses_name_leading_out_of_resource_dir(
 
 
 @pytest.mark.parametrize(
+    ("resource", "suffix"),
+    [
+        pytest.param("bin/demo\u200b", "", id="app-with-zero-width-space"),
+        pytest.param("bin/demo", "\u200b", id="suffix-with-zero-width-space"),
+    ],
+)
+def test_expose_refuses_name_with_control_characters(tmp_path: Path, resource: str, suffix: str) -> None:
+    (resource_path := tmp_path / "venv" / resource).parent.mkdir(parents=True)
+    resource_path.touch()
+    (local_resource_dir := tmp_path / "local" / "bin").mkdir(parents=True)
+
+    with pytest.raises(PipxError, match=r"^Refusing to expose") as error:
+        expose_resources_globally("app", local_resource_dir, [resource_path], force=True, suffix=suffix)
+
+    assert ("\u200b" in str(error.value), list(local_resource_dir.iterdir())) == (False, [])
+
+
+@pytest.mark.parametrize(
     ("resource", "suffix", "module"),
     [
         pytest.param("bin/enum.py", "", "enum", id="source-module"),
@@ -158,6 +207,16 @@ def test_expose_refuses_name_leading_out_of_resource_dir(
         pytest.param("bin/re", ".py", "re", id="suffix-makes-module"),
         pytest.param("bin/pipx.py", "", "pipx", id="pipx-module"),
         pytest.param("bin/pipx/__init__.py", "", "pipx", id="pipx-package"),
+        pytest.param("bin/_sysconfigdata_test.py", "", "_sysconfigdata_test", id="platform-sysconfig-module"),
+        pytest.param("bin/_sysconfigdata_test/__init__.py", "", "_sysconfigdata_test", id="platform-sysconfig-package"),
+        pytest.param("bin/_ssl.abi3t-x86_64-linux-gnu.so", "", "_ssl", id="stable-posix-extension"),
+        pytest.param("bin/_ssl_d.cp314t-win_arm64.pyd", "", "_ssl", id="tagged-windows-debug-extension"),
+        pytest.param("bin/_ssl.cp311-mingw_x86_64_ucrt.pyd", "", "_ssl", id="legacy-mingw-extension"),
+        pytest.param("bin/_ssl.cp314-mingw_x86_64_ucrt_gnu.pyd", "", "_ssl", id="mingw-extension"),
+        pytest.param("bin/_ssl_d.pyd", "", "_ssl", id="untagged-windows-debug-extension"),
+        pytest.param("bin/asyncore.py", "", "asyncore", id="python-3.11-module"),
+        pytest.param("bin/annotationlib.py", "", "annotationlib", id="python-3.14-module"),
+        pytest.param("bin/_sha2.cpython-313-x86_64-linux-gnu.so", "", "_sha2", id="tagged-posix-extension"),
     ],
 )
 def test_expose_refuses_app_named_like_shadowed_module(
@@ -173,11 +232,177 @@ def test_expose_refuses_app_named_like_shadowed_module(
     assert (list((tmp_path / "local").iterdir()), f"in place of the {module} module." in caplog.text) == ([], True)
 
 
+def test_expose_refuses_windows_app_with_case_insensitive_suffix(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    (resource_path := tmp_path / "venv" / "_ssl.CP314-WIN_ARM64.PYD").parent.mkdir()
+    resource_path.touch()
+    (local_resource_dir := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_resource_dir, [resource_path], force=False)
+
+    assert (list(local_resource_dir.iterdir()), "in place of the _ssl module." in caplog.text) == ([], True)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("python3.15._pth", id="path-file"),
+        pytest.param("PYTHON313._PTH", id="path-file-upper-case"),
+        pytest.param("pyvenv.cfg", id="venv-config"),
+        pytest.param("pybuilddir.txt", id="build-directory-marker"),
+        pytest.param("lib", id="library-directory"),
+    ],
+)
+def test_expose_refuses_app_named_like_interpreter_configuration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    (app_path := tmp_path / "venv" / "bin" / name).parent.mkdir(parents=True)
+    app_path.write_text("")
+    (tmp_path / "local").mkdir()
+
+    expose_resources_globally("app", tmp_path / "local", [app_path], force=False)
+
+    assert (list((tmp_path / "local").iterdir()), f"Not exposing {name}:" in caplog.text) == ([], True)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("owner", "present"),
+    [
+        pytest.param("app", False, id="owned"),
+        pytest.param("other", True, id="different-app"),
+    ],
+)
+def test_expose_removes_only_the_refused_apps_link(tmp_path: Path, owner: str, *, present: bool) -> None:
+    source: Final[Path] = tmp_path / "app" / "pybuilddir.txt"
+    source.parent.mkdir()
+    source.touch()
+    (bin_dir := tmp_path / "bin").mkdir()
+    destination: Final[Path] = bin_dir / source.name
+    destination.symlink_to(tmp_path / owner / source.name)
+
+    expose_resources_globally("app", bin_dir, [source], force=True)
+
+    assert (destination.is_symlink(), source.is_file()) == (present, True)
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(False, id="source-name"),
+        pytest.param(True, marks=SKIP_IF_WINDOWS, id="resolved-copy-name"),
+    ]
+)
+def refused_copy_app(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    if request.param:
+        (alias := source.with_name("alias")).symlink_to(source)
+        return alias
+    return source
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_expose_removes_refused_recorded_copy(tmp_path: Path, refused_copy_app: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (bin_dir := tmp_path / "bin").mkdir()
+    source: Final[Path] = refused_copy_app.resolve()
+    assert publish_copy(refused_copy_app, source, bin_dir / source.name, replace=False)
+
+    expose_resources_globally("app", bin_dir, [refused_copy_app], force=False)
+
+    assert (list(bin_dir.iterdir()), source.is_file()) == ([], True)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_switch_to_symlinks_removes_refused_copy_under_resolved_name(tmp_path: Path) -> None:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    (app := source.with_name("alias")).symlink_to(source)
+    (bin_dir := tmp_path / "bin").mkdir()
+    assert publish_copy(app, source, bin_dir / source.name, replace=False)
+
+    expose_resources_globally("app", bin_dir, [app], force=False)
+
+    assert ([path.name for path in bin_dir.iterdir()], (bin_dir / "alias").readlink()) == (["alias"], app)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_expose_removes_refused_copy_under_former_name(tmp_path: Path) -> None:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    (bin_dir := tmp_path / "bin").mkdir()
+    assert publish_copy(source, source, bin_dir / "pyvenv.cfg", replace=False)
+
+    expose_resources_globally("app", bin_dir, [source], force=False)
+
+    assert list(bin_dir.iterdir()) == []
+
+
+def test_expose_keeps_unrecorded_copy_of_refused_app(tmp_path: Path) -> None:
+    (source := tmp_path / "source" / "pybuilddir.txt").parent.mkdir()
+    source.touch()
+    (bin_dir := tmp_path / "bin").mkdir()
+    (bin_dir / source.name).touch()
+
+    expose_resources_globally("app", bin_dir, [source], force=True)
+
+    assert (bin_dir / source.name).is_file()
+
+
+@SKIP_IF_WINDOWS
+def test_refused_interpreter_config_app_keeps_shebang(tmp_path: Path) -> None:
+    (app := tmp_path / "source" / "lib").parent.mkdir()
+    app.write_text("#!/usr/bin/python3\n", encoding="utf-8")
+    (local_bin := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_bin, [app], force=False)
+
+    assert (app.read_text(encoding="utf-8"), list(local_bin.iterdir())) == ("#!/usr/bin/python3\n", [])
+
+
+@SKIP_IF_WINDOWS
+def test_expose_refuses_interpreter_config_under_the_copy_name(
+    tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "source" / "pyvenv.cfg").parent.mkdir()
+    source.touch()
+    (app := source.parent / "app").symlink_to(source)
+
+    expose_resources_globally("app", tmp_path / "bin", [app], force=False)
+
+    assert (list((tmp_path / "bin").iterdir()), "Not exposing pyvenv.cfg:" in caplog.text) == ([], True)
+
+
+def test_expose_refuses_windows_alias_of_interpreter_configuration(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    (app_path := tmp_path / "venv" / "lib").parent.mkdir()
+    app_path.touch()
+    (local_bin := tmp_path / "bin").mkdir()
+
+    expose_resources_globally("app", local_bin, [app_path], force=False, suffix=".")
+
+    assert (list(local_bin.iterdir()), "Not exposing lib.:" in caplog.text) == ([], True)
+
+
 @pytest.mark.parametrize(
     ("resource_type", "resource", "source", "exposed"),
     [
         pytest.param("app", "bin/enum", "bin/enum", "enum", id="app-without-module-suffix"),
         pytest.param("app", "bin/enum_tool.py", "bin/enum_tool.py", "enum_tool.py", id="app-not-a-stdlib-module"),
+        pytest.param("app", "bin/enum.tool.py", "bin/enum.tool.py", "enum.tool.py", id="dotted-app-name"),
+        pytest.param(
+            "app",
+            "bin/_sysconfigdata_test.tool.py",
+            "bin/_sysconfigdata_test.tool.py",
+            "_sysconfigdata_test.tool.py",
+            id="dotted-sysconfig-app-name",
+        ),
         pytest.param("app", "bin/tools/__init__.py", "bin/tools", "tools", id="directory-not-a-stdlib-module"),
         pytest.param("man", "share/man/man1/re.py", "share/man/man1/re.py", "man1/re.py", id="man-page"),
     ],
@@ -204,6 +429,66 @@ def test_expose_force_keeps_directory_in_place_of_app(tmp_path: Path) -> None:
         [kept.parent],
         True,
     )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_expose_copies_when_directory_refuses_symlinks(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
+    mocker.patch.object(Path, "symlink_to", autospec=True, side_effect=PermissionError)
+    (source := tmp_path / "source" / "example").parent.mkdir()
+    source.write_bytes(b"original")
+    directory: Final[Path] = tmp_path / "commands"
+
+    assert not expose_resources_globally("app", directory, [source], force=False)
+
+    destination: Final[Path] = directory / "example"
+    assert (destination.is_symlink(), destination.read_bytes(), copy_source(destination)) == (
+        False,
+        b"original",
+        source.resolve(),
+    )
+
+
+def test_missing_app_source_cannot_claim_existing_link(tmp_path: Path, exposed_symlink: Path) -> None:
+    previous: Final[Path] = exposed_symlink.readlink()
+
+    assert expose_resources_globally("app", exposed_symlink.parent, [tmp_path / exposed_symlink.name], force=False) == [
+        exposed_symlink
+    ]
+
+    assert exposed_symlink.readlink() == previous
+
+
+@pytest.mark.parametrize("operation", ["symlink_to", "replace"])
+def test_expose_keeps_previous_link_when_replacement_fails(
+    tmp_path: Path, exposed_symlink: Path, mocker: MockerFixture, operation: str
+) -> None:
+    (source := tmp_path / exposed_symlink.name).touch()
+    previous: Final[Path] = exposed_symlink.readlink()
+    mocker.patch.object(Path, operation, autospec=True, side_effect=PermissionError("publishing failed"))
+
+    with pytest.raises(PermissionError, match="publishing failed"):
+        expose_resources_globally("app", exposed_symlink.parent, [source], force=True)
+
+    assert (exposed_symlink.readlink(), list(exposed_symlink.parent.iterdir())) == (previous, [exposed_symlink])
+
+
+def test_expose_replaces_existing_link(tmp_path: Path, exposed_symlink: Path) -> None:
+    (source := tmp_path / exposed_symlink.name).touch()
+
+    assert expose_resources_globally("app", exposed_symlink.parent, [source], force=True) == []
+
+    assert exposed_symlink.samefile(source)
+
+
+@pytest.fixture
+def exposed_symlink(tmp_path: Path) -> Path:
+    (bin_dir := tmp_path / "bin").mkdir()
+    if not common.can_symlink(bin_dir):
+        pytest.skip("this directory does not allow symlinks")
+    (previous := tmp_path / "previous").touch()
+    (exposed := bin_dir / "app").symlink_to(previous)
+    return exposed
 
 
 @SKIP_IF_WINDOWS
@@ -378,19 +663,84 @@ def test_get_exposed_paths_ignores_foreign_binary(tmp_path: Path, mocker: Mocker
 
 
 @pytest.mark.parametrize(
-    ("shebang_dir_name", "owned"),
-    [pytest.param("venv_bin", True, id="shebang-into-venv"), pytest.param("other", False, id="shebang-elsewhere")],
+    "interpreter",
+    [
+        pytest.param(r"\\files.invalid\share\python.exe", id="unc"),
+        pytest.param("//files.invalid/share/python.exe", id="unc-forward-slashes"),
+        pytest.param(r"\\?\UNC\files.invalid\share\python.exe", id="extended-unc"),
+        pytest.param("C:/elsewhere/python.exe", id="drive-letter"),
+    ],
 )
-def test_get_exposed_paths_matches_copied_launcher(
-    tmp_path: Path, mocker: MockerFixture, shebang_dir_name: str, owned: bool
+def test_get_exposed_paths_does_not_stat_windows_shebang(
+    tmp_path: Path, mocker: MockerFixture, interpreter: str
 ) -> None:
+    mocker.patch.object(common, "WINDOWS", True)
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    directory_id = mocker.patch.object(common, "_directory_id", autospec=True, return_value=(0, 0))
     (venv_resource_path := tmp_path / "venv_bin").mkdir()
     (local_resource_dir := tmp_path / "bin").mkdir()
-    (tmp_path / "other").mkdir()
-    (launcher := local_resource_dir / "myapp").write_text(f"#!{tmp_path / shebang_dir_name / 'python'}\n")
+    (local_resource_dir / "tool").write_text(f"#!{interpreter}\n")
 
-    assert (launcher in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)) is owned
+    assert get_exposed_paths_for_package(venv_resource_path, local_resource_dir) == set()
+    directory_id.assert_not_called()
+
+
+@pytest.fixture(params=[True, False], ids=["published", "manual-copy"])
+def exposed_copy(
+    request: pytest.FixtureRequest, pipx_temp_env: None, tmp_path: Path, mocker: MockerFixture
+) -> tuple[Path, bool]:
+    del pipx_temp_env
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "venv_bin" / "tool").parent.mkdir()
+    source.write_text("hello", encoding="utf-8")
+    (exposed := tmp_path / "bin").mkdir()
+    if request.param:
+        expose_resources_globally("app", exposed, [source], force=False)
+    else:
+        (exposed / source.name).write_text("hello", encoding="utf-8")
+    return exposed / source.name, bool(request.param)
+
+
+def test_get_exposed_paths_requires_copy_receipt(exposed_copy: tuple[Path, bool]) -> None:
+    destination, published = exposed_copy
+
+    assert (
+        destination in get_exposed_paths_for_package(destination.parent.parent / "venv_bin", destination.parent)
+    ) is published
+
+
+@SKIP_IF_WINDOWS
+def test_get_exposed_paths_matches_dangling_link_to_missing_venv_dir(tmp_path: Path) -> None:
+    venv_bin: Final[Path] = tmp_path / "home" / "venvs" / "pycowsay" / "bin"
+    (local_bin := tmp_path / "bin").mkdir()
+    (exposed := local_bin / "pycowsay").symlink_to(venv_bin / "pycowsay")
+
+    assert exposed in get_exposed_paths_for_package(venv_bin, local_bin)
+
+
+@SKIP_IF_WINDOWS
+def test_get_exposed_paths_matches_dangling_link_under_symlinked_home(tmp_path: Path) -> None:
+    (real_root := tmp_path / "real-home").mkdir()
+    (home := tmp_path / "home-link").symlink_to(real_root, target_is_directory=True)
+    venv_bin: Final[Path] = home / "venvs" / "pycowsay" / "bin"
+    (local_bin := tmp_path / "bin").mkdir()
+    (exposed := local_bin / "pycowsay").symlink_to(real_root / "venvs" / "pycowsay" / "bin" / "pycowsay")
+
+    assert exposed in get_exposed_paths_for_package(venv_bin, local_bin)
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_copied_resource_drops_special_mode_bits(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "man1" / "example.1").parent.mkdir()
+    source.write_text("manual page", encoding="utf-8")
+    source.chmod(0o6755)
+    exposed: Final[Path] = tmp_path / "man"
+
+    assert not expose_resources_globally("man", exposed, [source], force=False)
+
+    assert stat.S_IMODE((exposed / "man1" / source.name).stat().st_mode) == 0o755
 
 
 @SKIP_IF_WINDOWS
@@ -412,47 +762,6 @@ def test_get_exposed_paths_ignores_symlink_into_removed_dir(tmp_path: Path) -> N
     assert get_exposed_paths_for_package(venv_resource_path, local_resource_dir) == set()
 
 
-def test_get_exposed_paths_matches_copied_launcher_with_quoted_interpreter(
-    tmp_path: Path, mocker: MockerFixture
-) -> None:
-    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
-    (venv_resource_path := tmp_path / "venv bin").mkdir()
-    (local_resource_dir := tmp_path / "bin").mkdir()
-    (launcher := local_resource_dir / "myapp").write_text(f'#!"{venv_resource_path / "python"}" -E\n')
-
-    assert get_exposed_paths_for_package(venv_resource_path, local_resource_dir) == {launcher}
-
-
-# pip and uv start a launcher this way when the interpreter path is too long for a shebang or holds a space
-@pytest.mark.parametrize(
-    ("exec_line", "owned"),
-    [
-        pytest.param(
-            "'''exec' {python} \"$0\" \"$@\"",
-            True,
-            id="pip-unquoted",
-            # sh reads a backslash outside quotes as an escape, so an unquoted Windows path cannot round-trip
-            marks=pytest.mark.skipif(WIN, reason="pip and uv write the sh trampoline only on POSIX"),
-        ),
-        pytest.param('\'\'\'exec\' "{python}" "$0" "$@"', True, id="pip-double-quoted"),
-        pytest.param("'''exec' '{python}' \"$0\" \"$@\"", True, id="uv-single-quoted"),
-        pytest.param("'''exec' '{python}", False, id="unbalanced-quote"),
-        pytest.param("'''exec' ", False, id="no-interpreter"),
-    ],
-)
-def test_get_exposed_paths_matches_copied_launcher_with_sh_trampoline(
-    tmp_path: Path, mocker: MockerFixture, exec_line: str, owned: bool
-) -> None:
-    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
-    (venv_resource_path := tmp_path / "venv_bin").mkdir()
-    (local_resource_dir := tmp_path / "bin").mkdir()
-    (launcher := local_resource_dir / "myapp").write_text(
-        f"#!/bin/sh\n{exec_line.format(python=venv_resource_path / 'python')}\n' '''\n"
-    )
-
-    assert (launcher in get_exposed_paths_for_package(venv_resource_path, local_resource_dir)) is owned
-
-
 def test_get_exposed_paths_ignores_unreadable_copy(tmp_path: Path, mocker: MockerFixture) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     (venv_resource_path := tmp_path / "venv_bin").mkdir()
@@ -462,27 +771,19 @@ def test_get_exposed_paths_ignores_unreadable_copy(tmp_path: Path, mocker: Mocke
     assert get_exposed_paths_for_package(venv_resource_path, local_resource_dir) == set()
 
 
-def test_get_exposed_paths_matches_copy_by_recorded_source(tmp_path: Path, mocker: MockerFixture) -> None:
-    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
-    (source := tmp_path / "source" / "myapp.1").parent.mkdir()
-    source.write_text("page")
-    (local_resource_dir := tmp_path / "man1").mkdir()
-    (copy := local_resource_dir / "myapp.1").write_text("page")
-
-    assert get_exposed_paths_for_package(tmp_path / "missing", local_resource_dir, {"myapp.1": [source]}) == {copy}
-
-
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_reuse_resource_dir_scans_skips_copy_removed_after_scan(tmp_path: Path, mocker: MockerFixture) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
-    (venv_resource_path := tmp_path / "venv_man1").mkdir()
-    (venv_resource_path / "myapp.1").write_text("page")
-    (local_resource_dir := tmp_path / "man1").mkdir()
-    (copy := local_resource_dir / "myapp.1").write_text("page")
+    (source := tmp_path / "venv_man1" / "myapp.1").parent.mkdir()
+    source.write_text("page", encoding="utf-8")
+    local_resource_dir: Final[Path] = tmp_path / "man1"
+    expose_resources_globally("app", local_resource_dir, [source], force=False)
+    copy: Final[Path] = local_resource_dir / source.name
 
     with reuse_resource_dir_scans():
-        get_exposed_paths_for_package(tmp_path / "other_venv_man1", local_resource_dir)
+        assert get_exposed_paths_for_package(source.parent, local_resource_dir) == {copy}
         copy.unlink()
-        exposed: Final[set[Path]] = get_exposed_paths_for_package(venv_resource_path, local_resource_dir)
+        exposed: Final[set[Path]] = get_exposed_paths_for_package(source.parent, local_resource_dir)
 
     assert exposed == set()
 
@@ -504,6 +805,49 @@ def test_reuse_resource_dir_scans_skips_copy_removed_after_scan(tmp_path: Path, 
 def test_add_suffix(mocker: MockerFixture, name: str, windows: bool, expected: str) -> None:
     mocker.patch.object(common, "WINDOWS", windows)
     assert add_suffix(name, "@1") == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "windows", "exposed"),
+    [
+        pytest.param("json.py", True, False, id="windows-plain"),
+        pytest.param("json.py.", True, False, id="windows-trailing-dot"),
+        pytest.param("json.py ", True, False, id="windows-trailing-space"),
+        pytest.param("json.PY", True, False, id="windows-uppercase-suffix"),
+        pytest.param("json.py.", False, True, id="posix-trailing-dot", marks=SKIP_IF_WINDOWS),
+        pytest.param("demo.py.", True, True, id="windows-non-stdlib"),
+    ],
+)
+def test_expose_app_refuses_win32_trailing_dot_shadow(
+    mocker: MockerFixture, tmp_path: Path, name: str, windows: bool, exposed: bool
+) -> None:
+    mocker.patch.object(common, "WINDOWS", windows)
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (app_path := tmp_path / "venv_bin" / name).parent.mkdir()
+    app_path.write_text("", encoding="utf-8")
+
+    expose_resources_globally("app", tmp_path / "bin", [app_path], force=False)
+
+    assert any((tmp_path / "bin").glob("*")) is exposed
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("name", "copies"),
+    [pytest.param("example", ["example"], id="ordinary"), pytest.param("json.py", [], id="shadowed")],
+)
+def test_expose_checks_the_resolved_copy_name(
+    tmp_path: Path, mocker: MockerFixture, name: str, copies: list[str]
+) -> None:
+    mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
+    (source := tmp_path / "source" / name).parent.mkdir()
+    source.touch()
+    (alias := source.parent / "alias").symlink_to(source)
+    exposed: Final[Path] = tmp_path / "bin"
+
+    expose_resources_globally("app", exposed, [alias], force=False)
+
+    assert sorted(path.name for path in exposed.iterdir()) == copies
 
 
 _NAME_BY_BACKEND: Final[list[pytest.ParameterSet]] = [
@@ -664,16 +1008,55 @@ def test_expose_warns_when_renaming_app_named_before_last_dot(caplog: pytest.Log
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_copied_app_named_before_last_dot_is_removed(
-    mocker: MockerFixture, dotted_app_wheel: Path, command: list[str]
-) -> None:
+def test_unrecorded_legacy_copy_is_preserved(mocker: MockerFixture, dotted_app_wheel: Path, command: list[str]) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     assert not run_pipx_cli(["install", "--suffix=@1", str(dotted_app_wheel)])
     legacy: Final[Path] = (CTX.bin_dir / "tool.12@1").rename(CTX.bin_dir / "tool@1.12")
 
     assert not run_pipx_cli(command)
 
-    assert not legacy.exists()
+    assert legacy.is_file()
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        pytest.param(["uninstall", "pycowsay"], "Nothing to uninstall for pycowsay", id="uninstall"),
+        pytest.param(["reinstall", "pycowsay"], "Nothing to reinstall for pycowsay", id="reinstall"),
+        pytest.param(
+            ["inject", "pycowsay", "isort"], "Can't inject 'isort' into nonexistent Virtual Environment", id="inject"
+        ),
+        pytest.param(["uninject", "pycowsay", "isort"], "Virtual environment pycowsay does not exist.", id="uninject"),
+        pytest.param(["install", "pycowsay"], "Cannot install pycowsay:", id="install"),
+        pytest.param(["runpip", "pycowsay", "list"], "pipx has no venv for 'pycowsay'", id="runpip"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_command_reports_a_store_entry_that_is_not_a_directory(
+    command: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry: Final[Path] = CTX.venvs / "pycowsay"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text("keep me", encoding="utf-8")
+
+    assert run_pipx_cli(command) == 1
+
+    output = capsys.readouterr()
+    assert message in " ".join((output.out + output.err).split())
+    assert entry.read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_install_reports_a_dangling_store_link(capsys: pytest.CaptureFixture[str]) -> None:
+    entry: Final[Path] = CTX.venvs / "pycowsay"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.symlink_to(entry.with_name("gone"), target_is_directory=True)
+
+    assert run_pipx_cli(["install", "pycowsay"]) == 1
+
+    output = capsys.readouterr()
+    assert "Cannot install pycowsay:" in " ".join((output.out + output.err).split())
+    assert entry.is_symlink()
 
 
 @pytest.mark.parametrize(
@@ -742,3 +1125,130 @@ def test_copied_static_app_named_like_another_venvs_legacy_name_survives(
     assert not run_pipx_cli(command)
 
     assert (CTX.bin_dir / "runb.2").read_text(encoding="utf-8") == "echo static\n"
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        pytest.param("alias/venv/bin/tool", True, id="home-alias"),
+        pytest.param("home/venv/bin/tool", True, id="cache-linked-file"),
+        pytest.param("other/venv/bin/tool", False, id="different-home"),
+    ],
+)
+def test_venv_resource_path_checks_resolved_parent(tmp_path: Path, entry: str, expected: bool) -> None:
+    (bin_dir := tmp_path / "home" / "venv" / "bin").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(tmp_path / "home", target_is_directory=True)
+    (cache_file := tmp_path / "cache-file").touch()
+    (bin_dir / "tool").symlink_to(cache_file)
+
+    assert is_venv_resource_path(tmp_path / entry, bin_dir, bin_dir.parent) is expected
+
+
+def test_venv_resource_path_requires_absolute_entry(tmp_path: Path) -> None:
+    assert not is_venv_resource_path(Path("tool"), tmp_path, tmp_path.parent)
+
+
+def test_venv_resource_path_handles_resolution_error(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(Path, "resolve", autospec=True, side_effect=OSError("resolution failed"))
+
+    assert not is_venv_resource_path(tmp_path / "tool", tmp_path, tmp_path.parent)
+
+
+def test_venv_resource_directory_must_belong_to_environment(tmp_path: Path) -> None:
+    (venv_root := tmp_path / "venv").mkdir()
+    (outside := tmp_path / "other").mkdir()
+    (outside / "resource").touch()
+
+    assert not is_venv_resource_path(outside / "resource", outside, venv_root)
+
+
+@pytest.mark.parametrize(
+    ("make_interpreter", "expected"),
+    [
+        pytest.param(lambda: CTX.standalone_python_cachedir / "3.12" / "bin" / "python", True, id="cached-standalone"),
+        pytest.param(
+            lambda: CTX.home / "other" / ".." / "py" / "3.12" / "bin" / "python", True, id="unnormalized-standalone"
+        ),
+        pytest.param(lambda: CTX.home / "pyenv" / "3.12" / "bin" / "python", False, id="sibling-prefix-directory"),
+        pytest.param(lambda: CTX.standalone_python_cachedir, False, id="standalone-cache-root"),
+        pytest.param(lambda: CTX.standalone_python_cachedir / "3.12\x00" / "python", False, id="nul-byte-path"),
+        pytest.param(lambda: Path("py/3.12/bin/python"), False, id="relative-path"),
+        pytest.param(lambda: None, False, id="missing-source-interpreter"),
+    ],
+)
+def test_get_venv_summary_marks_only_standalone_interpreters(
+    monkeypatch: pytest.MonkeyPatch, make_interpreter: Callable[[], Path | None], *, expected: bool
+) -> None:
+    venv_dir: Final[Path] = _write_summary_venv(CTX.venvs / "demo", make_interpreter())
+    monkeypatch.chdir(CTX.home)
+
+    summary, problems = get_venv_summary(venv_dir)
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, expected)
+
+
+def _write_summary_venv(venv_dir: Path, source_interpreter: Path | None) -> Path:
+    venv: Final[Venv] = Venv(venv_dir)
+    venv.python_path.parent.mkdir(parents=True)
+    venv.python_path.touch()
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir, read=False)
+    metadata.main_package = replace(metadata.main_package, package="demo", package_or_url="demo", package_version="1.0")
+    metadata.python_version = "Python 3.12.0"
+    metadata.source_interpreter = source_interpreter
+    metadata.write()
+    return venv_dir
+
+
+@SKIP_IF_WINDOWS
+def test_get_venv_summary_marks_standalone_interpreter_under_symlinked_home(tmp_path: Path) -> None:
+    (real_home := tmp_path / "real-home").mkdir()
+    CTX.home.parent.mkdir(parents=True, exist_ok=True)
+    CTX.home.symlink_to(real_home, target_is_directory=True)
+    source: Final[Path] = CTX.standalone_python_cachedir / "3.12" / "bin" / "python"
+    source.parent.mkdir(parents=True)
+    source.touch()
+
+    summary, problems = get_venv_summary(_write_summary_venv(CTX.venvs / "demo", source))
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, True)
+
+
+@pytest.mark.parametrize("target", [pytest.param("python", id="loop"), pytest.param("../system-python", id="external")])
+@SKIP_IF_WINDOWS
+def test_get_venv_summary_omits_standalone_for_unusable_or_external_link(target: str) -> None:
+    cache: Final[Path] = CTX.standalone_python_cachedir
+    cache.mkdir(parents=True)
+    (cache.parent / "system-python").touch()
+    (source := cache / "python").symlink_to(target)
+
+    summary, problems = get_venv_summary(_write_summary_venv(CTX.venvs / "demo", source))
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "make_failing_path",
+    [
+        pytest.param(lambda interpreter: interpreter, id="source-interpreter"),
+        pytest.param(lambda _: CTX.standalone_python_cachedir, id="standalone-cache-dir"),
+    ],
+)
+def test_get_venv_summary_handles_standalone_resolution_error(
+    mocker: MockerFixture, make_failing_path: Callable[[Path], Path]
+) -> None:
+    interpreter: Final[Path] = CTX.standalone_python_cachedir / "3.12" / "bin" / "python"
+    venv_dir: Final[Path] = _write_summary_venv(CTX.venvs / "demo", interpreter)
+    failing_path: Final[Path] = make_failing_path(interpreter)
+    original_resolve = Path.resolve
+
+    def fail_for_target(path: Path, strict: bool = False) -> Path:
+        if path == failing_path:
+            raise OSError
+        return original_resolve(path, strict=strict)
+
+    mocker.patch.object(Path, "resolve", autospec=True, side_effect=fail_for_target)
+
+    summary, problems = get_venv_summary(venv_dir)
+
+    assert (problems.any_(), "(standalone)" in summary) == (False, False)

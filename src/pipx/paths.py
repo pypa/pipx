@@ -84,6 +84,7 @@ class _PathContext:
         self.make_local()
 
     def make_local(self) -> None:
+        self.is_global = False
         self._chosen = _ChosenDirs(
             home=OVERRIDE_PIPX_HOME or get_expanded_environ("PIPX_HOME"),
             bin_dir=OVERRIDE_PIPX_BIN_DIR or get_expanded_environ("PIPX_BIN_DIR"),
@@ -128,7 +129,7 @@ class _PathContext:
 
     @property
     def trash(self) -> Path:
-        # renaming into the trash has to stay on one filesystem, so it follows the venvs under the home
+        # Keeping the trash under the same home allows renames unless venvs is on a separate filesystem.
         return self.home / ".trash" if self._home_exists else self._default.trash
 
     @cached_property
@@ -152,6 +153,7 @@ class _PathContext:
         return self.home / "py"
 
     def make_global(self) -> None:
+        self.is_global = True
         self._chosen = _ChosenDirs(
             home=OVERRIDE_PIPX_GLOBAL_HOME or get_expanded_environ("PIPX_GLOBAL_HOME"),
             bin_dir=OVERRIDE_PIPX_GLOBAL_BIN_DIR or get_expanded_environ("PIPX_GLOBAL_BIN_DIR"),

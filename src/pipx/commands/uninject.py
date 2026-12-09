@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Final
 from packaging.utils import canonicalize_name
 
 from pipx.commands.common import (
-    drop_copies_claimed_elsewhere,
     drop_links_taken_over,
     exposed_app_names,
     get_expected_venv_resource_paths,
@@ -69,7 +68,7 @@ def uninject(venv_dir: Path, dependencies: list[str], options: UninjectOptions) 
     :param options: the options of the removal.
     :returns: the result listing the removed packages, and the failures.
     """
-    if not venv_dir.exists() or next(venv_dir.iterdir(), None) is None:
+    if not venv_dir.is_dir() or next(venv_dir.iterdir(), None) is None:
         return _uninject_failure(
             venv_dir.name,
             None,
@@ -178,20 +177,18 @@ def _uninject_dep(
         )
 
     package: Final[PackageInfo] = venv.package_metadata[package_name]
-    resource_paths: Final[set[Path]] = drop_copies_claimed_elsewhere(
-        _get_include_resource_paths(package, venv, local_bin_dir, local_man_dir), venv.bin_path
-    )
+    resource_paths: Final[set[Path]] = _get_include_resource_paths(package, venv, local_bin_dir, local_man_dir)
 
     if not leave_deps:
         # once the package is gone, nothing records what it pulled in
-        requirements_before: Final[dict[str, set[str]]] = _requirements_by_name(venv.python_path)
+        requirements_before: Final[dict[str, set[str]]] = _requirements_by_name(venv.maintenance_python)
 
     venv.uninstall_packages(package_name, was_injected=True)
 
     # inspect again: the uninstall can drop search path entries, such as an editable install's .pth
     if not leave_deps and (
         deps_of_uninstalled := _get_orphaned_dependencies(
-            venv, canonicalize_name(package_name), requirements_before, _requirements_by_name(venv.python_path)
+            venv, canonicalize_name(package_name), requirements_before, _requirements_by_name(venv.maintenance_python)
         )
     ):
         _LOGGER.info("Dependencies of uninstalled package: %s", deps_of_uninstalled)

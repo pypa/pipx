@@ -2,17 +2,19 @@ from __future__ import annotations
 
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 
-__lazy_modules__ = ["packaging.specifiers", "pipx.interpreter", "pipx.subprocess_runner"]
+__lazy_modules__ = ["packaging.specifiers", "pathlib", "pipx.interpreter", "pipx.subprocess_runner"]
 
 import logging
 import re
+import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
-from pipx.interpreter import InterpreterResolutionError, find_python_interpreter
+from pipx.interpreter import InterpreterResolutionError, absolute_python_path, find_python_interpreter
 from pipx.subprocess_runner import run_subprocess
-from pipx.util import PipxError
+from pipx.util import PipxError, which_on_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -101,10 +103,22 @@ def unsatisfied_by_interpreter(requires_python: str | None, interpreter: str) ->
 
 
 def _interpreter_version(interpreter: str) -> str | None:
+    if Path(interpreter).name == interpreter:
+        if (executable := which_on_path(interpreter)) is None:
+            return None
+        interpreter = executable
+    # Python flags cannot isolate a version manager's launcher from project configuration.
     process: Final[CompletedProcess[str]] = run_subprocess(
-        [interpreter, "-c", "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))"],
+        [
+            absolute_python_path(interpreter),
+            "-I",
+            "-S",
+            "-c",
+            "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))",
+        ],
         capture_stderr=False,
         log_stdout=False,
+        run_dir=Path(sys.executable).anchor,
     )
     return process.stdout.strip() or None if process.returncode == 0 else None
 
@@ -154,7 +168,7 @@ def interpreter_for(constraint: SpecifierSet, fetch_python: FetchPythonOptions) 
 
 def _matching_interpreter(minor: str, constraint: SpecifierSet, fetch_python: FetchPythonOptions) -> str | None:
     try:
-        interpreter: Final[str] = find_python_interpreter(minor, fetch_python)
+        interpreter: Final[str] = absolute_python_path(find_python_interpreter(minor, fetch_python))
     except (InterpreterResolutionError, PipxError):
         return None
     # the resolved interpreter is some patch release of the minor, so pipx checks the constraint against its own version

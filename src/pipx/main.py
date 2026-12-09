@@ -11,7 +11,6 @@ from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
     "argcomplete",
-    "contextlib",
     "fcntl",
     "packaging.utils",
     "pipx",
@@ -66,7 +65,7 @@ from pipx import constants, paths
 from pipx.backends import KNOWN_BACKENDS, UV
 from pipx.backends.registry import env_default_backend, get_backend, resolve_backend_name
 from pipx.commands.environment import ENVIRONMENT_VALUE_CHOICES, ENVIRONMENT_VARIABLES
-from pipx.commands.transaction import empty_trash
+from pipx.commands.transaction import empty_trash, find_reinstall_backup, missing_reinstall_venvs, recover_reinstall
 from pipx.constants import (
     EXIT_CODE_OK,
     EXIT_CODE_SPECIFIED_PYTHON_EXECUTABLE_NOT_FOUND,
@@ -79,6 +78,7 @@ from pipx.constants import (
 from pipx.fanout import stopping_children_on_signals
 from pipx.interpreter import (
     InterpreterResolutionError,
+    absolute_python_path,
     find_python_interpreter,
     get_default_python,
     get_default_python_spec,
@@ -101,7 +101,7 @@ from pipx.options import (
     UninjectOptions,
     UpgradeOptions,
 )
-from pipx.package_specifier import valid_pypi_name
+from pipx.package_specifier import reject_empty_path_options, valid_pypi_name
 from pipx.paths import (
     CTX,
     DEFAULT_PIPX_BIN_DIR,
@@ -125,6 +125,7 @@ if not WINDOWS:
     import fcntl
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from io import TextIOWrapper
     from typing import BinaryIO
 
@@ -208,7 +209,9 @@ def _dispatch(argv: list[str]) -> ExitCode:
             raise
         print(  # ruff:ignore[print]  # user-facing CLI output
             error_envelope(
-                _command_tokens(parsed_pipx_args), OperationError(code="pipx_error", message=str(error)), ExitCode(1)
+                _command_tokens(parsed_pipx_args),
+                OperationError(code="pipx_error", message=error.raw_message, backend_output=error.backend_output),
+                ExitCode(1),
             )
         )
         return ExitCode(1)
@@ -533,7 +536,7 @@ def _add_python_options(parser: argparse.ArgumentParser) -> None:
         default=_FETCH_PYTHON,
         help=(
             f"When to fetch a standalone Python build from python-build-standalone. "
-            f"'{FetchPythonOptions.ALWAYS}' uses a standalone build even when a system Python matches; "
+            f"'{FetchPythonOptions.ALWAYS}' uses a standalone build for a version passed with --python; "
             f"'{FetchPythonOptions.MISSING}' downloads only when the requested version is not found locally; "
             f"'{FetchPythonOptions.NEVER}' never downloads. "
             "Defaults to PIPX_FETCH_PYTHON, or 'never'."
@@ -762,8 +765,7 @@ def _complete_with(action: argparse.Action, completer: _VenvCompleter) -> None:
 
 
 def _cmd_uninject(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[InjectionData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.uninject import uninject
 
         return uninject(
@@ -782,6 +784,13 @@ def _venv_dir(args: argparse.Namespace, ctx: _DispatchContext) -> Path:
     venv_dir: Final[Path] = ctx.venv_container.get_venv_dir(valid_pypi_name(args.package) or args.package)
     _LOGGER.info("Virtual Environment location is %s", venv_dir)
     return venv_dir
+
+
+@contextlib.contextmanager
+def _recovered_venv(args: argparse.Namespace, ctx: _DispatchContext) -> Generator[Path]:
+    venv_dir: Final[Path] = _venv_dir(args, ctx)
+    with ctx.venv_container.venv_lock(venv_dir):
+        yield recover_reinstall(venv_dir)
 
 
 def _add_inject(
@@ -844,8 +853,7 @@ def _add_inject(
 
 def _cmd_inject(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[InjectionData]:
     _warn_ignored_venv_args(ctx, "inject")
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.inject import inject
 
         return inject(
@@ -894,8 +902,7 @@ def _add_expose(
 
 
 def _cmd_expose(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[ExposureData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.expose import expose
 
         return expose(venv_dir, CTX.bin_dir, CTX.man_dir, verbose=ctx.verbose)
@@ -918,8 +925,7 @@ def _add_unexpose(
 
 
 def _cmd_unexpose(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[ExposureData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.expose import unexpose
 
         return unexpose(venv_dir, CTX.bin_dir, CTX.man_dir, verbose=ctx.verbose)
@@ -952,11 +958,10 @@ def _add_pin(subparsers: argparse._SubParsersAction, shared_parser: argparse.Arg
 
 
 def _cmd_pin(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[PinData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.pin import pin
 
-        return pin(venv_dir, ctx.skip_list, verbose=ctx.verbose, injected_only=args.injected_only)
+        return pin(venv_dir, ctx.skip_list, injected_only=args.injected_only)
 
 
 def _add_unpin(subparsers: argparse._SubParsersAction, shared_parser: argparse.ArgumentParser) -> None:
@@ -972,11 +977,10 @@ def _add_unpin(subparsers: argparse._SubParsersAction, shared_parser: argparse.A
 
 
 def _cmd_unpin(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[PinData]:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.pin import unpin
 
-        return unpin(venv_dir, verbose=ctx.verbose)
+        return unpin(venv_dir)
 
 
 def _add_upgrade(
@@ -1342,7 +1346,10 @@ def _add_repair(
 def _cmd_repair(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[RepairData]:
     from pipx.commands.health import repair
 
-    return repair(ctx.venv_container, _selected_venv_dirs(args, ctx), _reinstall_options(ctx))
+    venv_dirs: Final[tuple[Path, ...]] = _selected_venv_dirs(args, ctx)
+    if args.packages:
+        return repair(ctx.venv_container, venv_dirs, _reinstall_options(ctx))
+    return repair(ctx.venv_container, sorted(set(venv_dirs) | missing_reinstall_venvs()), _reinstall_options(ctx))
 
 
 def _add_list(
@@ -1378,7 +1385,10 @@ def _add_list(
 
 
 def _cmd_list(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode | OperationResult[OutdatedData]:
-    venv_dirs: Final[tuple[Path, ...]] = _installed_venv_dirs(args, ctx)
+    installed: Final[tuple[Path, ...]] = _installed_venv_dirs(args, ctx)
+    venv_dirs: Final[tuple[Path, ...]] = (
+        installed if args.packages else (*installed, *sorted(missing_reinstall_venvs()))
+    )
     if args.outdated:
         if args.short or args.pinned:
             msg = "--outdated cannot be combined with --short or --pinned."
@@ -1407,7 +1417,7 @@ def _cmd_list(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode | Ope
 def _installed_venv_dirs(args: argparse.Namespace, ctx: _DispatchContext) -> tuple[Path, ...]:
     venv_dirs: Final[tuple[Path, ...]] = _selected_venv_dirs(args, ctx)
     for venv_dir in venv_dirs:
-        if not venv_dir.is_dir():
+        if not venv_dir.is_dir() and find_reinstall_backup(venv_dir) is None:
             name: Final[str] = venv_dir.name
             msg = f"pipx has no venv for {name!r}; run 'pipx list' to see the installed packages"
             raise PipxError(msg)
@@ -1720,8 +1730,7 @@ def _add_execute(
 
 
 def _cmd_execute(args: argparse.Namespace, ctx: _DispatchContext) -> NoReturn:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.execute import execute
 
         execute(args.package, venv_dir, args.app, args.app_args)
@@ -1752,8 +1761,7 @@ def _add_runpip(
 
 
 def _cmd_runpip(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCode:
-    venv_dir: Final[Path] = _venv_dir(args, ctx)
-    with ctx.venv_container.venv_lock(venv_dir):
+    with _recovered_venv(args, ctx) as venv_dir:
         from pipx.commands.run_pip import run_pip
 
         pip_args: Final[list[str]] = (
@@ -2173,9 +2181,10 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
 
     output: Final[OutputFormat] = _output_format(args)
     python = get_default_python()
-    if "python" in args:
+    requested_python: Final[str | None] = getattr(args, "python", None)
+    if requested_python:
         try:
-            python = find_python_interpreter(args.python or python, fetch_python=args.fetch_python)
+            python = find_python_interpreter(requested_python, fetch_python=args.fetch_python)
         except InterpreterResolutionError as error:
             _LOGGER.debug("Failed to resolve interpreter:", exc_info=True)
             if output is OutputFormat.JSON:
@@ -2197,8 +2206,8 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
         venv_args=["--system-site-packages"] if getattr(args, "system_site_packages", False) else [],
         venv_container=VenvContainer(CTX.venvs),
         skip_list=[canonicalize_name(name) for name in args.skip] if "skip" in args else [],
-        python=python,
-        python_flag_passed=bool(getattr(args, "python", None)),
+        python=absolute_python_path(python),
+        python_flag_passed=bool(requested_python),
         spec=spec,
         backend=backend,
         cooldown=CooldownOptions(
@@ -2238,14 +2247,11 @@ def package_is_path(package: str) -> None:
     :raises PipxError: when the spec contains a path separator.
     """
     if any(separator in package for separator in (os.path.sep, os.path.altsep) if separator):
-        raise PipxError(
-            pipx_wrap(
-                f"""
-                Error: '{redact_url_credentials(package)}' looks like a path.
-                Expected the name of an installed package.
-                """
-            )
-        )
+        msg: Final[str] = f"""
+            Error: '{redact_url_credentials(package)}' looks like a path.
+            Expected the name of an installed package.
+            """
+        raise PipxError(msg)
 
 
 def _validate_backend_available(backend: BackendOptions) -> None:
@@ -2290,6 +2296,8 @@ def get_pip_args(args: argparse.Namespace) -> list[str]:
     if getattr(args, "editable", False):
         pip_args.append("--editable")
     reject_empty_index(pip_args)
+    if pip_args:
+        reject_empty_path_options(pip_args)
     return pip_args
 
 

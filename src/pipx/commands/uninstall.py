@@ -9,7 +9,14 @@ from pipx.constants import (
 )
 from pipx.emojis import HAZARD, SLEEP, STARS
 
-__lazy_modules__ = ["pipx.commands.common", "pipx.paths", "pipx.trash", "pipx.venv", "shutil"]
+__lazy_modules__ = [
+    "pipx.commands.common",
+    "pipx.commands.transaction",
+    "pipx.paths",
+    "pipx.trash",
+    "pipx.venv",
+    "shutil",
+]
 
 import logging
 from dataclasses import dataclass
@@ -22,12 +29,12 @@ if TYPE_CHECKING:
     from pipx.pipx_metadata_file import PackageInfo
 
 from pipx.commands.common import (
-    drop_copies_claimed_elsewhere,
     drop_links_taken_over,
     get_venv_package_infos,
     get_venv_resource_paths,
     reuse_resource_dir_scans,
 )
+from pipx.commands.transaction import missing_reinstall_venvs, recover_reinstall
 from pipx.paths import CTX
 from pipx.result import OperationData, OperationError, OperationResult, OutputMessage
 from pipx.trash import rmdir_via_trash, safe_unlink
@@ -54,8 +61,13 @@ def uninstall_all(
     errors: Final[list[OperationError]] = []
     messages: Final[list[OutputMessage]] = []
     packages: Final[list[_UninstalledPackage]] = []
+    # restoring an interrupted reinstall changes the directories the shared scan reads, so restore all before it starts
+    venv_dirs: Final[list[Path]] = []
+    for venv_dir in [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]:
+        with venv_container.venv_lock(venv_dir):
+            venv_dirs.append(recover_reinstall(venv_dir))
     with reuse_resource_dir_scans():
-        for venv_dir in venv_container.iter_venv_dirs():
+        for venv_dir in venv_dirs:
             with venv_container.venv_lock(venv_dir):
                 result: Final[OperationResult[UninstallData]] = uninstall(
                     venv_dir, local_bin_dir, local_man_dir, verbose=verbose
@@ -91,7 +103,8 @@ def uninstall(
     :param verbose: show the progress of the uninstall.
     :returns: the result of the uninstall.
     """
-    if not venv_dir.exists():
+    venv_dir = recover_reinstall(venv_dir)
+    if not venv_dir.is_dir():
         messages: Final[list[OutputMessage]] = [OutputMessage(text=f"Nothing to uninstall for {venv_dir.name} {SLEEP}")]
         if app := which(venv_dir.name):
             messages.append(
@@ -126,7 +139,7 @@ def uninstall(
             package_infos,
         )
 
-    for path in drop_links_taken_over(drop_copies_claimed_elsewhere(resource_paths, venv.bin_path), venv_dir):
+    for path in drop_links_taken_over(resource_paths, venv_dir):
         _remove_resource(path)
 
     package_info: Final[PackageInfo | None] = next(

@@ -59,6 +59,16 @@ def test_rmdir_via_trash_removes_in_place_when_the_move_fails(
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["trash"]
 
 
+def test_safe_unlink_leaves_the_link_target_unread(tmp_path: Path, mocker: MockerFixture) -> None:
+    (target := tmp_path / "app").touch()
+    (link := tmp_path / "launcher").symlink_to(target)
+    mocker.patch.object(Path, "is_file", autospec=True, side_effect=PermissionError)
+
+    safe_unlink(link)
+
+    assert (link.is_symlink(), target.exists()) == (False, True)
+
+
 def test_safe_unlink_handles_existing_trash_directory(
     monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:

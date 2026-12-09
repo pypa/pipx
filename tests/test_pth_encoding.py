@@ -6,9 +6,10 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
+from harness import ONLY_LINUX, SKIP_IF_WINDOWS, own_primary_group
 from pipx.constants import PIPX_SHARED_PTH
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
-from pipx.util import read_pth_file
+from pipx.util import PipxError, read_pth_file
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -79,6 +80,29 @@ def test_write_shared_pth_repairs_a_file_in_the_wrong_encoding(tmp_path: Path, m
     assert pth.read_bytes() == f"{shared}\n".encode("cp1252")
 
 
+def test_write_shared_pth_keeps_previous_contents_when_replacement_fails(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(
+        type(SHARED_LIBS), "site_packages", new_callable=mocker.PropertyMock, return_value=[tmp_path / "current"]
+    )
+    (pth := tmp_path / PIPX_SHARED_PTH).write_bytes(b"previous path\n")
+    mocker.patch("pathlib.Path.replace", autospec=True, side_effect=PermissionError)
+
+    with pytest.raises(PermissionError):
+        write_shared_pth(tmp_path, tmp_path)
+
+    assert (pth.read_bytes(), set(tmp_path.iterdir())) == (b"previous path\n", {pth})
+
+
+def test_write_shared_pth_refuses_a_directory_outside_the_environment(tmp_path: Path) -> None:
+    (env := tmp_path / "env").mkdir()
+    (other := tmp_path / "other").mkdir()
+
+    with pytest.raises(PipxError) as error:
+        write_shared_pth(env, other)
+
+    assert error.value.raw_message == f"Cannot write the shared pip path in {other}."
+
+
 def test_read_pth_file_falls_back_to_the_locale_encoding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(locale, "getencoding", lambda: "cp1252")
     path: Final[Path] = tmp_path / "pipx_shared.pth"
@@ -86,3 +110,32 @@ def test_read_pth_file_falls_back_to_the_locale_encoding(tmp_path: Path, monkeyp
     path.write_bytes(content.encode("cp1252"))
 
     assert read_pth_file(path) == content
+
+
+@ONLY_LINUX
+def test_write_shared_pth_trusts_a_per_user_group(tmp_path: Path, mocker: MockerFixture) -> None:
+    mocker.patch.object(
+        type(SHARED_LIBS), "site_packages", new_callable=mocker.PropertyMock, return_value=[tmp_path / "shared"]
+    )
+    (purelib := tmp_path / "env" / "site-packages").mkdir(parents=True)
+    for directory in (purelib, purelib.parent):
+        directory.chmod(0o775)
+    own_primary_group(mocker, purelib.stat().st_gid)
+
+    write_shared_pth(purelib.parent, purelib)
+
+    assert (purelib / PIPX_SHARED_PTH).read_text(encoding="utf-8") == f"{tmp_path / 'shared'}\n"
+
+
+@SKIP_IF_WINDOWS
+def test_write_shared_pth_names_the_changeable_directory(tmp_path: Path) -> None:
+    (purelib := tmp_path / "env" / "site-packages").mkdir(parents=True)
+    purelib.parent.chmod(0o777)
+
+    with pytest.raises(PipxError) as error:
+        write_shared_pth(purelib.parent, purelib)
+
+    assert error.value.raw_message == (
+        f"Cannot write the shared pip path in {purelib}. Another account can change {purelib.parent}. Remove that "
+        f"access with `chmod g-w,o-w {purelib.parent}`, or set PIPX_HOME to a directory only you can change."
+    )

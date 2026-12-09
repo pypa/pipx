@@ -2,20 +2,11 @@ from __future__ import annotations
 
 from pipx.constants import WINDOWS, FetchPythonOptions
 
-__lazy_modules__ = [
-    "configparser",
-    "importlib.util",
-    "packaging",
-    "pathlib",
-    "pipx.self_install",
-    "shutil",
-    "subprocess",
-]
+__lazy_modules__ = ["configparser", "importlib.util", "packaging", "pathlib", "pipx.self_install", "subprocess"]
 
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 from configparser import ConfigParser
@@ -28,7 +19,7 @@ from typing import TYPE_CHECKING, Final, Self
 from packaging import version
 
 from pipx.self_install import get_environment_value
-from pipx.util import PipxError
+from pipx.util import PipxError, which_on_path
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _LAUNCHER_VERSION: Final[re.Pattern[str]] = re.compile(
@@ -54,7 +45,7 @@ def find_python_interpreter(python_version: str, fetch_python: FetchPythonOption
     :raises PipxError: when fetching is always on and the version is not a bare Python version.
     """
     if fetch_python == FetchPythonOptions.ALWAYS:
-        if _has_path_separator(python_version) or Path(python_version).is_file():
+        if _has_path_separator(python_version) or Path(python_version).drive:
             msg = (
                 f"--fetch-python={FetchPythonOptions.ALWAYS} requires a Python version "
                 f"(e.g. '3.13'), got '{python_version}'."
@@ -65,16 +56,12 @@ def find_python_interpreter(python_version: str, fetch_python: FetchPythonOption
     # a bare name such as 3.11 must not match a file of that name in the working directory
     if _has_path_separator(python_version) and Path(python_version).is_file():
         return python_version
-    # uv reads a bare name such as python3.11 as a version request and may settle on a .venv in a parent directory
-    if found := shutil.which(python_version):
+    if found := _python_command(python_version):
         return found
 
-    if not WINDOWS and (python_unix_command := _find_unix_command_python(python_version)):
-        return python_unix_command
-
     try:
-        if py_executable := find_py_launcher_python(python_version):
-            return py_executable
+        if found := _system_python_version(python_version):
+            return found
     except (subprocess.CalledProcessError, FileNotFoundError) as error:
         if fetch_python != FetchPythonOptions.MISSING:
             raise InterpreterResolutionError(source="py launcher", version=python_version) from error
@@ -100,6 +87,27 @@ def _fetch_standalone_interpreter(python_version: str) -> str:
         ) from error
 
 
+def _python_command(python: str) -> str | None:
+    try:
+        version.Version(python)
+    except version.InvalidVersion:
+        # Resolve command names here because uv might treat them as a version and search outside PATH.
+        return which_on_path(python)
+    return None
+
+
+def _system_python_version(python: str) -> str | None:
+    if not WINDOWS:
+        return _find_unix_command_python(python) or find_py_launcher_python(python)
+    if _LAUNCHER_VERSION.fullmatch(python) and (command := which_on_path(f"python{python}")):
+        # Standalone builds can provide a versioned command without registering it with the Windows launcher.
+        try:
+            return find_py_launcher_python(python) or command
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return command
+    return find_py_launcher_python(python)
+
+
 def _find_unix_command_python(python_version: str) -> str | None:
     try:
         parsed_python_version: Final[version.Version] = version.parse(python_version)
@@ -119,7 +127,7 @@ def _find_unix_command_python(python_version: str) -> str | None:
     # the commands carry at most the minor version, as python3 or python3.12 do
     python_command: Final[str] = f"python{'.'.join(python_version.split('.')[:2])}"
 
-    if not (python_path := shutil.which(python_command)):
+    if not (python_path := which_on_path(python_command)):
         _LOGGER.info("Command `%s` was not found on the system", python_command)
         return None
 
@@ -141,7 +149,7 @@ def find_py_launcher_python(python_version: str | None = None) -> str | None:
     :param python_version: the Python version to look for, or None to accept any version.
     :returns: the path of the launcher, or None when it cannot provide the version.
     """
-    py = shutil.which("py")
+    py = which_on_path("py")
     if py and python_version:
         python_semver = python_version
         if python_version.startswith("python"):
@@ -155,7 +163,8 @@ def find_py_launcher_python(python_version: str | None = None) -> str | None:
         if not WINDOWS and not _LAUNCHER_VERSION.fullmatch(python_semver):
             return None
         py = subprocess.run(
-            [py, f"-{python_semver}", "-c", "import sys; print(sys.executable)"],
+            [str(Path(py).absolute()), f"-{python_semver}", "-I", "-S", "-c", "import sys; print(sys.executable)"],
+            cwd=Path(sys.executable).anchor,
             capture_output=True,
             text=True,
             check=True,
@@ -226,12 +235,22 @@ def get_default_python() -> str:
     """Return the path of the default Python interpreter.
 
     :returns: the path of the interpreter.
+    :raises InterpreterResolutionError: when ``PIPX_DEFAULT_PYTHON`` does not select an available interpreter.
     """
-    if (python := get_environment_value("PIPX_DEFAULT_PYTHON")) is None:
+    if not (python := get_environment_value("PIPX_DEFAULT_PYTHON")):
         if WINDOWS:
             return _find_default_windows_python()
         return str(Path(sys.executable).resolve())
-    return _resolve_python(python)
+    if _has_path_separator(python) and (path := Path(python)).is_file():
+        return str(path.resolve())
+    if found := _python_command(python):
+        return found
+    try:
+        if found := _system_python_version(python):
+            return found
+    except (subprocess.CalledProcessError, FileNotFoundError) as error:
+        raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python) from error
+    raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python)
 
 
 def _find_default_windows_python() -> str:
@@ -240,7 +259,7 @@ def _find_default_windows_python() -> str:
     if has_venv():
         return sys.executable
     msg: Final[str] = "No suitable Python found"
-    if (python := find_py_launcher_python() or shutil.which("python")) is None:
+    if (python := find_py_launcher_python() or which_on_path("python")) is None:
         raise PipxError(msg)
 
     if "WindowsApps" not in python:
@@ -262,17 +281,6 @@ def has_venv() -> bool:
     :returns: whether the module is available.
     """
     return find_spec("venv") is not None
-
-
-def _resolve_python(python: str) -> str:
-    # a bare name goes to PATH only; testing it as a file first would pick up one sitting in the working directory
-    if _has_path_separator(python) and (path := Path(python)).is_file():
-        return str(path.resolve())
-    if found := shutil.which(python):
-        return found
-    if not WINDOWS and (found := _find_unix_command_python(python)):
-        return found
-    raise InterpreterResolutionError(source="PIPX_DEFAULT_PYTHON", version=python)
 
 
 def recordable_interpreter(python: Path) -> Path | None:
@@ -301,7 +309,7 @@ def read_pyvenv_cfg(pyvenv_cfg: Path) -> dict[str, str]:
     :param pyvenv_cfg: the file to read.
     :returns: the keys and values, empty when the file cannot be read.
     """
-    config: Final[ConfigParser] = ConfigParser()
+    config: Final[ConfigParser] = ConfigParser(interpolation=None)
     try:
         # pyvenv.cfg has no section header, which ConfigParser requires
         config.read_string(f"[DEFAULT]\n{pyvenv_cfg.read_text(encoding='utf-8')}")
@@ -310,9 +318,21 @@ def read_pyvenv_cfg(pyvenv_cfg: Path) -> dict[str, str]:
     return dict(config["DEFAULT"])
 
 
+def absolute_python_path(interpreter: str | Path) -> str:
+    """Anchor a resolved interpreter path before a subprocess changes its working directory.
+
+    :param interpreter: the interpreter path returned by lookup.
+    :returns: the absolute interpreter path, preserving symlinks.
+    """
+    if WINDOWS:
+        return os.path.abspath(interpreter)  # ruff:ignore[os-path-abspath]  # Python 3.11 leaves drive paths relative
+    return str(Path(interpreter).absolute())
+
+
 __all__ = [
     "DEFAULT_PYTHON",
     "InterpreterResolutionError",
+    "absolute_python_path",
     "find_py_launcher_python",
     "find_python_interpreter",
     "get_default_python",

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import errno
 import importlib
 import signal
+import stat
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from shutil import copytree
 from threading import Event, Thread
 from typing import TYPE_CHECKING, Final
 
@@ -34,6 +37,28 @@ def test_preserve_venv_keeps_the_backup_out_of_the_venv_namespace(venv_dir: Path
     assert (siblings, len(backups)) == ({"demo"}, 1)
 
 
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize("mode", [pytest.param(0o555, id="read-only"), pytest.param(0o755, id="writable")])
+def test_preserve_venv_copies_the_backup_inside_a_private_directory(
+    venv_dir: Path, mocker: MockerFixture, mode: int
+) -> None:
+    def copy_backup(source: Path, destination: Path, *, symlinks: bool) -> Path:
+        assert (source, stat.S_IMODE(destination.parent.stat().st_mode) & 0o077) == (venv_dir, 0)
+        return copytree(source, destination, symlinks=symlinks)
+
+    CTX.trash.mkdir(parents=True, exist_ok=True)
+    CTX.trash.chmod(0o755)
+    mocker.patch.object(transaction, "copytree", autospec=True, side_effect=copy_backup)
+
+    venv_dir.chmod(mode)
+    try:
+        with preserve_venv(venv_dir, enabled=True):
+            (marker,) = CTX.trash.glob("*/marker")
+            assert (marker.read_text(encoding="utf-8"), stat.S_IMODE(marker.parent.stat().st_mode)) == ("v1", mode)
+    finally:
+        venv_dir.chmod(0o755)
+
+
 @pytest.fixture
 def venv_dir(
     pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # requested for its isolated pipx home
@@ -57,6 +82,16 @@ def _corrupt_then_fail(venv_dir: Path) -> None:
     raise PipxError(msg)
 
 
+@SKIP_IF_WINDOWS
+def test_preserve_venv_restores_an_environment_with_a_long_name(venv_dir: Path) -> None:
+    long_directory: Final[Path] = venv_dir.rename(venv_dir.with_name("p" * 220))
+
+    with pytest.raises(PipxError, match="boom"), preserve_venv(long_directory, enabled=True):
+        _corrupt_then_fail(long_directory)
+
+    assert ((long_directory / "marker").read_text(encoding="utf-8"), list(CTX.trash.iterdir())) == ("v1", [])
+
+
 def test_preserve_venv_without_upfront_copy_restores_a_removed_venv_on_failure(venv_dir: Path) -> None:
     def rebuild_then_fail(backup: VenvBackup) -> None:
         backup.remove_venv()
@@ -76,6 +111,170 @@ def test_preserve_venv_without_upfront_copy_discards_the_removed_venv_on_success
         venv_dir.mkdir()
 
     assert (list(venv_dir.iterdir()), [path for path in CTX.trash.iterdir() if path.is_dir()]) == ([], [])
+
+
+def test_preserve_venv_restores_the_backup_across_filesystems(venv_dir: Path, mocker: MockerFixture) -> None:
+    _separate_trash_filesystem(mocker)
+    visible_during_copy: Final[list[Path]] = []
+
+    def copy_backup(source: Path, destination: Path, *, symlinks: bool) -> Path:
+        copied: Final[Path] = copytree(source, destination, symlinks=symlinks)
+        visible_during_copy.extend(VenvContainer(CTX.venvs).iter_venv_dirs())
+        return copied
+
+    backup = VenvBackup(venv_dir, enabled=True)
+    backup.copy()
+    (venv_dir / "marker").write_text("v2", encoding="utf-8")
+    mocker.patch.object(transaction, "copytree", autospec=True, side_effect=copy_backup)
+
+    backup.restore()
+
+    assert (
+        (venv_dir / "marker").read_text(encoding="utf-8"),
+        visible_during_copy,
+        _trash_contents(),
+        sorted(CTX.venvs.iterdir()),
+    ) == (
+        "v1",
+        [],
+        [],
+        [venv_dir],
+    )
+
+
+def _separate_trash_filesystem(mocker: MockerFixture, *, deny_parking: bool = False) -> None:
+    real_rename = Path.rename
+
+    def rename(source: Path, target: Path) -> Path:
+        if source.is_relative_to(CTX.trash) != target.is_relative_to(CTX.trash):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        if deny_parking and source.parent == CTX.venvs:
+            raise OSError(errno.EBUSY, "source directory is busy")
+        return real_rename(source, target)
+
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=rename)
+
+
+def _trash_contents() -> list[str]:
+    return [(path / "marker").read_text(encoding="utf-8") for path in CTX.trash.iterdir() if path.is_dir()]
+
+
+def test_restore_venv_keeps_the_backup_if_rename_fails(venv_dir: Path, mocker: MockerFixture) -> None:
+    backup = VenvBackup(venv_dir, enabled=True)
+    backup.copy()
+    backup_dir: Final[Path] = next(CTX.trash.iterdir())
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError(errno.EBUSY, "restore is busy"))
+
+    with pytest.raises(PipxError, match="restore is busy") as raised:
+        backup.restore()
+
+    run_pipx_cli(["list"])
+    assert (str(backup_dir) in str(raised.value), _trash_contents()) == (True, ["v1"])
+
+
+@pytest.fixture
+def interrupted_rollback(venv_dir: Path, mocker: MockerFixture) -> None:
+    backup: Final[VenvBackup] = VenvBackup(venv_dir, enabled=True)
+    backup.copy()
+    (venv_dir / "marker").write_text("v2", encoding="utf-8")
+    busy = mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError(errno.EBUSY, "restore is busy"))
+    with pytest.raises(PipxError, match="restore is busy"):
+        backup.restore()
+    mocker.stop(busy)
+
+
+@pytest.mark.usefixtures("interrupted_rollback")
+def test_recover_interrupted_in_place_rollback(venv_dir: Path) -> None:
+    transaction.recover_reinstall(venv_dir)
+
+    assert ((venv_dir / "marker").read_text(encoding="utf-8"), transaction.find_reinstall_backup(venv_dir)) == (
+        "v1",
+        None,
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("interrupted_rollback")
+def test_recover_refuses_a_backup_another_account_can_change(venv_dir: Path) -> None:
+    pending: Final[tuple[Path, Path] | None] = transaction.find_reinstall_backup(venv_dir)
+    assert pending is not None
+    _, backup = pending
+    backup.chmod(0o770)
+
+    with pytest.raises(PipxError) as error:
+        transaction.recover_reinstall(venv_dir)
+
+    assert error.value.raw_message == (
+        f"Could not restore demo. Another account can change {backup}. Remove that access with "
+        f"`chmod g-w,o-w {backup}`, or set PIPX_HOME to a directory only you can change."
+    )
+
+
+def test_unsuccessful_retry_keeps_an_existing_marker(venv_dir: Path) -> None:
+    (venv_dir / "pipx_unfinished_v2").touch()
+    msg = "retry failed"
+    with pytest.raises(PipxError, match="retry failed"), transaction.marked_unfinished(venv_dir):
+        raise PipxError(msg)
+    assert transaction.is_unfinished(venv_dir)
+
+
+def test_preserve_venv_keeps_the_backup_through_a_sweep_when_the_restore_copy_fails(
+    venv_dir: Path, mocker: MockerFixture
+) -> None:
+    _separate_trash_filesystem(mocker)
+
+    def incomplete_copy(_source: Path, destination: Path, **_options: bool) -> Path:
+        destination.mkdir()
+        (destination / "marker").write_text("partial", encoding="utf-8")
+        raise OSError(errno.ENOSPC, "disk full")
+
+    backup = VenvBackup(venv_dir, enabled=True)
+    backup.copy()
+    (venv_dir / "marker").write_text("v2", encoding="utf-8")
+    mocker.patch.object(transaction, "copytree", autospec=True, side_effect=incomplete_copy)
+
+    with pytest.raises(PipxError, match="disk full"):
+        backup.restore()
+
+    assert list(CTX.venvs.iterdir()) == []
+    venv_dir.mkdir()
+    run_pipx_cli(["list"])
+    assert _trash_contents() == ["v1"]
+
+
+def test_remove_venv_moves_the_venv_across_filesystems(venv_dir: Path, mocker: MockerFixture) -> None:
+    _separate_trash_filesystem(mocker)
+
+    moved: Final[list[tuple[bool, list[str]]]] = []
+
+    def remove_then_fail(backup: VenvBackup) -> None:
+        backup.remove_venv()
+        moved.append((venv_dir.exists(), _trash_contents()))
+        venv_dir.mkdir()
+        _corrupt_then_fail(venv_dir)
+
+    with pytest.raises(PipxError, match="boom"), preserve_venv(venv_dir, enabled=True, copy_upfront=False) as backup:
+        remove_then_fail(backup)
+
+    assert (moved, (venv_dir / "marker").read_text(encoding="utf-8"), _trash_contents()) == (
+        [(False, ["v1"])],
+        "v1",
+        [],
+    )
+
+
+def test_remove_venv_leaves_the_source_whole_if_it_cannot_be_moved(venv_dir: Path, mocker: MockerFixture) -> None:
+    _separate_trash_filesystem(mocker, deny_parking=True)
+    backup = VenvBackup(venv_dir, enabled=True)
+
+    with pytest.raises(OSError, match="source directory is busy"):
+        backup.remove_venv()
+
+    assert (
+        (venv_dir / "marker").read_text(encoding="utf-8"),
+        list(CTX.trash.iterdir()),
+        list(CTX.venvs.iterdir()),
+    ) == ("v1", [], [venv_dir])
 
 
 @pytest.mark.usefixtures("signal_handlers")

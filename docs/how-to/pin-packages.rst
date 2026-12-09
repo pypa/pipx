@@ -12,10 +12,10 @@ Hold an installation at its current version so upgrades skip it until you unpin.
 
     $ pipx pin black
 
-``pipx upgrade`` and ``pipx upgrade-all`` skip pinned environments, so the app and its dependencies keep their versions
-until you unpin. ``pipx reinstall`` refuses a pinned environment, and ``pipx reinstall-all`` reports it as an
-error. ``pipx install --force`` and ``pipx inject --force`` keep a package pinned, even when they install a different
-version.
+``pipx upgrade``, ``pipx upgrade-all``, and ``pipx manifest sync`` skip pinned environments, so the app and its dependencies
+keep their versions until you unpin. ``pipx reinstall`` refuses a pinned environment, and ``pipx reinstall-all`` reports
+it as an error. ``pipx install --force`` and ``pipx inject --force`` keep a package pinned, even when they install a
+different version. ``pipx inject --force`` also keeps the pin if you spell the same package name differently.
 
 - ``pipx pin PACKAGE`` pins the main package and any injected packages in that environment.
 - ``pipx pin PACKAGE --injected-only`` leaves the main package upgradable but pins every injected package.
@@ -24,6 +24,9 @@ version.
 
 ``--skip`` matches injected package names regardless of capitalization or whether they use hyphens, underscores, or
 periods. For a package injected with ``--with-suffix``, pass either its name or its name with the suffix.
+
+Pinning and unpinning update the environment's metadata. Both work when the environment's Python or the original
+wheel is missing, provided pipx can read and update the record.
 
 Pass ``--output json`` to read the changed and skipped packages from a script, or ``--quiet`` to omit confirmations.
 
@@ -42,4 +45,5 @@ Pass ``--output json`` to read the changed and skipped packages from a script, o
 
     $ pipx list --pinned
 
-Add ``--include-injected`` to also list pinned injected packages.
+If your listing includes ``black@22``, run ``pipx unpin black@22`` to unpin that environment. Add
+``--include-injected`` to list pinned injected packages too.

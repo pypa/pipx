@@ -458,6 +458,19 @@ def test_get_pip_args_rejects_empty_index_in_pip_args(pip_args: str, option: str
 
 
 @pytest.mark.parametrize(
+    ("pip_args", "option"),
+    [
+        pytest.param("--find-links=", "--find-links", id="find-links"),
+        pytest.param("-qf=", "-f", id="short-attached"),
+        pytest.param("--project ' '", "--project", id="uv-project"),
+    ],
+)
+def test_get_pip_args_rejects_empty_path(pip_args: str, option: str) -> None:
+    with pytest.raises(PipxError, match=f"^{option} is empty"):
+        get_pip_args(argparse.Namespace(pip_args=pip_args))
+
+
+@pytest.mark.parametrize(
     "pip_args",
     [
         pytest.param("--index-url", id="missing-value"),
@@ -669,6 +682,20 @@ def test_package_is_path_hides_url_credentials(capsys: pytest.CaptureFixture[str
     assert run_pipx_cli(["upgrade", spec])
 
     assert f"'{redact_url_credentials(spec)}' looks like a path" in " ".join(capsys.readouterr().err.split())
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_package_is_path_json_message_is_not_wrapped(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+
+    assert run_pipx_cli(["upgrade", "--output", "json", "a-long-namespace/with-a-long-package-name"])
+
+    assert json.loads(capsys.readouterr().out)["errors"][0]["message"] == (
+        "Error: 'a-long-namespace/with-a-long-package-name' looks like a path. "
+        "Expected the name of an installed package."
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

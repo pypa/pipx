@@ -3,11 +3,11 @@ from __future__ import annotations
 from pipx.animate import animate
 from pipx.constants import WINDOWS
 
-from ._base import outdated_packages_from_process
+from ._base import installed_packages_from_process, outdated_packages_from_process
 
 __lazy_modules__ = [
-    "json",
     "packaging.version",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.shared_libs",
@@ -16,7 +16,6 @@ __lazy_modules__ = [
     "pipx.util",
 ]
 
-import json
 import logging
 import re
 import sys
@@ -26,6 +25,7 @@ from typing import TYPE_CHECKING, Final
 from packaging.version import InvalidVersion, Version
 
 from pipx.backends import PIP, Backend, OutdatedPackage
+from pipx.package_specifier import absolute_pip_index_paths, installer_source_environment, without_requirements
 from pipx.paths import CTX
 from pipx.redact import redact_command_line
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
@@ -85,10 +85,21 @@ class PipBackend(Backend):
         """
         # only venvs that ship their own pip (`pipx install pip`) reach this; shared-libs venvs upgrade through
         # shared_libs.upgrade
-        self._drop_site_config(venv_python.parent.parent)
+        venv_root: Final[Path] = venv_python.parent.parent
+        self._drop_site_config(venv_root)
         process: Final[CompletedProcess[str]] = run_subprocess(
-            [str(venv_python), "-m", "pip", "--no-input", "install", "--upgrade", *pip_args, "pip"],
-            run_dir=str(venv_python.parent.parent),
+            [
+                str(venv_python),
+                "-m",
+                "pip",
+                "--no-input",
+                "install",
+                "--upgrade",
+                *absolute_pip_index_paths(pip_args, venv_root),
+                "pip",
+            ],
+            run_dir=str(CTX.home),
+            env_overrides=installer_source_environment(PIP),
         )
         subprocess_post_check(process)
 
@@ -137,60 +148,12 @@ class PipBackend(Backend):
             venv_process: Final[CompletedProcess[str]] = run_subprocess(cmd, run_dir=str(root))
         subprocess_post_check(venv_process)
 
-        SHARED_LIBS.create(verbose=verbose, pip_args=pip_args)
         if not include_pip:
+            SHARED_LIBS.create(verbose=verbose, pip_args=without_requirements(pip_args))
             _, python_path, _ = get_venv_paths(root)
             purelib: Final[Path] = get_site_packages(python_path)[0]
             purelib.mkdir(parents=True, exist_ok=True)
             write_shared_pth(root, purelib)
-
-    def install(  # ruff:ignore[too-many-arguments]  # Backend interface method mapping flags to pip options
-        self,
-        *,
-        venv_root: Path,
-        venv_python: Path,
-        requirements: list[str],
-        pip_args: list[str],
-        no_deps: bool = False,
-        upgrade_package: str | None = None,
-        log_pip_errors: bool = True,
-        verbose: bool,
-    ) -> CompletedProcess[str]:
-        """Install requirements into an environment with pip.
-
-        :param venv_root: the directory of the environment.
-        :param venv_python: the interpreter of the environment.
-        :param requirements: the requirements to install, including option pairs such as ``--requirement`` and a file.
-        :param pip_args: extra arguments for pip.
-        :param no_deps: skip the dependencies of the requirements.
-        :param upgrade_package: the package to upgrade, if any.
-        :param log_pip_errors: log the output of pip when it fails.
-        :param verbose: show the progress of the installation.
-        :returns: the completed pip process.
-        """
-        cmd: list[str] = [str(venv_python), "-m", "pip", "--no-input", "install"]
-        if upgrade_package is not None:
-            cmd.append("--upgrade")
-        if no_deps:
-            cmd.append("--no-dependencies")
-        if verbose:
-            cmd.append("--progress-bar=on")
-        cmd += [*pip_args, *requirements]
-        self._drop_site_config(venv_root)
-        process: Final[CompletedProcess[str]] = SHARED_LIBS.run_repairing_pip(
-            lambda: run_subprocess(
-                cmd,
-                log_stdout=not log_pip_errors,
-                log_stderr=not log_pip_errors,
-                run_dir=str(venv_root),
-                stream_output=verbose,
-            ),
-            pip_args=pip_args,
-            verbose=verbose,
-        )
-        if log_pip_errors:
-            subprocess_post_check_handle_pip_error(process, streamed=verbose)
-        return process
 
     def install_lock(
         self,
@@ -229,9 +192,63 @@ class PipBackend(Backend):
                 "Upgrade it with `pipx upgrade-shared`, or run with `--backend uv`."
             )
             raise PipxError(msg)
-        return super().install_lock(
-            venv_root=venv_root, venv_python=venv_python, lock_file=lock_file, pip_args=pip_args, verbose=verbose
+        return self.install(
+            venv_root=venv_root,
+            venv_python=venv_python,
+            requirements=["--requirement", str(lock_file)],
+            pip_args=pip_args,
+            no_deps=True,
+            verbose=verbose,
         )
+
+    def install(  # ruff:ignore[too-many-arguments]  # Backend interface method mapping flags to pip options
+        self,
+        *,
+        venv_root: Path,
+        venv_python: Path,
+        requirements: list[str],
+        pip_args: list[str],
+        no_deps: bool = False,
+        upgrade_package: str | None = None,
+        log_pip_errors: bool = True,
+        verbose: bool,
+    ) -> CompletedProcess[str]:
+        """Install requirements into an environment with pip.
+
+        :param venv_root: the directory of the environment.
+        :param venv_python: the interpreter of the environment.
+        :param requirements: the requirements to install, including option pairs such as ``--requirement`` and a file.
+        :param pip_args: extra arguments for pip.
+        :param no_deps: skip the dependencies of the requirements.
+        :param upgrade_package: the package to upgrade, if any.
+        :param log_pip_errors: log the output of pip when it fails.
+        :param verbose: show the progress of the installation.
+        :returns: the completed pip process.
+        """
+        cmd: list[str] = [str(venv_python), "-m", "pip", "--no-input", "install"]
+        if upgrade_package is not None:
+            cmd.append("--upgrade")
+        if no_deps:
+            cmd.append("--no-dependencies")
+        if verbose:
+            cmd.append("--progress-bar=on")
+        cmd += [*absolute_pip_index_paths(pip_args, venv_root), *requirements]
+        self._drop_site_config(venv_root)
+        process: Final[CompletedProcess[str]] = SHARED_LIBS.run_repairing_pip(
+            lambda: run_subprocess(
+                cmd,
+                log_stdout=not log_pip_errors,
+                log_stderr=not log_pip_errors,
+                run_dir=str(CTX.home),
+                env_overrides=installer_source_environment(PIP),
+                stream_output=verbose,
+            ),
+            pip_args=pip_args,
+            verbose=verbose,
+        )
+        if log_pip_errors:
+            subprocess_post_check_handle_pip_error(process, streamed=verbose)
+        return process
 
     @staticmethod
     def cooldown_args(cooldown_days: int | None) -> list[str]:
@@ -306,7 +323,7 @@ class PipBackend(Backend):
                 f"stderr: {process.stderr}"
             )
             raise PipxError(msg)
-        return {entry["name"] for entry in json.loads(process.stdout.strip())}
+        return installed_packages_from_process(process)
 
     def list_outdated(
         self,
@@ -334,10 +351,11 @@ class PipBackend(Backend):
                     "list",
                     "--outdated",
                     "--format=json",
-                    *index_args,
+                    *absolute_pip_index_paths(index_args, venv_root),
                     *(f"--exclude={name}" for name in exclude),
                 ],
-                run_dir=str(venv_root),
+                run_dir=str(CTX.home),
+                env_overrides=installer_source_environment(PIP),
             ),
             pip_args=index_args,
             verbose=False,
@@ -374,6 +392,7 @@ class PipBackend(Backend):
                 capture_stdout=capture_stdout,
                 capture_stderr=capture_stderr,
                 run_dir=None if in_working_dir else str(venv_root),
+                env_overrides=installer_source_environment(PIP),
                 # uncaptured, it talks to the user's terminal, as under `pipx runpip`
                 interactive=not (capture_stdout or capture_stderr),
             ),

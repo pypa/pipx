@@ -187,7 +187,9 @@ Gotchas
 -  ``uv python upgrade`` only bumps patch versions. To move a tool from 3.12 to 3.13 run ``uv tool upgrade --all -p
    3.13``. pipx's equivalent is ``reinstall-all --python python3.13``.
 -  ``uv run --script`` needs a real on-disk path. When ``pipx run script.py`` content arrives via URL or named pipe, the
-   uv backend falls back to building a venv.
+   uv backend builds a virtual environment for the declared dependencies. Save scripts with inline uv settings
+   to a file so uv can read those settings. For a local script with uv settings or a lockfile, ``--python-args``
+   uses ``uv sync --script`` before starting Python.
 
 Picking one
 ===========

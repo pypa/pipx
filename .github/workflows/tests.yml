@@ -35,12 +35,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
       - name: 🐍 Set up Python ${{ matrix.py }}
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         env:
           UV_VENV_SEED: "true"
         with:
@@ -80,7 +80,7 @@ jobs:
           PYTEST_ADDOPTS: "-vv --durations=20"
   check:
     name: 🔍 tox env
-    uses: tox-dev/github-workflows/.github/workflows/check.yaml@b34c57a8a06e7b043c2ddd0b6b7a8a778d7aa8f7 # 6.8.5
+    uses: tox-dev/github-workflows/.github/workflows/check.yaml@b9f1edf8ded87a4b7cf02bf504b23b3deac0309f # 6.9.0
     permissions:
       contents: read
     with:
@@ -99,7 +99,7 @@ jobs:
         with:
           persist-credentials: false
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -120,7 +120,7 @@ jobs:
       # the oldest supported Python consumes the artifact while tox builds it with the same
       # interpreter as the release workflow, so this job reproduces the release scenario
       - name: 🐍 Set up Python 3.11
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         env:
           UV_VENV_SEED: "true"
         with:
@@ -129,7 +129,7 @@ jobs:
           activate-environment: true
           python-version: "3.11"
       - name: 🐍 Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: latest-known
           python-version: "3.15"
@@ -138,6 +138,9 @@ jobs:
       - name: 🏗️ Build zipapp
         run: tox run -e zipapp
       - name: 🧪 Test zipapp by installing black
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx-home
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           python ./pipx.pyz --version
           python ./pipx.pyz install black
@@ -152,7 +155,7 @@ jobs:
     runs-on: windows-2025
     steps:
       - name: 🐍 Set up Python 3.11
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         env:
           UV_VENV_SEED: "true"
         with:
@@ -166,6 +169,9 @@ jobs:
         with:
           name: pipx.pyz
       - name: 🧪 Test zipapp by installing black
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx-home
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           python .\pipx.pyz --version
           python .\pipx.pyz install black
@@ -179,7 +185,7 @@ jobs:
       dry-run: true
   hooks:
     name: 🧹 Hooks under the cooldown
-    uses: tox-dev/github-workflows/.github/workflows/cooled-hooks.yaml@b34c57a8a06e7b043c2ddd0b6b7a8a778d7aa8f7 # 6.8.5
+    uses: tox-dev/github-workflows/.github/workflows/cooled-hooks.yaml@b9f1edf8ded87a4b7cf02bf504b23b3deac0309f # 6.9.0
     permissions:
       contents: read
   gate:
@@ -189,6 +195,6 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - name: 🚦 Require all needed jobs to pass
-        uses: tox-dev/github-workflows/required-checks@6.8.5
+        uses: tox-dev/github-workflows/required-checks@6.9.0
         with:
           needs: ${{ toJSON(needs) }}
