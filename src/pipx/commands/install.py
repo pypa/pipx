@@ -481,7 +481,7 @@ def install(
                 errors=(
                     OperationError(
                         code="package_install_failed",
-                        message=_error_report(prepare_error),
+                        message=prepare_error.report,
                         environment=redact_url_credentials(package_spec),
                     ),
                 ),
@@ -702,11 +702,6 @@ class InstallData(OperationData):
     skipped: tuple[_SkippedInstall, ...]
 
 
-def _error_report(error: PipxError) -> str:
-    # a JSON consumer reads only the envelope, which needs the installer's reason the terminal showed beside it
-    return f"{error}\n{error.backend_output}" if error.backend_output else str(error)
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _InstallRun:
     options: InstallOptions
@@ -730,6 +725,7 @@ def _install_into_venv(
     with run.venv_lock or run.venv_container.venv_lock(venv_dir):
         try:  # ruff:ignore[too-many-statements-in-try-clause]  # one PipxError handler must cover the whole existing-venv resolution
             venv_dir = recover_reinstall(venv_dir, enabled=not options.existing.reinstall)
+            _reject_non_directory_store_entry(venv_dir, package_name)
             exists: Final[bool] = venv_dir.exists() and any(venv_dir.iterdir())
             installs_pip: Final[bool] = canonicalize_name(package_name) == "pip"
             venv = Venv(
@@ -802,6 +798,12 @@ def _install_into_venv(
             return False
         run.packages.append(_installed_package(built, package_name))
         return True
+
+
+def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
+    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
+        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
+        raise PipxError(msg)
 
 
 # holds everything needed to fill a venv, letting pipx repeat it when the first interpreter turns out unsupported
@@ -1048,7 +1050,7 @@ def _record_install_failure(
     environment: str,
     error: PipxError,
 ) -> None:
-    failures.append(_FailedInstall(environment=environment, error=_error_report(error)))
+    failures.append(_FailedInstall(environment=environment, error=error.report))
     messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
 
 

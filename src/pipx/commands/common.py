@@ -739,17 +739,7 @@ def _symlink_package_resource(
         if exists and _summary_source_matches(symlink_path, path):
             _LOGGER.info("Same path %s and %s", symlink_path, path)
             return None
-        target: Final[Path] = symlink_path.resolve() if exists else symlink_path.readlink()
-        _LOGGER.warning(
-            pipx_wrap(
-                f"""
-                {HAZARD}  File exists at {symlink_path!s} and points
-                to {escape_control_chars(str(target))}{"" if exists else ", which is missing"}. pipx leaves it in
-                place instead of linking it to {path!s}.
-                """,
-                subsequent_indent=" " * 4,
-            )
-        )
+        _warn_kept_link(symlink_path, path, exists=exists)
         return symlink_path
     existing_executable_on_path: Final[str | None] = which(name_suffixed) if executable else None
     if not _link(symlink_path, path, occupied=exists or is_symlink):
@@ -835,6 +825,30 @@ def _summary_source_matches(destination: Path, source: Path) -> bool:
         return copy_source(destination) == source.parent.resolve() / source.name
     except OSError:
         return False
+
+
+def _warn_kept_link(symlink_path: Path, path: Path, *, exists: bool) -> None:
+    try:
+        target: Final[Path] = symlink_path.resolve() if exists else symlink_path.readlink()
+    # another task or pipx run changed the link after the caller checked it; RuntimeError is a symlink loop before 3.13
+    except (OSError, RuntimeError):
+        _LOGGER.warning(
+            pipx_wrap(
+                f"{HAZARD}  {symlink_path!s} changed while pipx checked it; pipx did not link it to {path!s}.",
+                subsequent_indent=" " * 4,
+            )
+        )
+        return
+    _LOGGER.warning(
+        pipx_wrap(
+            f"""
+            {HAZARD}  File exists at {symlink_path!s} and points
+            to {escape_control_chars(str(target))}{"" if exists else ", which is missing"}. pipx leaves it in
+            place instead of linking it to {path!s}.
+            """,
+            subsequent_indent=" " * 4,
+        )
+    )
 
 
 def _link(symlink_path: Path, path: Path, *, occupied: bool) -> bool:
@@ -1178,15 +1192,25 @@ def _get_list_output(venv: Venv, package_name: str, *, new_install: bool, includ
 def _is_standalone_interpreter(source_interpreter: Path | None) -> bool:
     if source_interpreter is None or not source_interpreter.is_absolute():
         return False
+    source: Final[Path | None] = resolve_recorded_path(source_interpreter)
+    cache: Final[Path | None] = resolve_recorded_path(CTX.standalone_python_cachedir)
+    return source is not None and cache is not None and cache in source.parents
+
+
+def resolve_recorded_path(path: Path) -> Path | None:
+    """Resolve a path recorded in an environment's metadata.
+
+    :param path: the recorded path, which may no longer exist.
+    :returns: the resolved path, or None when it cannot be resolved.
+    """
     try:
         try:
-            source = source_interpreter.resolve(strict=True)
+            return path.resolve(strict=True)
         except FileNotFoundError:
             # The environment can outlive the Python installation recorded in its metadata.
-            source = source_interpreter.resolve()
-        return CTX.standalone_python_cachedir.resolve() in source.parents
+            return path.resolve()
     except (OSError, RuntimeError, ValueError):
-        return False
+        return None
 
 
 def _get_exposed_resource_names(
@@ -1262,7 +1286,7 @@ def get_exposed_paths_for_package(
         return set()
 
     scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)
-    owner: Final[tuple[int, int] | None] = _directory_id_or_none(venv_resource_path) if scan.links else None
+    owner: Final[tuple[int, int] | Path | None] = _directory_key_or_none(venv_resource_path) if scan.links else None
     links: Final[set[Path]] = (
         {
             path
@@ -1295,7 +1319,7 @@ def _scan_resource_dir(local_resource_dir: Path) -> _ResourceDirScan:
 
 
 def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
-    links: Final[dict[tuple[int, int], dict[Path, str]]] = {}
+    links: Final[dict[tuple[int, int] | Path, dict[Path, str]]] = {}
     copies: Final[dict[str, set[Path]]] = {}
     symlinks: Final[bool] = can_symlink(local_resource_dir)
     for destination in local_resource_dir.iterdir():
@@ -1304,28 +1328,32 @@ def _build_resource_dir_scan(local_resource_dir: Path) -> _ResourceDirScan:
                 with suppress(OSError, RuntimeError):
                     # Only the first hop identifies the environment when uv links its installed files to a cache.
                     target = _link_target(destination)
-                    links.setdefault(_directory_id(target.parent), {})[destination] = target.name
+                    if (owner := _directory_key_or_none(target.parent)) is not None:
+                        links.setdefault(owner, {})[destination] = target.name
         elif (source := copy_source(destination)) is not None:
             copies.setdefault(str(source.parent), set()).add(destination)
     return _ResourceDirScan(links=links, copies=copies)
 
 
-def _directory_id(path: Path) -> tuple[int, int]:
-    # the identity Path.samefile compares, so a venv reached through a different spelling still matches
-    return (stat := path.stat()).st_dev, stat.st_ino
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _ResourceDirScan:
-    links: dict[tuple[int, int], dict[Path, str]]
+    links: dict[tuple[int, int] | Path, dict[Path, str]]
     copies: dict[str, set[Path]]
 
 
-def _directory_id_or_none(path: Path) -> tuple[int, int] | None:
+def _directory_key_or_none(path: Path) -> tuple[int, int] | Path | None:
     try:
         return _directory_id(path)
+    except FileNotFoundError:
+        # an interrupted reinstall leaves links into an environment directory that is gone, so match those by path
+        return path.resolve()
     except OSError:
         return None
+
+
+def _directory_id(path: Path) -> tuple[int, int]:
+    # the identity Path.samefile compares, so a venv reached through a different spelling still matches
+    return (stat := path.stat()).st_dev, stat.st_ino
 
 
 def group_app_paths(packages: Iterable[PackageInfo]) -> dict[str, list[Path]]:
@@ -1684,6 +1712,7 @@ __all__ = [
     "package_name_from_spec",
     "remove_dropped_app_launchers",
     "remove_stale_venv_resources",
+    "resolve_recorded_path",
     "reuse_resource_dir_scans",
     "run_post_install_actions",
     "validate_expected_apps",

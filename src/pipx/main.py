@@ -209,7 +209,7 @@ def _dispatch(argv: list[str]) -> ExitCode:
             raise
         print(  # ruff:ignore[print]  # user-facing CLI output
             error_envelope(
-                _command_tokens(parsed_pipx_args), OperationError(code="pipx_error", message=str(error)), ExitCode(1)
+                _command_tokens(parsed_pipx_args), OperationError(code="pipx_error", message=error.report), ExitCode(1)
             )
         )
         return ExitCode(1)

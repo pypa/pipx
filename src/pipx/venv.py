@@ -223,7 +223,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         self.pipx_metadata: Final[PipxMetadata] = PipxMetadata(venv_dir=path)
         self.verbose = verbose
         self.do_animation: Final[bool] = not verbose
-        self._existing: Final[bool] = self.root.exists() and next(self.root.iterdir(), None) is not None
+        self._existing: Final[bool] = self.root.is_dir() and next(self.root.iterdir(), None) is not None
         # a directory without a readable record (an install that failed before writing it) has no backend to keep
         recorded: Final[bool] = self._existing and self.pipx_metadata.read_metadata_version is not None
         self._backend: Final[_ChosenBackend] = self._resolve_backend(
@@ -295,15 +295,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 SHARED_LIBS.create(verbose=verbose, pip_args=pip_args)
 
             if not SHARED_LIBS.is_valid:
-                message: Final[str] = pipx_wrap(
-                    f"""
-                    Error: pipx's shared venv {SHARED_LIBS.root} is invalid
-                    and needs re-installation. To fix this, install or
-                    reinstall a package. For example:
-                    """
+                msg: Final[str] = (
+                    f"Error: pipx's shared venv {SHARED_LIBS.root} is invalid and needs re-installation. To fix this, "
+                    f"install or reinstall a package. For example:\n  pipx install {self.root.name} --force"
                 )
-                msg: Final[str] = f"{message}\n  pipx install {self.root.name} --force"
-                raise PipxError(msg, wrap_message=False)
+                raise PipxError(msg, keep_newlines=True)
 
     @property
     def uses_shared_libs(self) -> bool:

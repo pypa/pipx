@@ -529,7 +529,8 @@ def _require_injected_url(injected_package: PackageInfo, venv_name: str) -> str:
 def _raise_first_error(errors: tuple[OperationError, ...]) -> None:
     # raising from a helper keeps the raise out of the caller's try block
     if errors:
-        raise PipxError(errors[0].message)
+        # the message already ends with the installer's output, which wrapping would join into its text
+        raise PipxError(errors[0].message, keep_newlines=True)
 
 
 def replay_injections(

@@ -30,15 +30,41 @@ class PipxError(Exception):
 
     :param message: the message to show.
     :param wrap_message: wrap the message to the width of the terminal.
+    :param keep_newlines: wrap each line of the message on its own, keeping its line breaks, and leave an indented line,
+        such as a command to run or the installer's own layout, as written.
     :param backend_output: the output of pip or uv, which a result envelope carries when the terminal already showed it.
-    :ivar raw_message: the message as given, without wrapping.
+    :ivar raw_message: the message without wrapping; a message given for wrapping is joined into one line, as the
+        wrapped text joins it, unless ``keep_newlines`` keeps its lines.
     """
 
-    def __init__(self, message: str, *, wrap_message: bool = True, backend_output: str = "") -> None:
-        self.raw_message: Final[str] = message
+    def __init__(
+        self, message: str, *, wrap_message: bool = True, keep_newlines: bool = False, backend_output: str = ""
+    ) -> None:
+        # a message written as an indented triple-quoted string must not carry its source layout into a JSON envelope
+        self.raw_message: Final[str] = (
+            " ".join(line for raw_line in message.splitlines() if (line := raw_line.strip()))
+            if wrap_message and not keep_newlines
+            else message
+        )
         # what pip or uv said, for a result envelope to carry when the terminal already showed it live
         self.backend_output: Final[str] = backend_output
-        super().__init__(pipx_wrap(message) if wrap_message else message)
+        if not wrap_message:
+            super().__init__(message)
+        elif keep_newlines:
+            super().__init__("\n".join(map(self._wrap_prose, message.splitlines())))
+        else:
+            super().__init__(pipx_wrap(message))
+
+    @staticmethod
+    def _wrap_prose(line: str) -> str:
+        # wrapping an indented line would split a command a user copies, or redo the layout pip or uv chose
+        return line if line[:1].isspace() else pipx_wrap(line)
+
+    @property
+    def report(self) -> str:
+        """The unwrapped message for a result envelope, followed by what pip or uv said, if anything."""
+        # a JSON consumer reads only the envelope, which needs the installer's reason the terminal showed beside it
+        return f"{self.raw_message}\n{self.backend_output}" if self.backend_output else self.raw_message
 
 
 class InstalledNameMismatchError(PipxError):

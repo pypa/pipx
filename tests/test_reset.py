@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from io import StringIO
 from typing import TYPE_CHECKING, Final
 
@@ -9,6 +10,7 @@ import pytest
 from harness import SKIP_IF_WINDOWS, app_name, run_pipx_cli
 from pipx import paths
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -230,3 +232,52 @@ def test_reset_confirmed_json_keeps_prompt_off_stdout(
         "Remove every pipx-installed package" in captured.err,
         CTX.venvs.is_dir(),
     ) == ("success", True, False)
+
+
+@pytest.fixture
+def interrupted_reinstall(installed_pycowsay: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, list[str]]:
+    CTX.trash.mkdir(exist_ok=True)
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+    healthy: Final[dict[str, list[str]]] = json.loads(capsys.readouterr().out)["data"]
+    installed_pycowsay.rename(CTX.trash / "pycowsay-d9fca04d-pipx-recovery")
+    return healthy
+
+
+def test_reset_dry_run_includes_missing_interrupted_reinstall(
+    interrupted_reinstall: dict[str, list[str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["data"] == interrupted_reinstall
+
+
+@pytest.fixture
+def partial_reinstall(interrupted_reinstall: dict[str, list[str]]) -> dict[str, list[str]]:
+    (venv_dir := CTX.venvs / "pycowsay").mkdir()
+    partial: Final[PipxMetadata] = PipxMetadata(venv_dir, read=False)
+    partial.main_package = replace(partial.main_package, package="pycowsay", package_or_url="pycowsay")
+    partial.write()
+    return interrupted_reinstall
+
+
+def test_reset_dry_run_reads_backup_metadata_for_partial_reinstall(
+    partial_reinstall: dict[str, list[str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["data"] == partial_reinstall
+
+
+@pytest.mark.usefixtures("interrupted_reinstall")
+def test_reset_unlinks_the_apps_a_dry_run_lists_for_an_interrupted_reinstall(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # a missing environment is uninstalled last, so the reset scans the exposed apps on another one first
+    (CTX.venvs / "aaa").mkdir()
+    app: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    assert run_pipx_cli(["reset", "--dry-run", "--output", "json"]) == 0
+    listed: Final[bool] = str(app) in json.loads(capsys.readouterr().out)["data"]["removed"]
+
+    run_pipx_cli(["reset", "--yes"])
+
+    assert (listed, app.exists(), app.is_symlink()) == (True, False, False)
