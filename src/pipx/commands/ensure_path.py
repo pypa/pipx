@@ -10,7 +10,7 @@ import shlex
 import site
 import sys
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import userpath
 
@@ -122,7 +122,7 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
         except UnicodeDecodeError:  # pipx writes UTF-8, so undecodable bytes came from someone else
             existing = None
         except OSError as error:  # an unreadable system file, such as one only root may read
-            raise _cannot_write_global_path(location, error) from error
+            raise _global_path_error(location, error, action="read") from error
         if existing == contents:
             print(  # ruff:ignore[print]  # user-facing CLI output
                 pipx_wrap(f"{location} is already in the system PATH configuration.", subsequent_indent=" " * 4)
@@ -149,7 +149,7 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
         _GLOBAL_PATH_FILE.write_text(contents, encoding="utf-8")
         _GLOBAL_PATH_FILE.chmod(0o644)
     except OSError as error:  # the usual case is running without sudo, so the system directory refuses the write
-        raise _cannot_write_global_path(location, error) from error
+        raise _global_path_error(location, error, action="write") from error
     print(  # ruff:ignore[print]  # user-facing CLI output
         pipx_wrap(
             f"Success! Added {location} to the system PATH configuration at {_GLOBAL_PATH_FILE}.",
@@ -159,12 +159,13 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
     return True
 
 
-def _cannot_write_global_path(location: Path, error: OSError) -> PipxError:
+def _global_path_error(location: Path, error: OSError, *, action: Literal["read", "write"]) -> PipxError:
     msg: Final[str] = (
-        f"Cannot write the system PATH configuration at {_GLOBAL_PATH_FILE}: {error.strerror or error}. "
-        f"Check that the file is writable (the command usually needs sudo), or add {location} to PATH yourself."
+        f"Cannot {action} the system PATH configuration at {_GLOBAL_PATH_FILE}: {error.strerror or error}. "
+        f"Run pipx with sudo, or add {location} to PATH yourself."
     )
-    return PipxError(msg)
+    # wrapping would split a long path across lines
+    return PipxError(msg, wrap_message=False)
 
 
 def _written_by_pipx(contents: str) -> bool:
