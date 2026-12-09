@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -12,6 +13,7 @@ from harness import run_pipx_cli
 from pipx.commands import ensure_path as ensure_path_module
 from pipx.constants import EXIT_CODE_OK, WINDOWS
 from pipx.paths import CTX
+from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture, MockType
@@ -333,7 +335,72 @@ def test_ensurepath_cli_global_reports_unusable_configuration(
     assert (run_pipx_cli(["ensurepath", "--global"]), capsys.readouterr().err) == (
         1,
         (
-            f"Cannot {action} the system PATH configuration at {config_file}: {reason}. Run pipx with sudo, or add "
-            f"{CTX.bin_dir} to PATH yourself.\n"
+            f"Cannot {action} the system PATH configuration at {config_file}: {reason}. Add {CTX.bin_dir} to PATH "
+            "yourself.\n"
         ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("file_mode", "force", "action"),
+    [pytest.param(0, False, "read", id="unreadable"), pytest.param(0o444, True, "write", id="read-only")],
+)
+@pytest.mark.parametrize(
+    ("bin_dir", "sudo"),
+    [
+        pytest.param("/usr/local/bin", "sudo", id="default-bin-dir"),
+        pytest.param("/opt/pipx/bin", "sudo --preserve-env=PIPX_GLOBAL_BIN_DIR", id="custom-bin-dir"),
+    ],
+)
+@_SKIP_GLOBAL_ON_WINDOWS
+@pytest.mark.skipif(not WINDOWS and os.geteuid() == 0, reason="root ignores file permissions")
+def test_ensure_pipx_paths_global_suggests_sudo_when_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    *,
+    file_mode: int,
+    force: bool,
+    action: str,
+    bin_dir: str,
+    sudo: str,
+) -> None:
+    (config_file := tmp_path / "pipx.sh").write_text("", encoding="utf-8")
+    config_file.chmod(file_mode)
+    mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", config_file)
+    monkeypatch.setattr(type(CTX), "bin_dir", property(lambda _self: Path(bin_dir)))
+
+    with pytest.raises(PipxError) as error:
+        ensure_path_module.ensure_pipx_paths(
+            force=force, prepend=False, all_shells=False, dry_run=False, is_global=True
+        )
+
+    assert str(error.value) == (
+        f"Cannot {action} the system PATH configuration at {config_file}: Permission denied. Run pipx with {sudo}, or "
+        f"add {bin_dir} to PATH yourself."
+    )
+
+
+@_SKIP_GLOBAL_ON_WINDOWS
+def test_ensure_pipx_paths_global_reports_mode_change_refused(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    config_file: Final[Path] = tmp_path / "pipx.sh"
+    mocker.patch.object(ensure_path_module, "_GLOBAL_PATH_FILE", config_file)
+    monkeypatch.setattr(type(CTX), "bin_dir", property(lambda _self: Path("/opt/pipx/bin")))
+    mocker.patch.object(
+        Path, "chmod", autospec=True, side_effect=PermissionError(errno.EPERM, "Operation not permitted")
+    )
+
+    with pytest.raises(PipxError) as error:
+        ensure_path_module.ensure_pipx_paths(
+            force=False, prepend=False, all_shells=False, dry_run=False, is_global=True
+        )
+
+    assert (str(error.value), config_file.exists()) == (
+        (
+            f"Wrote /opt/pipx/bin to the system PATH configuration at {config_file}, but cannot make it readable by "
+            f"every user: Operation not permitted. Run chmod 644 {config_file} as its owner."
+        ),
+        True,
     )

@@ -15,7 +15,7 @@ from typing import Final, Literal
 import userpath
 
 from pipx.constants import EXIT_CODE_OK, MACOS, ExitCode
-from pipx.paths import CTX
+from pipx.paths import CTX, DEFAULT_PIPX_GLOBAL_BIN_DIR
 from pipx.util import PipxError
 from pipx.wrap import pipx_wrap
 
@@ -145,11 +145,7 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
         )
         return False
 
-    try:
-        _GLOBAL_PATH_FILE.write_text(contents, encoding="utf-8")
-        _GLOBAL_PATH_FILE.chmod(0o644)
-    except OSError as error:  # the usual case is running without sudo, so the system directory refuses the write
-        raise _global_path_error(location, error, action="write") from error
+    _write_global_path(location, contents)
     print(  # ruff:ignore[print]  # user-facing CLI output
         pipx_wrap(
             f"Success! Added {location} to the system PATH configuration at {_GLOBAL_PATH_FILE}.",
@@ -160,9 +156,16 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
 
 
 def _global_path_error(location: Path, error: OSError, *, action: Literal["read", "write"]) -> PipxError:
+    # sudo resets the environment, so a custom bin directory has to be carried over for pipx to write it again
+    sudo: Final[str] = "sudo" if location == DEFAULT_PIPX_GLOBAL_BIN_DIR else "sudo --preserve-env=PIPX_GLOBAL_BIN_DIR"
+    # root can fix a refused access, but not a missing or read-only directory
+    fix: Final[str] = (
+        f"Run pipx with {sudo}, or add {location} to PATH yourself."
+        if isinstance(error, PermissionError)
+        else f"Add {location} to PATH yourself."
+    )
     msg: Final[str] = (
-        f"Cannot {action} the system PATH configuration at {_GLOBAL_PATH_FILE}: {error.strerror or error}. "
-        f"Run pipx with sudo, or add {location} to PATH yourself."
+        f"Cannot {action} the system PATH configuration at {_GLOBAL_PATH_FILE}: {error.strerror or error}. {fix}"
     )
     # wrapping would split a long path across lines
     return PipxError(msg, wrap_message=False)
@@ -177,6 +180,21 @@ def _written_by_pipx(contents: str) -> bool:
         r'export PATH=(?:(?P=location):"\$PATH"|"\$PATH":(?P=location)) ;; esac\n'
     )
     return re.fullmatch(entry, contents) is not None
+
+
+def _write_global_path(location: Path, contents: str) -> None:
+    try:
+        _GLOBAL_PATH_FILE.write_text(contents, encoding="utf-8")
+    except OSError as error:  # the usual case is running without sudo, so the system directory refuses the write
+        raise _global_path_error(location, error, action="write") from error
+    try:
+        _GLOBAL_PATH_FILE.chmod(0o644)
+    except OSError as error:  # a file another account owns takes the write but not the mode change
+        msg = (
+            f"Wrote {location} to the system PATH configuration at {_GLOBAL_PATH_FILE}, but cannot make it readable"
+            f" by every user: {error.strerror or error}. Run chmod 644 {_GLOBAL_PATH_FILE} as its owner."
+        )
+        raise PipxError(msg, wrap_message=False) from error
 
 
 def _get_pipx_user_bin_path() -> Path | None:
