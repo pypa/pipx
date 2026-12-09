@@ -1,1 +1,2 @@
-Reject an empty package spec such as ``pipx install ""`` instead of installing the project in the working directory.
+Reject an empty or blank package spec, such as ``pipx install "$PKG"`` with ``PKG`` unset, instead of installing the
+project in the working directory. ``pipx run``, ``pipx inject`` and ``--preinstall`` reject it too.
