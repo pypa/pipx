@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import ctypes
 import io
 import os
@@ -253,10 +254,14 @@ def test_animate_sizes_the_spinner_to_a_terminal_stderr_when_stdout_is_redirecte
         monkeypatch.setattr(pipx.animate, "EMOJI_SUPPORT", True)
         monkeypatch.delenv("COLUMNS", raising=False)
 
+        decoder: Final[codecs.IncrementalDecoder] = codecs.getincrementaldecoder("utf-8")()
+        deadline: Final[float] = time.monotonic() + 5
         drawn = ""
         with pipx.animate.animate(_TEST_STRING_40_CHAR, do_animation=True):
-            while expected_frame not in drawn and select.select([screen], [], [], 5)[0]:
-                drawn += screen.read(4096).decode()
+            while (
+                expected_frame not in drawn and select.select([screen], [], [], max(deadline - time.monotonic(), 0))[0]
+            ):
+                drawn += decoder.decode(screen.read(4096))
 
     assert expected_frame in drawn
 

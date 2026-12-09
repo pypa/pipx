@@ -2,18 +2,18 @@ from __future__ import annotations
 
 from pipx.emojis import EMOJI_SUPPORT
 
-__lazy_modules__ = ["logging", "pipx.fanout", "threading"]
+__lazy_modules__ = ["logging", "pipx.fanout", "pipx.wrap", "threading"]
 
 import logging
-import os
 import sys
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Event, Thread
 from typing import TYPE_CHECKING, Final
 
 from pipx.constants import WINDOWS
 from pipx.fanout import output_is_held
+from pipx.wrap import terminal_size
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -50,7 +50,7 @@ def animate(message: str, *, do_animation: bool, delay: float = 0) -> Generator[
         return
 
     minimum_columns: Final[int] = 16
-    if not do_animation or not STDERR_IS_TTY or _stderr_columns(fallback=0) <= minimum_columns:
+    if not do_animation or not STDERR_IS_TTY or terminal_size(sys.stderr, fallback=(0, 0)).columns <= minimum_columns:
         sys.stderr.write(f"{message}...\n")
         yield
         return
@@ -84,20 +84,8 @@ def animate(message: str, *, do_animation: bool, delay: float = 0) -> Generator[
         _clear_line()
 
 
-# shutil.get_terminal_size measures standard output, but the spinner draws on standard error, which stays a terminal
-# when standard output is redirected
-def _stderr_columns(*, fallback: int) -> int:
-    with suppress(ValueError):
-        if (columns := int(os.environ.get("COLUMNS", "0"))) > 0:
-            return columns
-    try:
-        return os.get_terminal_size(sys.stderr.fileno()).columns
-    except (AttributeError, ValueError, OSError):  # no standard error, or one that is not a terminal
-        return fallback
-
-
 def _print_animation(message: str, event: Event, delay: float, spinner: _Spinner) -> None:
-    term_cols: Final[int] = _stderr_columns(fallback=9999)
+    term_cols: Final[int] = terminal_size(sys.stderr, fallback=(9999, 24)).columns
     event.wait(delay)
     while not event.wait(0):
         for symbol in spinner.frames:
