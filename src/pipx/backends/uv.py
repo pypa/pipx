@@ -3,12 +3,11 @@ from __future__ import annotations
 from pipx.animate import animate
 from pipx.constants import WINDOWS
 
-from ._base import outdated_packages_from_process
+from ._base import installed_packages_from_process, outdated_packages_from_process
 
 __lazy_modules__ = [
     "contextlib",
     "importlib",
-    "json",
     "pathlib",
     "pipx.backends.pip",
     "pipx.package_specifier",
@@ -22,7 +21,6 @@ __lazy_modules__ = [
     "uuid",
 ]
 
-import json
 import logging
 import os
 import re
@@ -450,7 +448,7 @@ class UvBackend(Backend):
                 f"stderr: {process.stderr}"
             )
             raise PipxError(msg)
-        return {entry["name"] for entry in json.loads(process.stdout.strip())}
+        return installed_packages_from_process(process)
 
     def list_outdated(
         self,
