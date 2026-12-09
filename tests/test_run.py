@@ -2355,6 +2355,19 @@ def test_run_with_uv_rejects_more_than_one_requirement_per_argument(capsys: pyte
     assert "Unable to parse package spec: helper==1.0,other" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("backend", ["pip", "uv"])
+@pytest.mark.parametrize("dependency", [pytest.param("", id="empty"), pytest.param("   ", id="blank")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_with_rejects_a_blank_dependency(
+    backend: str, dependency: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, root: Path
+) -> None:
+    monkeypatch.chdir(root)
+
+    assert run_pipx_cli(["run", "--backend", backend, "--with", dependency, "pycowsay"]) == 1
+
+    assert f"Unable to parse package spec: {dependency!r}" in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_run_with_cooldown(
     package_cache_dir: Path, empty_project_wheel: Path, caplog: pytest.LogCaptureFixture

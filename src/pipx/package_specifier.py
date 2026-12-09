@@ -312,10 +312,7 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
 
 
 def _parse_specifier(package_spec: str, *, base: Path | None = None) -> _ParsedPackage:
-    # Path("") is the working directory, so an empty spec would install whatever project it holds
-    if not package_spec.strip():
-        msg = f"Unable to parse package spec: {package_spec!r}"
-        raise PipxError(msg)
+    _reject_blank(package_spec)
     # match pip's PyPI precedence by checking local paths only for names that PyPI rejects
     if (valid_pep508 := _requirement(package_spec)) is not None:
         if not _is_archive_name(valid_pep508.name):
@@ -345,6 +342,13 @@ def _parse_specifier(package_spec: str, *, base: Path | None = None) -> _ParsedP
         raise PipxError(msg)
 
     return _parse_local_path(package_spec, base)
+
+
+def _reject_blank(package_spec: str) -> None:
+    # Path("") is the working directory, so an empty spec would install whatever project it holds
+    if not package_spec.strip():
+        msg = f"Unable to parse package spec: {package_spec!r}"
+        raise PipxError(msg)
 
 
 def _requirement(package_spec: str) -> Requirement | None:
@@ -1556,11 +1560,12 @@ def reject_relative_snapshot_config_paths(pip_args: list[str]) -> None:
 
 
 def validate_uv_local_source(spec: str) -> None:
-    """Refuse local package paths that uv can read as a fragment.
+    """Refuse blank specifications and local package paths that uv can read as a fragment.
 
     :param spec: the package specification to pass to uv.
-    :raises PipxError: when a local package path contains a literal hash.
+    :raises PipxError: when the specification is blank or a local package path contains a literal hash.
     """
+    _reject_blank(spec)
     if "#" not in spec and "%23" not in spec:
         return
     try:
