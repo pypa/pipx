@@ -29,6 +29,7 @@ __lazy_modules__ = [
     "pipx.venv",
     "pipx.wrap",
     "secrets",
+    "shlex",
     "shutil",
     "tempfile",
     "urllib.parse",
@@ -42,6 +43,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import tempfile
 import urllib.parse
 from contextlib import contextmanager, suppress
@@ -966,9 +968,9 @@ def _prepare_venv(
             app, app_filename = _app_names(apps[0])
             print(f"NOTE: running app {app!r} from {package_name!r}")  # ruff:ignore[print]  # user-facing CLI output
         else:
+            spec: Final[str] = redact_url_credentials(package_or_url)
             app_lines: Final[str] = "\n    ".join(
-                f"{name} - usage: 'pipx run --spec {redact_url_credentials(package_or_url)} {name} [arguments?]'"
-                for name in apps
+                f"{name} - usage: {_shell_command(['pipx', 'run', '--spec', spec, name])} [arguments?]" for name in apps
             )
             msg = (
                 f"'{app}' executable script not found in package '{package_name}'.\n"
@@ -981,6 +983,13 @@ def _prepare_venv(
         (venv_dir / _VENV_EXPIRED_FILENAME).touch()
 
     return _PreparedVenv(venv, app, app_filename)
+
+
+def _shell_command(args: list[str]) -> str:
+    if WINDOWS:
+        # cmd.exe does not treat single quotes as quoting, so Windows gets double quotes where a shell needs them
+        return " ".join(arg if shlex.quote(arg) == arg else '"{}"'.format(arg.replace('"', '\\"')) for arg in args)
+    return shlex.join(args)
 
 
 class _PreparedVenv(NamedTuple):
