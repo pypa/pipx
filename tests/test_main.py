@@ -355,6 +355,24 @@ def test_cli_accepts_unset_fetch_python_env(fetch_python_env: _FetchPythonEnv) -
     assert run_pipx_cli(_ENVIRONMENT_VALUE) == 0
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_cli_wraps_missing_interpreter_for_stdout(
+    capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.setenv("COLUMNS", "invalid")
+    mocker.patch.object(
+        os,
+        "get_terminal_size",
+        autospec=True,
+        side_effect=lambda fd: os.terminal_size((240 if fd == sys.stdout.fileno() else 40, 24)),
+    )
+    interpreter = "./missing/interpreters/this-python-executable-does-not-exist"
+
+    assert run_pipx_cli(["install", "--fetch-python=never", "--python", interpreter, "pycowsay"]) == 1
+
+    assert f"'{interpreter}'" in capfd.readouterr().out
+
+
 class _FetchPythonEnv(Protocol):
     def __call__(self, invalid: bool, fetch_python_raw: str | None, missing_raw: str | None) -> None: ...
 

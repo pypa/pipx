@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final
 
 from pipx.constants import MINGW, WINDOWS
 from pipx.redact import redact_url_credentials
-from pipx.wrap import pipx_wrap
+from pipx.wrap import pipx_wrap, unwrapped
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -41,11 +41,7 @@ class PipxError(Exception):
         self, message: str, *, wrap_message: bool = True, keep_newlines: bool = False, backend_output: str = ""
     ) -> None:
         # a message written as an indented triple-quoted string must not carry its source layout into a JSON envelope
-        self.raw_message: Final[str] = (
-            " ".join(line for raw_line in message.splitlines() if (line := raw_line.strip()))
-            if wrap_message and not keep_newlines
-            else message
-        )
+        self.raw_message: Final[str] = unwrapped(message) if wrap_message and not keep_newlines else message
         # what pip or uv said, for a result envelope to carry when the terminal already showed it live
         self.backend_output: Final[str] = backend_output
         # main prints a PipxError to standard error

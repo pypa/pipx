@@ -2269,7 +2269,7 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
             if output is OutputFormat.JSON:
                 raise
             print(  # ruff:ignore[print]  # user-facing CLI output
-                pipx_wrap(f"{HAZARD} {error}", subsequent_indent=" " * 4, stream=sys.stdout)
+                pipx_wrap(f"{HAZARD} {error.raw_message}", subsequent_indent=" " * 4, stream=sys.stdout)
             )
             return EXIT_CODE_SPECIFIED_PYTHON_EXECUTABLE_NOT_FOUND
 
