@@ -44,6 +44,7 @@ import os
 import re
 import secrets
 import shlex
+import sys
 import tempfile
 import urllib.parse
 from contextlib import contextmanager, suppress
@@ -315,6 +316,7 @@ def _run_script(
                 will not apply to this run.
                 """,
                 subsequent_indent=" " * 4,
+                stream=sys.stderr,
             )
         )
 
@@ -815,6 +817,7 @@ def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also
                 {app_path}. Downloading and running anyway.
                 """,
                 subsequent_indent=" " * 4,
+                stream=sys.stderr,
             )
         )
 

@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
+import os
+import select
 import shutil
+import struct
 import subprocess
+import sys
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -14,7 +19,6 @@ from pipx.constants import WINDOWS
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.venv import Venv
-from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -120,13 +124,10 @@ def test_uninject_json_reports_missing_metadata(capsys: pytest.CaptureFixture[st
                 {
                     "code": "package_uninject_failed",
                     "environment": "pycowsay",
-                    "message": pipx_wrap(
-                        """
-                        Can't uninject from Virtual Environment 'pycowsay'.
-                        'pycowsay' has no internal pipx metadata.
-                        pipx versions before 0.15.0.0 did not record it.
-                        Uninstall and install 'pycowsay' manually to fix it.
-                        """
+                    "message": (
+                        "Can't uninject from Virtual Environment 'pycowsay'. 'pycowsay' has no internal pipx metadata. "
+                        "pipx versions before 0.15.0.0 did not record it. "
+                        "Uninstall and install 'pycowsay' manually to fix it."
                     ),
                     "package": None,
                 }
@@ -136,6 +137,36 @@ def test_uninject_json_reports_missing_metadata(capsys: pytest.CaptureFixture[st
             "status": "error",
         },
         "",
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_uninject_wraps_an_error_to_the_terminal_stderr_writes_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fcntl  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pty  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import termios  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    mock_legacy_venv("pycowsay")
+    controller, terminal = pty.openpty()
+    fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    with os.fdopen(terminal, "w", encoding="utf-8") as stderr, os.fdopen(controller, "rb", buffering=0) as screen:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        monkeypatch.setattr(sys, "stdout", io.StringIO())
+        monkeypatch.setattr(sys, "__stdout__", io.StringIO())
+        monkeypatch.delenv("COLUMNS", raising=False)
+
+        assert run_pipx_cli(["uninject", "pycowsay", "black"])
+
+        stderr.flush()
+        drawn = b""
+        while select.select([screen], [], [], 0)[0]:
+            drawn += screen.read(4096)
+
+    assert drawn.decode().replace("\r\n", "\n") == (
+        "Can't uninject from Virtual Environment 'pycowsay'. 'pycowsay' has no internal pipx metadata. "
+        "pipx versions before\n"
+        "0.15.0.0 did not record it. Uninstall and install 'pycowsay' manually to fix it.\n"
     )
 
 
@@ -152,12 +183,9 @@ def test_uninject_json_reports_main_package(capsys: pytest.CaptureFixture[str]) 
                 {
                     "code": "package_uninject_failed",
                     "environment": "pycowsay",
-                    "message": pipx_wrap(
-                        """
-                        pycowsay is the main package of pycowsay
-                        venv. Use `pipx uninstall pycowsay` to uninstall instead of uninject.
-                        """,
-                        subsequent_indent=" " * 4,
+                    "message": (
+                        "pycowsay is the main package of pycowsay venv. "
+                        "Use `pipx uninstall pycowsay` to uninstall instead of uninject."
                     ),
                     "package": "pycowsay",
                 }
@@ -536,12 +564,9 @@ def test_uninject_main_package_any_spelling(capsys: pytest.CaptureFixture[str], 
     assert run_pipx_cli(["uninject", "--output", "json", "mixed-case", spelling])
 
     assert [error["message"] for error in json.loads(capsys.readouterr().out)["errors"]] == [
-        pipx_wrap(
-            """
-            mixed-case is the main package of mixed-case
-            venv. Use `pipx uninstall mixed-case` to uninstall instead of uninject.
-            """,
-            subsequent_indent=" " * 4,
+        (
+            "mixed-case is the main package of mixed-case venv. "
+            "Use `pipx uninstall mixed-case` to uninstall instead of uninject."
         )
     ]
 

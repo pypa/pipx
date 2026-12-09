@@ -301,6 +301,7 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
                     src/ directory.
                     """,
                     subsequent_indent=" " * 4,
+                    stream=sys.stderr,
                 )
             )
             arguments = filtered
@@ -457,6 +458,7 @@ def _parsed_package_to_package_or_url(parsed_package: _ParsedPackage, *, remove_
                         information.
                         """,
                         subsequent_indent=" " * 4,
+                        stream=sys.stderr,
                     )
                 )
             package_or_url = _package_or_url_from_pep508(
@@ -2277,6 +2279,7 @@ def fix_package_name(package_or_url: str, package_name: str) -> str:
                 Using {package_name!r}.
                 """,
                 subsequent_indent=" " * 4,
+                stream=sys.stderr,
             )
         )
     package_req.name = package_name

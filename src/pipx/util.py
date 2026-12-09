@@ -48,17 +48,18 @@ class PipxError(Exception):
         )
         # what pip or uv said, for a result envelope to carry when the terminal already showed it live
         self.backend_output: Final[str] = backend_output
+        # main prints a PipxError to standard error
         if not wrap_message:
             super().__init__(message)
         elif keep_newlines:
             super().__init__("\n".join(map(self._wrap_prose, message.splitlines())))
         else:
-            super().__init__(pipx_wrap(message))
+            super().__init__(pipx_wrap(message, stream=sys.stderr))
 
     @staticmethod
     def _wrap_prose(line: str) -> str:
         # wrapping an indented line would split a command a user copies, or redo the layout pip or uv chose
-        return line if line[:1].isspace() else pipx_wrap(line)
+        return line if line[:1].isspace() else pipx_wrap(line, stream=sys.stderr)
 
 
 class InstalledNameMismatchError(PipxError):

@@ -823,7 +823,9 @@ def test_install_all_reports_injected_failure(
     result: Final[int] = run_pipx_cli(["install-all", str(spec_file)])
 
     error: Final[str] = " ".join(capsys.readouterr().err.split())
-    expected_error: Final[str] = " ".join(pipx_wrap(f"Unable to parse package spec: {missing_spec}").split())
+    expected_error: Final[str] = " ".join(
+        pipx_wrap(f"Unable to parse package spec: {missing_spec}", stream=sys.stderr).split()
+    )
     assert (result, expected_error in error) == (1, True)
 
 
@@ -1079,7 +1081,9 @@ def test_install_all_rejects_missing_spec_file(tmp_path: Path, capsys: pytest.Ca
     result: Final[int] = run_pipx_cli(["install-all", str(spec_file)])
 
     expected: Final[str] = " ".join(
-        pipx_wrap(f"Unable to read the spec metadata file {spec_file}: No such file or directory").split()
+        pipx_wrap(
+            f"Unable to read the spec metadata file {spec_file}: No such file or directory", stream=sys.stderr
+        ).split()
     )
     assert (result, expected in " ".join(capsys.readouterr().err.split())) == (1, True)
 
@@ -1118,7 +1122,7 @@ def test_install_all_rejects_bad_spec_file(
     result: Final[int] = run_pipx_cli(["install-all", str(spec_file)])
 
     error: Final[str] = " ".join(capsys.readouterr().err.split())
-    expected: Final[str] = " ".join(pipx_wrap(expected_error.format(file=spec_file)).split())
+    expected: Final[str] = " ".join(pipx_wrap(expected_error.format(file=spec_file), stream=sys.stderr).split())
     assert (result, expected in error) == (1, True)
 
 

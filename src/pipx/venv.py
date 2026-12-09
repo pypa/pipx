@@ -27,6 +27,7 @@ __lazy_modules__ = [
 
 import logging
 import stat
+import sys
 import time
 from contextlib import suppress
 from dataclasses import replace
@@ -260,6 +261,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                         `pipx reinstall {root.name} --backend {cli_backend}` to flip the venv.
                         """,
                         subsequent_indent=" " * 4,
+                        stream=sys.stderr,
                     )
                 )
             cli_backend = None
@@ -370,6 +372,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                     was not created in this session
                     """,
                     subsequent_indent=" " * 4,
+                    stream=sys.stderr,
                 )
             )
 

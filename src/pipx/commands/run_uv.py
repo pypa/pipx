@@ -21,6 +21,7 @@ __lazy_modules__ = [
 
 import logging
 import os
+import sys
 import urllib.parse
 from contextlib import suppress
 from pathlib import Path
@@ -90,6 +91,7 @@ def run_via_uv_tool_run(app: str, package_or_url: str, options: RunOptions) -> N
                 {existing_app_path}. Downloading and running anyway.
                 """,
                 subsequent_indent=" " * 4,
+                stream=sys.stderr,
             )
         )
 
