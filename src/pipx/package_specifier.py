@@ -312,6 +312,10 @@ def parse_specifier_for_install(package_spec: str, pip_args: list[str]) -> tuple
 
 
 def _parse_specifier(package_spec: str, *, base: Path | None = None) -> _ParsedPackage:
+    # Path("") is the working directory, so an empty spec would install whatever project it holds
+    if not package_spec:
+        msg = "Unable to parse package spec: ''"
+        raise PipxError(msg)
     # match pip's PyPI precedence by checking local paths only for names that PyPI rejects
     if (valid_pep508 := _requirement(package_spec)) is not None:
         if not _is_archive_name(valid_pep508.name):

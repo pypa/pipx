@@ -1127,6 +1127,7 @@ def test_parse_specifier_for_upgrade(
     "package_spec",
     [
         pytest.param("path/doesnt/exist", id="missing-path"),
+        pytest.param("", id="empty-spec"),
         pytest.param("https:/github.com/ambv/black/archive/18.9b0.zip", id="url-single-slash"),
         pytest.param("https://[::1/package.whl", id="unclosed-ipv6-host"),
         pytest.param("https://[invalid]/package.whl", id="invalid-ipv6-host"),
