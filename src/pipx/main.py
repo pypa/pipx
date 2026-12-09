@@ -1980,7 +1980,7 @@ def _setup(args: argparse.Namespace) -> None:
             mkdir(CTX.standalone_python_cachedir)
         except PermissionError as error:
             fix = _unwritable_home_fix(error, is_global=is_global)
-            msg = f"Cannot create {error.filename}: permission denied; {fix}."
+            msg = f"Cannot create {error.filename}: {error.strerror or error}; {fix}."
             # wrapping would split a long path across lines
             raise PipxError(msg, wrap_message=False) from error
 

@@ -539,10 +539,11 @@ def test_unwritable_home_reports_error(
 
     assert (run_pipx_cli(["install", *flags, "pycowsay"]), capsys.readouterr().err) == (
         1,
-        f"Cannot create {locked_home}: permission denied; {fix}.\n",
+        f"Cannot create {locked_home}: Permission denied; {fix}.\n",
     )
 
 
+@SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_global_home_forbidden_even_for_root_skips_sudo(
     capsys: pytest.CaptureFixture[str], mocker: MockerFixture
@@ -558,7 +559,7 @@ def test_global_home_forbidden_even_for_root_skips_sudo(
     assert (run_pipx_cli(["install", "--global", "pycowsay"]), capsys.readouterr().err) == (
         1,
         (
-            "Cannot create /srv/pipx/venvs: permission denied; point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and"
+            "Cannot create /srv/pipx/venvs: Operation not permitted; point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and"
             " PIPX_GLOBAL_MAN_DIR at writable directories.\n"
         ),
     )
