@@ -845,8 +845,12 @@ def _link(symlink_path: Path, path: Path, *, occupied: bool) -> bool:
         return True
     try:
         symlink_path.symlink_to(path)
-    except FileExistsError:  # another task or pipx run took the name after the caller checked it
-        return False
+    except FileExistsError:
+        # another task or pipx run took the name after the caller checked it; if the name still looks free, checking
+        # again would loop, so let the error through
+        if symlink_path.is_symlink() or symlink_path.exists():
+            return False
+        raise
     return True
 
 

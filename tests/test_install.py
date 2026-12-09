@@ -1427,6 +1427,23 @@ def test_symlink_created_elsewhere_after_check_warning(
 
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_symlink_that_keeps_failing_as_taken_raises(mocker: MockerFixture) -> None:
+    app: Final[Path] = CTX.bin_dir / "pycowsay"
+    symlink_to = Path.symlink_to
+
+    def name_never_free(link: Path, target: Path) -> None:
+        if link == app:
+            raise FileExistsError(link)
+        symlink_to(link, target)
+
+    mocker.patch.object(Path, "symlink_to", autospec=True, side_effect=name_never_free)
+
+    with pytest.raises(FileExistsError):
+        run_pipx_cli(["install", "pycowsay"])
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_existing_man_page_symlink_points_to_existing_wrong_location_warning(
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
