@@ -1342,6 +1342,40 @@ _CREDENTIALED_SPEC: Final[str] = "plugin @ http://u:s3cr3ttok@127.0.0.1:9/plugin
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_json_reports_missing_environment_on_one_line(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_pipx_cli(["inject", "--output", "json", "missing-venv", "black"])
+
+    assert json.loads(capsys.readouterr().out)["errors"][0]["message"] == (
+        "Can't inject 'black' into nonexistent Virtual Environment 'missing-venv'. Be sure to install the package "
+        "first with 'pipx install missing-venv' before injecting into it."
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("pip", id="pip"),
+        pytest.param(
+            "uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+        ),
+    ],
+)
+def test_inject_json_failure_carries_the_installer_error(
+    make_project_with_dependency: Callable[[str], Path],
+    capsys: pytest.CaptureFixture[str],
+    backend: str,
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, "pycowsay"])
+    project: Final[Path] = make_project_with_dependency("no-such-dependency-for-pipx")
+    capsys.readouterr()
+
+    assert run_pipx_cli(["inject", "--output", "json", "pycowsay", str(project)])
+
+    assert "no-such-dependency-for-pipx" in json.loads(capsys.readouterr().out)["errors"][0]["message"]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_logs_packages_without_url_credentials(caplog: pytest.LogCaptureFixture) -> None:
     run_pipx_cli(["inject", "missing-venv", _CREDENTIALED_SPEC])
 

@@ -19,6 +19,7 @@ import urllib.error
 import warnings
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -1101,18 +1102,29 @@ def three_standalone_envs(pipx_temp_env: None) -> None:  # ruff:ignore[unused-fu
 
 
 @pytest.mark.parametrize(
-    "download_error",
+    ("make_download_error", "reported"),
     [
-        pytest.param(PipxError("download blocked"), id="download-error"),
-        pytest.param(PermissionError("download blocked"), id="filesystem-error"),
+        pytest.param(partial(PipxError, "download blocked"), "download blocked", id="download-error"),
+        pytest.param(partial(PermissionError, "download blocked"), "download blocked", id="filesystem-error"),
+        pytest.param(
+            # built inside the test, so the message wraps to the width the test sets
+            partial(PipxError, "download blocked by a proxy that answers every request", backend_output="pip said no"),
+            "download blocked by a proxy that answers every request\npip said no",
+            id="unwrapped-with-installer-output",
+        ),
     ],
 )
 @pytest.mark.usefixtures("three_standalone_envs")
 def test_upgrade_standalone_interpreter_propagates_returned_errors_and_continues_other_interpreters(
     mocker: MockerFixture,
     capsys: pytest.CaptureFixture[str],
-    download_error: PipxError | OSError,
+    monkeypatch: pytest.MonkeyPatch,
+    make_download_error: Callable[[], PipxError | OSError],
+    reported: str,
 ) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+    download_error: Final[PipxError | OSError] = make_download_error()
+
     def read_version(command: list[str], **_kwargs: int) -> subprocess.CompletedProcess[str]:
         python_version = Path(command[0]).relative_to(CTX.standalone_python_cachedir).parts[0]
         return subprocess.CompletedProcess(command, 0, stdout=f"Python {python_version}.0\n")
@@ -1158,7 +1170,7 @@ def test_upgrade_standalone_interpreter_propagates_returned_errors_and_continues
         [{"environment": "demo-3.13", "old_version": "3.13.0", "new_version": "3.13.1"}],
         [
             ("environment_reinstall_failed", "demo-3.12", "reinstall refused"),
-            ("interpreter_upgrade_failed", None, "Could not upgrade Python 3.11.1. download blocked"),
+            ("interpreter_upgrade_failed", None, f"Could not upgrade Python 3.11.1. {reported}"),
         ],
     )
 

@@ -275,16 +275,15 @@ class _BuildUpgrade:
 def _record_upgrade_error(
     error: PipxError | OSError, *, subject: str, environment: str | None, state: _UpgradeState
 ) -> None:
-    text = f"Could not upgrade {subject}. {error}"
-    backend_output = error.backend_output if isinstance(error, PipxError) else ""
+    prefix: Final[str] = f"Could not upgrade {subject}."
     state.errors.append(
         OperationError(
             code="interpreter_upgrade_failed",
-            message=f"{text}\n{backend_output}" if backend_output else text,
+            message=f"{prefix} {error.report if isinstance(error, PipxError) else error}",
             environment=environment,
         )
     )
-    state.messages.append(OutputMessage(text=text, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+    state.messages.append(OutputMessage(text=f"{prefix} {error}", stream=OutputStream.STDERR, level=OutputLevel.ERROR))
 
 
 def _pending_upgrade(

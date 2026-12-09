@@ -164,7 +164,7 @@ def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay con
                 errors.append(
                     OperationError(
                         code="package_inject_failed",
-                        message=error.raw_message,
+                        message=error.report,
                         environment=venv_dir.name,
                         package=redact_url_credentials(failed),
                     )

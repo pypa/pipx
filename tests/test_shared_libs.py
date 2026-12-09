@@ -112,6 +112,29 @@ def test_check_upgrade_shared_libs_keeps_requirements_out_of_shared_libs(
     assert upgrade.call_args.kwargs["pip_args"] == ["--no-index"]
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_check_upgrade_shared_libs_reports_invalid_shared_libs_with_the_hint_on_its_own_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+    venv_dir: Final[Path] = tmp_path / "python-language-server"
+    (site_packages := venv_dir / "lib" / "python" / "site-packages").mkdir(parents=True)
+    (site_packages / PIPX_SHARED_PTH).write_text("")
+    monkeypatch.setattr(type(shared_libs.SHARED_LIBS), "is_valid", property(lambda _self: False))
+    mocker.patch.object(shared_libs.SHARED_LIBS, "create", autospec=True)
+
+    with pytest.raises(PipxError) as error:
+        Venv(venv_dir).check_upgrade_shared_libs(verbose=False, pip_args=[])
+
+    assert (error.value.raw_message, str(error.value).splitlines()[-1]) == (
+        (
+            f"Error: pipx's shared venv {shared_libs.SHARED_LIBS.root} is invalid and needs re-installation. "
+            "To fix this, install or reinstall a package. For example:\n  pipx install python-language-server --force"
+        ),
+        "  pipx install python-language-server --force",
+    )
+
+
 @pytest.mark.usefixtures("shared_pip_layout")
 def test_shared_pip_repair_keeps_requirements_in_the_app(tmp_path: Path, mocker: MockerFixture) -> None:
     failed: Final[subprocess.CompletedProcess[str]] = subprocess.CompletedProcess(
