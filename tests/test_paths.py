@@ -253,8 +253,12 @@ def test_actions_rejects_symlink_log_directory(actions_passwd_home: Path) -> Non
     (home / "logs").symlink_to(actions_passwd_home, target_is_directory=True)
     CTX.make_local()
 
-    with pytest.raises(PipxError, match="log directory is a symlink"):
+    with pytest.raises(PipxError) as error:
         CTX.select_actions_home()
+
+    assert error.value.raw_message == (
+        f"Cannot use {home} for GitHub Actions because its home or log directory is a symlink."
+    )
 
 
 @ONLY_LINUX
