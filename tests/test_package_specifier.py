@@ -857,7 +857,7 @@ def test_parse_specifier_for_install_missing_bare_archive(tmp_path: Path, monkey
 @pytest.mark.parametrize(
     "parse",
     [
-        pytest.param(lambda package_spec: parse_specifier_for_install(package_spec, []), id="install"),
+        pytest.param(lambda package_spec: parse_specifier_for_install(package_spec, [])[0], id="install"),
         pytest.param(parse_specifier_for_metadata, id="metadata"),
         pytest.param(parse_specifier_for_upgrade, id="upgrade"),
     ],
@@ -871,12 +871,20 @@ def test_parse_specifier_for_install_missing_bare_archive(tmp_path: Path, monkey
     ],
 )
 def test_parse_specifier_reports_missing_local_path(
-    parse: Callable[[str], object], package_spec: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    parse: Callable[[str], str], package_spec: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    expected: Final[Path] = Path(package_spec.removesuffix("[extra]"))
-    with pytest.raises(PipxError, match=rf"^{re.escape(str(expected))} does not exist$"):
+    expected: Final[str] = package_spec.removesuffix("[extra]")
+    with pytest.raises(PipxError, match=rf"^{re.escape(expected)} does not exist$"):
         parse(package_spec)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive-relative paths are specific to Windows")
+def test_missing_drive_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    missing: Final[str] = f"{tmp_path.drive}missing-project"
+    with pytest.raises(PipxError, match=rf"^{re.escape(missing)} does not exist$"):
+        parse_specifier_for_install(missing, [])
 
 
 def test_parse_specifier_for_install_unparsable_name_without_separator(
