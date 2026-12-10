@@ -470,7 +470,7 @@ def test_recover_checks_checkpoint_permissions() -> None:
     checkpoint: Final[Path] = CTX.venvs / ".example.txn"
     checkpoint.touch()
     checkpoint.chmod(0o660)
-    with pytest.raises(PipxError, match=r"Another\s+account\s+can\s+change"):
+    with pytest.raises(PipxError, match=r"pipx\s+rejected\s+the\s+write\s+permissions"):
         recover_reinstall(root)
     assert checkpoint.is_file()
 
@@ -484,8 +484,10 @@ def test_preserve_checks_checkpoint_parent() -> None:
     with pytest.raises(PipxError) as error, PipxMetadata(root).preserved():
         pytest.fail("installer started in a writable store")
     assert error.value.raw_message == (
-        f"Cannot save pipx metadata for example. Another account can change {CTX.venvs}. "
-        f"Remove that access with `chmod g-w,o-w {CTX.venvs}`, or set PIPX_HOME to a directory only you can change."
+        f"Cannot save pipx metadata for example. pipx rejected the write permissions on {CTX.venvs}. "
+        "It checks each path component because a private parent only restricts access through that directory. "
+        "Remove group and other write access with "
+        f"`chmod g-w,o-w {CTX.venvs}`, or set PIPX_HOME to a directory only you can change."
     )
 
 

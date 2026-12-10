@@ -205,8 +205,9 @@ def test_recover_refuses_a_backup_another_account_can_change(venv_dir: Path) -> 
         transaction.recover_reinstall(venv_dir)
 
     assert error.value.raw_message == (
-        f"Could not restore demo. Another account can change {backup}. Remove that access with "
-        f"`chmod g-w,o-w {backup}`, or set PIPX_HOME to a directory only you can change."
+        f"Could not restore demo. pipx rejected the write permissions on {backup}. It checks each path component "
+        "because a private parent only restricts access through that directory. Remove group and other write access "
+        f"with `chmod g-w,o-w {backup}`, or set PIPX_HOME to a directory only you can change."
     )
 
 

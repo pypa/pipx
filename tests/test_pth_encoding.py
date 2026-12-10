@@ -136,6 +136,26 @@ def test_write_shared_pth_names_the_changeable_directory(tmp_path: Path) -> None
         write_shared_pth(purelib.parent, purelib)
 
     assert error.value.raw_message == (
-        f"Cannot write the shared pip path in {purelib}. Another account can change {purelib.parent}. Remove that "
-        f"access with `chmod g-w,o-w {purelib.parent}`, or set PIPX_HOME to a directory only you can change."
+        f"Cannot write the shared pip path in {purelib}. pipx rejected the write permissions on {purelib.parent}. "
+        "It checks each path component because a private parent only restricts access through that directory. "
+        "Remove group and other write access with "
+        f"`chmod g-w,o-w {purelib.parent}`, or set PIPX_HOME to a directory only you can change."
+    )
+
+
+@ONLY_LINUX
+def test_write_shared_pth_explains_group_write_under_private_parent(tmp_path: Path, mocker: MockerFixture) -> None:
+    (purelib := tmp_path / "env" / "site-packages").mkdir(parents=True)
+    purelib.parent.chmod(0o700)
+    purelib.chmod(0o775)
+    own_primary_group(mocker, purelib.stat().st_gid, nsswitch="passwd: files systemd sss\ngroup: files systemd sss\n")
+
+    with pytest.raises(PipxError) as error:
+        write_shared_pth(purelib.parent, purelib)
+
+    assert error.value.raw_message == (
+        f"Cannot write the shared pip path in {purelib}. pipx rejected the write permissions on {purelib}. "
+        "It checks each path component because a private parent only restricts access through that directory. "
+        "Remove group and other write access with "
+        f"`chmod g-w,o-w {purelib}`, or set PIPX_HOME to a directory only you can change."
     )
