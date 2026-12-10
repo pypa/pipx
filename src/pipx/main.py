@@ -116,7 +116,7 @@ from pipx.redact import redact_url_credentials
 from pipx.result import OperationError, OperationResult, OutputFormat, error_envelope, render_result
 from pipx.shared_libs import shared_pip_cooldown, skip_shared_libs_maintenance
 from pipx.subprocess_runner import stream_subprocess_stdout_to_stderr
-from pipx.util import PipxError, mkdir, open_owner_only, reject_empty_index
+from pipx.util import PipxError, mkdir, mkdir_managed, open_owner_only, reject_empty_index
 from pipx.venv import VenvContainer
 from pipx.version import version as __version__
 from pipx.wrap import pipx_wrap
@@ -2151,8 +2151,7 @@ def _setup_logging(verbose: int) -> None:
 
 
 def _open_log_file(pipx_log_dir: Path) -> TextIOWrapper:
-    # util.mkdir would log, and logging is not set up yet
-    pipx_log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mkdir_managed(pipx_log_dir, mode=0o700)
     # a directory created by an older pipx kept the umask mode; one owned by another account keeps whatever it has
     with contextlib.suppress(OSError):
         pipx_log_dir.chmod(0o700)

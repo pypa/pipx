@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 from harness import (
+    ONLY_LINUX,
     SKIP_IF_WINDOWS,
     MakePylock,
     app_name,
@@ -32,7 +33,7 @@ from harness import (
 )
 from package_info import PKG
 from pipx import main, shared_libs
-from pipx.constants import EXIT_CODE_OK
+from pipx.constants import EXIT_CODE_OK, PIPX_SHARED_PTH
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -43,6 +44,132 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
 
     from pytest_mock import MockerFixture, MockType
+
+
+@pytest.fixture
+def pipx_with_umask(
+    tmp_path: Path, pipx_local_pypiserver: str
+) -> Callable[[int, list[str]], subprocess.CompletedProcess[str]]:
+    use_nonlocal_nss: Final[str] = r"""
+from pathlib import Path
+from unittest.mock import patch
+
+from pipx.main import cli
+
+read_text = Path.read_text
+
+
+def read_nsswitch(path, *args, **kwargs):
+    if path == Path("/etc/nsswitch.conf"):
+        return "passwd: files systemd sss\ngroup: files systemd sss\n"
+    return read_text(path, *args, **kwargs)
+
+
+with patch.object(Path, "read_text", read_nsswitch):
+    raise SystemExit(cli())
+"""
+
+    def invoke(umask: int, args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", use_nonlocal_nss, *args],
+            env=os.environ
+            | {
+                "PIPX_HOME": str(tmp_path / "storage" / "home"),
+                "PIPX_BIN_DIR": str(tmp_path / "bin"),
+                "PIPX_MAN_DIR": str(tmp_path / "man"),
+                "PIPX_SHARED_LIBS": str(tmp_path / "shared-parent" / "shared"),
+                "PIPX_DEFAULT_PYTHON": sys.executable,
+                "PIP_INDEX_URL": pipx_local_pypiserver,
+                "UV_INDEX_URL": pipx_local_pypiserver,
+                "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+            },
+            umask=umask,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    return invoke
+
+
+@ONLY_LINUX
+@pytest.mark.parametrize(
+    ("backend", "umask", "mode"),
+    [
+        pytest.param("pip", 0o002, 0o755, id="pip-group-write"),
+        pytest.param("uv", 0o002, 0o755, id="uv-group-write"),
+        pytest.param("pip", 0o077, 0o700, id="pip-owner-only"),
+    ],
+)
+def test_install_creates_safe_directories(
+    tmp_path: Path,
+    pipx_with_umask: Callable[[int, list[str]], subprocess.CompletedProcess[str]],
+    backend: str,
+    umask: int,
+    mode: int,
+) -> None:
+    (existing := tmp_path / "bin").mkdir()
+    existing.chmod(0o750)
+    result = pipx_with_umask(umask, ["install", "--backend", backend, "pycowsay"])
+
+    assert result.returncode == 0, result.stderr
+    home = tmp_path / "storage" / "home"
+    venv = home / "venvs" / "pycowsay"
+    site_packages = next(venv.glob("lib/python*/site-packages"))
+    assert {path: stat.S_IMODE(path.stat().st_mode) for path in (home.parent, home, venv, site_packages, existing)} == {
+        home.parent: mode,
+        home: mode,
+        venv: mode,
+        site_packages: mode,
+        existing: 0o750,
+    }
+    assert (venv / PIPX_INFO_FILENAME).is_file()
+
+
+@ONLY_LINUX
+def test_run_creates_safe_shared_libraries_and_cache(
+    tmp_path: Path, pipx_with_umask: Callable[[int, list[str]], subprocess.CompletedProcess[str]]
+) -> None:
+    result = pipx_with_umask(0o002, ["run", "--backend", "pip", "pycowsay", "hello from pipx"])
+
+    assert result.returncode == 0, result.stderr
+    assert "hello from pipx" in result.stdout
+    shared = tmp_path / "shared-parent" / "shared"
+    shared_site_packages = next(shared.glob("lib/python*/site-packages"))
+    shared_pth = next((tmp_path / "storage" / "home" / ".cache").glob(f"*/lib/python*/site-packages/{PIPX_SHARED_PTH}"))
+    assert (
+        stat.S_IMODE(shared.parent.stat().st_mode),
+        stat.S_IMODE(shared_site_packages.stat().st_mode),
+        stat.S_IMODE(shared_pth.parent.stat().st_mode),
+        stat.S_IMODE((shared_site_packages / "pip" / "_internal").stat().st_mode),
+        shared_pth.read_text(encoding="utf-8").splitlines()[0],
+    ) == (0o755, 0o755, 0o755, 0o755, str(shared_site_packages))
+
+
+@ONLY_LINUX
+def test_reinstall_creates_safe_backup_parent(
+    tmp_path: Path, pipx_with_umask: Callable[[int, list[str]], subprocess.CompletedProcess[str]]
+) -> None:
+    installed = pipx_with_umask(0o002, ["install", "--backend", "pip", "pycowsay"])
+    assert installed.returncode == 0, installed.stderr
+
+    rebuilt = pipx_with_umask(0o002, ["reinstall", "--backend", "pip", "pycowsay"])
+
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert stat.S_IMODE((tmp_path / "storage" / "home" / ".trash").stat().st_mode) == 0o755
+
+
+@ONLY_LINUX
+def test_install_leaves_existing_group_write_permissions_untouched(
+    tmp_path: Path, pipx_with_umask: Callable[[int, list[str]], subprocess.CompletedProcess[str]]
+) -> None:
+    (existing := tmp_path / "storage").mkdir()
+    existing.chmod(0o775)
+
+    result = pipx_with_umask(0o002, ["install", "--backend", "pip", "pycowsay"])
+
+    assert (result.returncode, stat.S_IMODE(existing.stat().st_mode)) == (1, 0o775)
+    assert "Cannot write the shared pip path" in " ".join(result.stderr.split())
 
 
 def test_help_text(capsys: pytest.CaptureFixture[str], mocker: MockerFixture) -> None:

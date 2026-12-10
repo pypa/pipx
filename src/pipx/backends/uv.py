@@ -160,7 +160,7 @@ class UvBackend(Backend):
         ]
         with animate("creating virtual environment", do_animation=not verbose):
             process: Final[CompletedProcess[str]] = run_subprocess(
-                cmd, run_dir=str(root), env_overrides=self._env_overrides(venv_args)
+                cmd, run_dir=str(root), env_overrides=self._env_overrides(venv_args), managed_venv_write=True
             )
         subprocess_post_check(process)
 

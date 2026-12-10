@@ -97,6 +97,7 @@ from pipx.util import (
     PipxError,
     full_package_description,
     get_venv_paths,
+    mkdir_managed,
     owner_only_file_lock,
     read_pth_file,
     which_on_path,
@@ -193,7 +194,7 @@ class VenvContainer:
         :param venv_dir: the directory of the environment.
         :returns: the lock, which is not yet held.
         """
-        self._root.mkdir(parents=True, exist_ok=True)
+        mkdir_managed(self._root)
         return owner_only_file_lock(self._root / f".{canonicalize_name(venv_dir.name)}.lock")
 
 

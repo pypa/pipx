@@ -29,7 +29,7 @@ from pipx.fanout import finished_on_interrupt, uninterrupted
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import LEGACY_UNFINISHED_MARKER, PipxMetadata
 from pipx.trash import rmdir
-from pipx.util import PipxError, owner_only_file_lock
+from pipx.util import PipxError, mkdir_managed, owner_only_file_lock
 from pipx.venv import RESTORE_STAGE_PREFIX, VenvContainer
 
 if TYPE_CHECKING:
@@ -115,7 +115,7 @@ class VenvBackup:
     def _new_backup_dir(self) -> Path:
         # the backup lives in the trash, not beside the venv, so a concurrent list or reinstall-all does not enumerate
         # it as a broken environment; when venvs is on another filesystem, moving it there and back copies it
-        CTX.trash.mkdir(parents=True, exist_ok=True)
+        mkdir_managed(CTX.trash)
         backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{self._venv_dir.name}-", suffix=_BACKUP_SUFFIX, dir=CTX.trash))
         backup_dir.rmdir()
         return backup_dir
