@@ -2044,9 +2044,15 @@ def _setup(args: argparse.Namespace) -> None:
             mkdir(CTX.man_dir)
             mkdir(CTX.venv_cache)
             mkdir(CTX.standalone_python_cachedir)
-        except PermissionError as error:
+        except OSError as error:
             fix = _unwritable_home_fix(error, is_global=is_global)
-            msg = f"Cannot create {error.filename}: {error.strerror or error}; {fix}."
+            # a file where a directory belongs (or in its path) is not a permissions problem, so name that instead
+            msg = (
+                f"Cannot create {error.filename}: {error.strerror or error}; {fix}."
+                if isinstance(error, PermissionError)
+                else f"Cannot create {error.filename}: {(error.strerror or str(error)).lower()};"
+                f" move or remove the file in the way, or {fix}."
+            )
             # wrapping would split a long path across lines
             raise PipxError(msg, wrap_message=False) from error
 
@@ -2082,7 +2088,7 @@ def _setup(args: argparse.Namespace) -> None:
         )
 
 
-def _unwritable_home_fix(error: PermissionError, *, is_global: bool) -> str:
+def _unwritable_home_fix(error: OSError, *, is_global: bool) -> str:
     if not is_global:
         return "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories"
     folders: Final[str] = "point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable directories"
@@ -2117,7 +2123,8 @@ def _setup_logging(verbose: int) -> None:
     pipx_str: Final[str] = BOLD(GREEN("pipx >")) if sys.stdout and sys.stdout.isatty() else "pipx >"
     try:
         log_stream: TextIOWrapper = _open_log_file(CTX.logs)
-    except PermissionError:
+    except OSError:
+        # an unwritable home, or a file where its log directory belongs, must not stop the command
         log_stream = _open_log_file(platformdirs.user_log_path("pipx"))
     CTX.log_file = Path(log_stream.name)
 

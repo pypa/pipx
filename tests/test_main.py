@@ -583,6 +583,36 @@ def test_global_home_forbidden_even_for_root_skips_sudo(
     )
 
 
+def test_venvs_path_that_is_a_file_reports_error(capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.venvs.parent.mkdir(parents=True, exist_ok=True)
+    CTX.venvs.write_text("keep me", encoding="utf-8")
+
+    assert run_pipx_cli(["install", "pycowsay"]) == 1
+
+    error = capsys.readouterr().err
+    assert error.startswith(f"Cannot create {CTX.venvs}:")
+    assert "move or remove the file in the way" in error
+    assert CTX.venvs.read_text(encoding="utf-8") == "keep me"
+
+
+def test_home_path_that_is_a_file_reports_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home := tmp_path / "pipx-home").write_text("keep me", encoding="utf-8")
+    monkeypatch.setattr(paths, "OVERRIDE_PIPX_HOME", home)
+    CTX.make_local()
+
+    # a read-only command still runs; the log file falls back instead of stopping it
+    assert run_pipx_cli(["list"]) == 0
+    capsys.readouterr()
+
+    assert run_pipx_cli(["install", "pycowsay"]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith(f"Cannot create {home / 'venvs'}:")
+    assert "move or remove the file in the way" in error
+    assert home.read_text(encoding="utf-8") == "keep me"
+
+
 @pytest.fixture
 def locked_home(
     request: pytest.FixtureRequest,
