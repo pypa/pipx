@@ -198,8 +198,9 @@ the binary pipx uses (``pipx environment --value PIPX_UV_BINARY``):
 pipx writes a verbose log for every command to ``pipx environment --value PIPX_LOG_DIR``. By default that is
 ``~/.local/state/pipx/log`` on Linux (``$XDG_STATE_HOME/pipx/log``), ``~/Library/Logs/pipx`` on macOS, and
 ``%LOCALAPPDATA%\pipx\pipx\Logs`` on Windows, or ``$PIPX_HOME/logs`` when ``PIPX_HOME`` is set. When that directory is
-not writable, pipx falls back to the platform user log directory. A command that fails while pip or uv runs also writes
-the backend output beside its log, as ``cmd_<timestamp>_pip_errors.log`` or ``cmd_<timestamp>_uv_errors.log``.
+not writable or a file blocks the path, pipx falls back to the platform user log directory. A command that fails while
+pip or uv runs also writes the backend output beside its log, as ``cmd_<timestamp>_pip_errors.log`` or
+``cmd_<timestamp>_uv_errors.log``.
 
 On POSIX systems the log directory is readable by its owner only (``0700``) and every log file is ``0600``, because the
 logs record the full command line, including the arguments ``pipx run`` and ``pipx exec`` pass to the application. pipx

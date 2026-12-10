@@ -583,34 +583,46 @@ def test_global_home_forbidden_even_for_root_skips_sudo(
     )
 
 
-def test_venvs_path_that_is_a_file_reports_error(capsys: pytest.CaptureFixture[str]) -> None:
-    CTX.venvs.parent.mkdir(parents=True, exist_ok=True)
-    CTX.venvs.write_text("keep me", encoding="utf-8")
+@pytest.mark.parametrize("relative_path", [pytest.param(".", id="home"), pytest.param("venvs", id="venvs")])
+def test_file_blocks_install(relative_path: str, capsys: pytest.CaptureFixture[str]) -> None:
+    file = CTX.venvs.parent / relative_path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("keep me", encoding="utf-8")
 
     assert run_pipx_cli(["install", "pycowsay"]) == 1
 
-    error = capsys.readouterr().err
-    assert error.startswith(f"Cannot create {CTX.venvs}:")
-    assert "move or remove the file in the way" in error
-    assert CTX.venvs.read_text(encoding="utf-8") == "keep me"
+    stdout, stderr = capsys.readouterr()
+    assert not stdout
+    assert stderr.startswith((f"Cannot create {file}:", f"Cannot create {CTX.venvs}:"))
+    assert "move the file blocking the directory" in stderr
+    assert file.read_text(encoding="utf-8") == "keep me"
 
 
-def test_home_path_that_is_a_file_reports_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (home := tmp_path / "pipx-home").write_text("keep me", encoding="utf-8")
-    monkeypatch.setattr(paths, "OVERRIDE_PIPX_HOME", home)
-    CTX.make_local()
+def test_list_with_file_blocking_home(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    home = CTX.venvs.parent
+    home.parent.mkdir(parents=True, exist_ok=True)
+    home.touch()
 
-    # a read-only command still runs; the log file falls back instead of stopping it
-    assert run_pipx_cli(["list"]) == 0
-    capsys.readouterr()
+    assert run_pipx_cli(["list", "--json"]) == 0
 
-    assert run_pipx_cli(["install", "pycowsay"]) == 1
-    error = capsys.readouterr().err
-    assert error.startswith(f"Cannot create {home / 'venvs'}:")
-    assert "move or remove the file in the way" in error
-    assert home.read_text(encoding="utf-8") == "keep me"
+    assert json.loads(capsys.readouterr().out)["venvs"] == {}
+    assert CTX.log_file in (tmp_path / "fallback_logs").glob("cmd_*.log")
+
+
+def test_file_blocks_fallback_log(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.logs.parent.mkdir(parents=True)
+    CTX.logs.touch()
+    fallback = tmp_path / "fallback_logs"
+    fallback.touch()
+
+    assert run_pipx_cli(["install", "--output", "json", "pycowsay"]) == 1
+
+    stdout, stderr = capsys.readouterr()
+    assert not stderr
+    (error,) = json.loads(stdout)["errors"]
+    assert error["code"] == "pipx_error"
+    assert error["message"].startswith(f"Cannot open the pipx log at {fallback}:")
+    assert "move the file blocking the directory" in error["message"]
 
 
 @pytest.fixture
