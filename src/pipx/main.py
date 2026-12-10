@@ -2044,8 +2044,10 @@ def _setup(args: argparse.Namespace) -> None:
             mkdir(CTX.man_dir)
             mkdir(CTX.venv_cache)
             mkdir(CTX.standalone_python_cachedir)
-        except PermissionError as error:
+        except (FileExistsError, NotADirectoryError, PermissionError) as error:
             fix = _unwritable_home_fix(error, is_global=is_global)
+            if isinstance(error, (FileExistsError, NotADirectoryError)):
+                fix = f"move the file blocking the directory, or {fix}"
             msg = f"Cannot create {error.filename}: {error.strerror or error}; {fix}."
             # wrapping would split a long path across lines
             raise PipxError(msg, wrap_message=False) from error
@@ -2082,7 +2084,7 @@ def _setup(args: argparse.Namespace) -> None:
         )
 
 
-def _unwritable_home_fix(error: PermissionError, *, is_global: bool) -> str:
+def _unwritable_home_fix(error: OSError, *, is_global: bool) -> str:
     if not is_global:
         return "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories"
     folders: Final[str] = "point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable directories"
@@ -2117,8 +2119,14 @@ def _setup_logging(verbose: int) -> None:
     pipx_str: Final[str] = BOLD(GREEN("pipx >")) if sys.stdout and sys.stdout.isatty() else "pipx >"
     try:
         log_stream: TextIOWrapper = _open_log_file(CTX.logs)
-    except PermissionError:
-        log_stream = _open_log_file(platformdirs.user_log_path("pipx"))
+    except (FileExistsError, NotADirectoryError, PermissionError):
+        try:
+            log_stream = _open_log_file(platformdirs.user_log_path("pipx"))
+        except (FileExistsError, NotADirectoryError) as error:
+            msg = (
+                f"Cannot open the pipx log at {error.filename}: {error.strerror}; move the file blocking the directory."
+            )
+            raise PipxError(msg, wrap_message=False) from error
     CTX.log_file = Path(log_stream.name)
 
     # configured by hand because importing logging.config pulls socket and pickle into every startup

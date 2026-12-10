@@ -583,6 +583,48 @@ def test_global_home_forbidden_even_for_root_skips_sudo(
     )
 
 
+@pytest.mark.parametrize("relative_path", [pytest.param(".", id="home"), pytest.param("venvs", id="venvs")])
+def test_file_blocks_install(relative_path: str, capsys: pytest.CaptureFixture[str]) -> None:
+    file = CTX.venvs.parent / relative_path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("keep me", encoding="utf-8")
+
+    assert run_pipx_cli(["install", "pycowsay"]) == 1
+
+    stdout, stderr = capsys.readouterr()
+    assert not stdout
+    assert stderr.startswith((f"Cannot create {file}:", f"Cannot create {CTX.venvs}:"))
+    assert "move the file blocking the directory" in stderr
+    assert file.read_text(encoding="utf-8") == "keep me"
+
+
+def test_list_with_file_blocking_home(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    home = CTX.venvs.parent
+    home.parent.mkdir(parents=True, exist_ok=True)
+    home.touch()
+
+    assert run_pipx_cli(["list", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["venvs"] == {}
+    assert CTX.log_file in (tmp_path / "fallback_logs").glob("cmd_*.log")
+
+
+def test_file_blocks_fallback_log(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.logs.parent.mkdir(parents=True)
+    CTX.logs.touch()
+    fallback = tmp_path / "fallback_logs"
+    fallback.touch()
+
+    assert run_pipx_cli(["install", "--output", "json", "pycowsay"]) == 1
+
+    stdout, stderr = capsys.readouterr()
+    assert not stderr
+    (error,) = json.loads(stdout)["errors"]
+    assert error["code"] == "pipx_error"
+    assert error["message"].startswith(f"Cannot open the pipx log at {fallback}:")
+    assert "move the file blocking the directory" in error["message"]
+
+
 @pytest.fixture
 def locked_home(
     request: pytest.FixtureRequest,
