@@ -257,6 +257,59 @@ user cannot create one, pipx exits with this error and names the directory. With
 system directories, point ``PIPX_HOME``, ``PIPX_BIN_DIR``, and ``PIPX_MAN_DIR`` (or their ``PIPX_GLOBAL_*``
 counterparts) at directories you can write; see :doc:`configure-paths`.
 
+.. _pipx-on-ci:
+
+********************************************
+ ``Cannot write the shared pip path`` in CI
+********************************************
+
+Some Ubuntu images for GitHub Actions and Azure Pipelines set ``PIPX_HOME`` to ``/opt/pipx``.
+The ``pip`` backend refuses to create an environment there if another account can modify that directory or one of
+its parents. The error also affects ``pipx run``, which caches its virtual environments under ``PIPX_HOME``.
+See the `shared runner images <https://github.com/actions/runner-images>`_.
+
+On GitHub Actions, add this setup step before running pipx. It creates a private directory under ``RUNNER_TEMP``
+and sets the paths for the remaining steps in the job using `GitHub Actions workflow commands
+<https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands>`_. The new home starts empty.
+``GITHUB_PATH`` makes apps from ``pipx install`` available by name in later steps.
+
+.. code-block:: yaml
+
+    steps:
+      - name: Set pipx paths
+        run: |
+          pipx_dir=$(mktemp -d "$RUNNER_TEMP/pipx.XXXXXX")
+          {
+            printf 'PIPX_HOME=%s/home\n' "$pipx_dir"
+            printf 'PIPX_BIN_DIR=%s/bin\n' "$pipx_dir"
+            printf 'PIPX_MAN_DIR=%s/man\n' "$pipx_dir"
+          } >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$pipx_dir" >> "$GITHUB_PATH"
+      - run: pipx run pycowsay hello
+      - run: pipx install pycowsay
+      - run: pycowsay hello
+
+On Azure Pipelines, use ``AGENT_TEMPDIRECTORY`` and `Azure Pipelines logging commands
+<https://learn.microsoft.com/en-us/azure/devops/pipelines/scripts/logging-commands>`_.
+
+.. code-block:: yaml
+
+    steps:
+      - bash: |
+          set -e
+          pipx_dir=$(mktemp -d "$AGENT_TEMPDIRECTORY/pipx.XXXXXX")
+          printf '##vso[task.setvariable variable=PIPX_HOME]%s/home\n' "$pipx_dir"
+          printf '##vso[task.setvariable variable=PIPX_BIN_DIR]%s/bin\n' "$pipx_dir"
+          printf '##vso[task.setvariable variable=PIPX_MAN_DIR]%s/man\n' "$pipx_dir"
+          printf '##vso[task.prependpath]%s/bin\n' "$pipx_dir"
+        displayName: Set pipx paths
+      - bash: pipx run pycowsay hello
+      - bash: pipx install pycowsay
+      - bash: pycowsay hello
+
+On other CI systems with the same error, set :doc:`the pipx paths <configure-paths>` to directories under a
+job-owned location whose parent directories also meet the permission check.
+
 *************************
  Debian and Ubuntu issues
 *************************

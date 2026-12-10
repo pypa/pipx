@@ -307,6 +307,67 @@ def test_changeable_advice_leaves_out_chmod_for_a_location_owned_by_another_acco
     )
 
 
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("home", "location", "environment", "variable"),
+    [
+        pytest.param(
+            "/opt/pipx",
+            "/opt",
+            {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_TEMP": "/home/runner/work/_temp"},
+            "$RUNNER_TEMP",
+            id="github-ancestor",
+        ),
+        pytest.param(
+            "/opt/pipx",
+            "/opt/pipx/venvs",
+            {"TF_BUILD": "True", "AGENT_TEMPDIRECTORY": "/home/vsts/work/_temp"},
+            "$AGENT_TEMPDIRECTORY",
+            id="azure-venvs",
+        ),
+        pytest.param("/opt/pipx", "/opt/pipx", {"RUNNER_ENVIRONMENT": "github-hosted"}, "", id="missing-runner-temp"),
+        pytest.param("/opt/pipx", "/opt/pipx", {"TF_BUILD": "True"}, "", id="missing-agent-temp"),
+        pytest.param(
+            "/opt/pipx",
+            "/opt",
+            {"RUNNER_ENVIRONMENT": "self-hosted", "RUNNER_TEMP": "/home/runner/work/_temp"},
+            "",
+            id="self-hosted",
+        ),
+        pytest.param(
+            "/opt/custom",
+            "/opt",
+            {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_TEMP": "/home/runner/work/_temp"},
+            "",
+            id="custom-home",
+        ),
+        pytest.param(
+            "/opt/pipx",
+            "/",
+            {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_TEMP": "/home/runner/work/_temp"},
+            "",
+            id="unrelated-location",
+        ),
+    ],
+)
+def test_changeable_advice_for_ci(
+    mocker: MockerFixture,
+    home: str,
+    location: str,
+    environment: dict[str, str],
+    variable: str,
+) -> None:
+    mocker.patch.dict(os.environ, {"PIPX_HOME": home, **environment}, clear=True)
+
+    advice = changeable_advice(Path(location))
+
+    assert (
+        f"Set PIPX_HOME to a private directory under {variable} for this job." in advice,
+        "https://pipx.pypa.io/latest/how-to/troubleshoot.html#pipx-on-ci" in advice,
+        "set PIPX_BIN_DIR to a private directory and add it to PATH" in advice,
+    ) == (bool(variable),) * 3
+
+
 @pytest.mark.parametrize(
     ("given", "previous"),
     [
