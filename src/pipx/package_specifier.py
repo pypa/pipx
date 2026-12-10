@@ -2068,7 +2068,7 @@ def _split_index_options(
 
 
 def changeable_advice(location: Path) -> str:
-    """Explain how to stop other accounts from changing a pipx location.
+    """Suggest how to make a path pass the pipx trust check.
 
     :param location: the location another account can change.
     :returns: the sentences to append to an error about it.
@@ -2083,7 +2083,8 @@ def changeable_advice(location: Path) -> str:
     if (command := write_access_fix(location)) is None:
         return f"Another account can change {location}. Set PIPX_HOME to a directory only you can change."
     return (
-        f"Another account can change {location}. Remove that access with `{command}`, "
+        f"pipx rejected the write permissions on {location}. It checks each path component because a private parent "
+        f"only restricts access through that directory. Remove group and other write access with `{command}`, "
         "or set PIPX_HOME to a directory only you can change."
     )
 

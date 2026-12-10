@@ -95,8 +95,10 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         <https://docs.astral.sh/uv/>`_'s ``--config-file``, ``--project``, ``--directory``,
         ``--overrides``/``--override`` or ``--excludes``/``--exclude``, or ``file://`` or local-path index URL names a
         path that another account can change. pipx checks the path and its parents for group or world write permission
-        and ownership by someone other than you or root. On Linux, group write permission is allowed when the group is
-        named after you, is your primary group and has no other member, as the per-user groups of Debian and Ubuntu do.
+        and ownership by someone other than you or root. pipx checks each entry's permissions independently because a
+        parent with mode ``0700`` only restricts traversal through that directory. On Linux, group write permission
+        is allowed when the group is named after you, is your primary group and has no other member, as the per-user
+        groups of Debian and Ubuntu do.
         pipx only trusts that list when ``/etc/nsswitch.conf`` lists only ``files`` or ``systemd`` for ``passwd``,
         ``group`` and, when set, ``initgroups``, since a directory service such as LDAP can add members it cannot see,
         and it refuses an entry with an access control list. pipx also asks the system's own group lookup which groups
@@ -107,6 +109,10 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         one on your own group. A sticky directory can protect an existing entry you or root own. Commands that accept
         ``--pip-args`` can take those options again for a single run. ``pipx list --outdated`` reports the environment
         as failed when a recorded source fails these checks.
+
+        If pipx cannot verify that your group is private on Linux, run ``(umask 022; pipx install PACKAGE)`` so new
+        directories are created without group or other write access. For an existing entry you own, run the
+        ``chmod g-w,o-w`` command from the error to remove those write permissions.
     - - ``include_dependencies``
       - Whether pipx exposes apps and man pages from all dependencies.
     - - ``include_resources_from``
