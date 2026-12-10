@@ -109,6 +109,10 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         one on your own group. A sticky directory can protect an existing entry you or root own. Commands that accept
         ``--pip-args`` can take those options again for a single run. ``pipx list --outdated`` reports the environment
         as failed when a recorded source fails these checks.
+
+        If pipx cannot verify that your group is private on Linux, run ``(umask 022; pipx install PACKAGE)`` so new
+        directories are created without group or other write access. For an existing entry you own, run the
+        ``chmod g-w,o-w`` command from the error to remove those write permissions.
     - - ``include_dependencies``
       - Whether pipx exposes apps and man pages from all dependencies.
     - - ``include_resources_from``
