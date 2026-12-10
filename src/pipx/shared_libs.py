@@ -53,7 +53,7 @@ from pipx.paths import CTX
 from pipx.package_specifier import split_pip_upload_cutoff  # isort: skip
 from pipx.requires_python import unsatisfied_by_interpreter
 from pipx.subprocess_runner import get_site_packages, private_installer_staging, run_subprocess, subprocess_post_check
-from pipx.util import PipxError, get_venv_paths, read_pth_file
+from pipx.util import PipxError, get_venv_paths, mkdir_managed, read_pth_file
 
 from pipx.package_specifier import without_editable_pip_args  # isort: skip
 
@@ -179,7 +179,7 @@ class _SharedLibs:
     def _maintenance_lock(self) -> BaseFileLock:
         from pipx.util import owner_only_file_lock  # ruff:ignore[import-outside-top-level]  # shared setup only
 
-        self.root.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_managed(self.root.parent)
         return owner_only_file_lock(self.root.with_name(f".{self.root.name}.lock"))
 
     @property
@@ -271,12 +271,15 @@ class _SharedLibs:
                     wheel,
                 ],
                 env_overrides={"PIP_CONFIG_FILE": os.devnull},
+                managed_venv_write=True,
             )
         )
         return True
 
     def _bootstrap_pip(self) -> None:
-        subprocess_post_check(run_subprocess([self.python_path, "-m", "ensurepip", "--upgrade", "--default-pip"]))
+        subprocess_post_check(
+            run_subprocess([self.python_path, "-m", "ensurepip", "--upgrade", "--default-pip"], managed_venv_write=True)
+        )
 
     def _remove_setuptools(self) -> None:
         if any(self.root.glob("*/site-packages/setuptools")) or any(self.root.glob("*/*/site-packages/setuptools")):
@@ -314,7 +317,9 @@ class _SharedLibs:
             )
             with animate("creating shared libraries", do_animation=not verbose):
                 create_process: Final[CompletedProcess[str]] = run_subprocess(
-                    [python, "-c", script, "--without-pip", "--clear", self.root], run_dir=str(self.root)
+                    [python, "-c", script, "--without-pip", "--clear", self.root],
+                    run_dir=str(self.root),
+                    managed_venv_write=True,
                 )
             subprocess_post_check(create_process)
             self._site_packages.clear()
@@ -405,6 +410,7 @@ class _SharedLibs:
                     ],
                     run_dir=str(self.root),
                     env_overrides={**installer_source_environment(PIP), "PYTHONPATH": pythonpath},
+                    managed_venv_write=True,
                 )
             subprocess_post_check(upgrade_process)
 

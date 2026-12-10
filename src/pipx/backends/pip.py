@@ -31,7 +31,7 @@ from pipx.redact import redact_command_line
 from pipx.shared_libs import SHARED_LIBS, write_shared_pth
 from pipx.subprocess_runner import get_site_packages, run_subprocess, subprocess_post_check
 from pipx.trash import safe_unlink
-from pipx.util import PipxError, get_venv_paths, open_owner_only
+from pipx.util import PipxError, get_venv_paths, mkdir_managed, open_owner_only
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -145,14 +145,14 @@ class PipBackend(Backend):
             str(root),
         ]
         with animate("creating virtual environment", do_animation=not verbose):
-            venv_process: Final[CompletedProcess[str]] = run_subprocess(cmd, run_dir=str(root))
+            venv_process: Final[CompletedProcess[str]] = run_subprocess(cmd, run_dir=str(root), managed_venv_write=True)
         subprocess_post_check(venv_process)
 
         if not include_pip:
             SHARED_LIBS.create(verbose=verbose, pip_args=without_requirements(pip_args))
             _, python_path, _ = get_venv_paths(root)
             purelib: Final[Path] = get_site_packages(python_path)[0]
-            purelib.mkdir(parents=True, exist_ok=True)
+            mkdir_managed(purelib)
             write_shared_pth(root, purelib)
 
     def install_lock(

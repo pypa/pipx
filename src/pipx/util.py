@@ -77,7 +77,24 @@ def mkdir(path: Path) -> None:
     if path.is_dir():
         return
     _LOGGER.info("creating directory %s", path)
-    path.mkdir(parents=True, exist_ok=True)
+    mkdir_managed(path)
+
+
+def mkdir_managed(path: Path, *, mode: int = 0o755) -> None:
+    """Create pipx directories without granting group or other write access to newly created parents.
+
+    :param path: the directory to create.
+    :param mode: the requested mode of the leaf directory, before applying the umask.
+    """
+    if WINDOWS:
+        path.mkdir(mode=mode, parents=True, exist_ok=True)
+        return
+    try:
+        path.mkdir(mode=mode, exist_ok=True)
+    except FileNotFoundError:
+        # Path.mkdir applies its mode to the leaf only when parents=True.
+        mkdir_managed(path.parent)
+        path.mkdir(mode=mode, exist_ok=True)
 
 
 def which_on_path(executable: str) -> str | None:
@@ -279,6 +296,7 @@ __all__ = [
     "get_venv_paths",
     "is_file_name",
     "mkdir",
+    "mkdir_managed",
     "open_owner_only",
     "owner_only_file_lock",
     "read_pth_file",

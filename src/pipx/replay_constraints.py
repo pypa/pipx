@@ -42,7 +42,7 @@ from pipx.redact import has_url_credentials
 from pipx.replay_provenance import restore_replay_provenance
 from pipx.replay_wheels import check_replay_wheel_transport, materialize_replay_wheel, select_replay_wheel
 from pipx.script import installable_script, is_script_spec, script_installer_args, validate_script_install
-from pipx.util import PipxError
+from pipx.util import PipxError, mkdir_managed
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
@@ -621,7 +621,7 @@ def publish_pinned_snapshot(
         else RebuildPublication(local_bin_dir=options.local_bin_dir, local_man_dir=options.local_man_dir, resources={})
     )
     # A fresh environment starts with an empty backup to hold its publication journal.
-    venv_dir.mkdir(parents=True, exist_ok=True)
+    mkdir_managed(venv_dir)
     try:
         with (
             preserve_venv(venv_dir, enabled=True, recoverable=True) as backup,

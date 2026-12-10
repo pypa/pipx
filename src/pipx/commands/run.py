@@ -84,7 +84,14 @@ from pipx.requires_python import interpreter_for, unsatisfied_by_interpreter
 from pipx.script import ScriptMetadata, download_script, local_script, read_script_file, read_script_metadata
 from pipx.subprocess_runner import exec_app, run_pypackage_bin
 from pipx.trash import rmdir
-from pipx.util import PipxError, cli_operand_path, get_pypackage_bin_path, get_venv_paths, owner_only_file_lock
+from pipx.util import (
+    PipxError,
+    cli_operand_path,
+    get_pypackage_bin_path,
+    get_venv_paths,
+    mkdir_managed,
+    owner_only_file_lock,
+)
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
 
@@ -668,7 +675,7 @@ def _run_managed_script(
             if (cached := ready.with_suffix("")).is_dir():
                 _LOGGER.info("Reusing cached venv %s", cached)
                 return cached
-        cache_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_managed(cache_dir)
         # An installer can outlive pipx. A retry must use a path the earlier installer never received.
         run_venv_dir: Final[Path] = Path(tempfile.mkdtemp(prefix="venv-", dir=cache_dir))
         venv: Final[Venv] = Venv(run_venv_dir, python=python, verbose=options.verbose, backend=options.backend)

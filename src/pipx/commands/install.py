@@ -108,7 +108,7 @@ from pipx.result import (
     render_result,
 )
 from pipx.script import script_name_from_spec, validate_script_install
-from pipx.util import PipxError, get_venv_paths
+from pipx.util import PipxError, get_venv_paths, mkdir_managed
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import escape_control_chars, pipx_wrap, unwrapped
 
@@ -830,7 +830,7 @@ class _EnvironmentBuild:
 
     def run(self, venv: Venv, *, preserve_injections: bool = False) -> VenvMetadata:
         if validate_script_install(self.package_spec, self.pip_args):
-            venv.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            mkdir_managed(venv.root, mode=0o700)
         venv.create_venv(self.creation.venv_args, self.pip_args, override_shared=self.creation.override_shared)
         venv.pipx_metadata.exposure_enabled = self.creation.exposure_enabled
         venv.pipx_metadata.environment = venv.root.name

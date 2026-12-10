@@ -267,6 +267,7 @@ def test_shared_libs_create_without_bundled_pip_wheel(mocker: MockerFixture) -> 
         log_stderr: bool = True,
         run_dir: str | None = None,
         env_overrides: dict[str, str | None] | None = None,
+        managed_venv_write: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         process: Final[subprocess.CompletedProcess[str]] = run_subprocess(
             cmd,
@@ -275,6 +276,7 @@ def test_shared_libs_create_without_bundled_pip_wheel(mocker: MockerFixture) -> 
             log_stderr=log_stderr,
             run_dir=run_dir,
             env_overrides=env_overrides,
+            managed_venv_write=managed_venv_write,
         )
         if "--without-pip" in cmd:
             process.stdout = ""
