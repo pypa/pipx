@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-__lazy_modules__ = ["shutil", "textwrap"]
+__lazy_modules__ = ["textwrap"]
 
 import os
-import shutil
 import textwrap
 from typing import TYPE_CHECKING, Final
 
@@ -11,15 +10,16 @@ if TYPE_CHECKING:
     from typing import TextIO
 
 
-def pipx_wrap(text: str, subsequent_indent: str = "", *, keep_newlines: bool = False) -> str:
-    """Wrap text to the width of the terminal, keeping paragraphs apart.
+def pipx_wrap(text: str, subsequent_indent: str = "", *, keep_newlines: bool = False, stream: TextIO) -> str:
+    """Wrap text to the width of the terminal the stream writes to, keeping paragraphs apart.
 
     :param text: the text to wrap, dedented and stripped first.
     :param subsequent_indent: the indent of the lines after the first one.
     :param keep_newlines: keep the line breaks of the text instead of joining its paragraphs.
+    :param stream: the stream the text is written to, whose terminal sets the width.
     :returns: the wrapped text.
     """
-    width: Final[int] = max(shutil.get_terminal_size((80, 40)).columns, 40) - 2
+    width: Final[int] = max(terminal_size(stream, fallback=(80, 40)).columns, 40) - 2
     dedented: Final[str] = textwrap.dedent(text).strip()
     return "\n".join(
         textwrap.fill(line, width=width, subsequent_indent=subsequent_indent, break_on_hyphens=False)
@@ -51,6 +51,15 @@ def _positive_environment_number(name: str) -> int:
         return 0
 
 
+def unwrapped(text: str) -> str:
+    """Join text written over several source lines into one line, for a message wrapped once its stream is known.
+
+    :param text: the text, such as an indented triple-quoted string.
+    :returns: the stripped lines of the text joined by single spaces.
+    """
+    return " ".join(line for raw_line in text.splitlines() if (line := raw_line.strip()))
+
+
 def escape_control_chars(text: str) -> str:
     """Replace non-printable characters with Python escape sequences so terminal output stays literal.
 
@@ -66,4 +75,5 @@ __all__ = [
     "escape_control_chars",
     "pipx_wrap",
     "terminal_size",
+    "unwrapped",
 ]

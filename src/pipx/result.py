@@ -1,16 +1,20 @@
 from __future__ import annotations
 
-__lazy_modules__ = ["json", "pipx.util"]
+__lazy_modules__ = ["json", "pipx.util", "pipx.wrap"]
 
 import enum
 import json
 import logging
 import sys
 from dataclasses import asdict, dataclass
-from typing import Final, Generic, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Final, Generic, TypeAlias, TypeVar
 
 from pipx.constants import EXIT_CODE_OK, ExitCode
 from pipx.util import PipxError
+from pipx.wrap import pipx_wrap
+
+if TYPE_CHECKING:
+    from typing import TextIO
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -52,6 +56,8 @@ class OutputMessage:
     :param stream: the stream the line is written to.
     :param level: the severity of the line.
     :param notice: whether the line reports a choice pipx made on the user's behalf.
+    :param wrap_indent: the indent of continuation lines when the text is wrapped to the terminal it is written to, or
+        None to write the text as it is.
     """
 
     text: str
@@ -59,6 +65,8 @@ class OutputMessage:
     level: OutputLevel = OutputLevel.NORMAL
     # a choice pipx made on the user's behalf, which JSON output still reports on stderr beside the envelope
     notice: bool = False
+    # wrapped where it is written, since only then is the terminal known; each line of the text wraps on its own
+    wrap_indent: str | None = None
 
 
 # scripts key on the code and the identity fields, so they stay stable across releases
@@ -148,7 +156,7 @@ def render_result(result: OperationResult[_PayloadT], *, output: OutputFormat, q
         print(envelope)  # ruff:ignore[print]  # the JSON envelope is the command's machine-readable stdout payload
         for message in result.messages:
             if message.notice:
-                print(message.text, file=sys.stderr)  # ruff:ignore[print]  # user-facing CLI output
+                print(_displayed(message, sys.stderr), file=sys.stderr)  # ruff:ignore[print]  # user-facing CLI output
         return result.exit_code
 
     render_messages(result.messages, quiet=quiet)
@@ -195,6 +203,12 @@ def _error_payload(error: OperationError) -> dict[str, JsonValue]:
     return payload
 
 
+def _displayed(message: OutputMessage, stream: TextIO) -> str:
+    if message.wrap_indent is None:
+        return message.text
+    return pipx_wrap(message.text, message.wrap_indent, keep_newlines=True, stream=stream)
+
+
 def render_messages(messages: tuple[OutputMessage, ...], *, quiet: int) -> None:
     """Print messages to their streams, skipping those below the quiet level.
 
@@ -204,9 +218,11 @@ def render_messages(messages: tuple[OutputMessage, ...], *, quiet: int) -> None:
     for message in messages:
         if quiet <= message.level:
             if message.stream is OutputStream.LOG:
-                _LOGGER.warning(message.text)
+                # the console handler writes warnings to standard error
+                _LOGGER.warning(_displayed(message, sys.stderr))
             else:
-                print(message.text, file=sys.stderr if message.stream is OutputStream.STDERR else sys.stdout)
+                stream = sys.stdout if message.stream is OutputStream.STDOUT else sys.stderr
+                print(_displayed(message, stream), file=stream)
 
 
 def error_envelope(command: tuple[str, ...], error: OperationError, exit_code: ExitCode) -> str:

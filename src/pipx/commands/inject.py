@@ -87,7 +87,7 @@ from pipx.result import (
 from pipx.script import script_name_from_spec
 from pipx.util import InstalledNameMismatchError, PipxError
 from pipx.venv import Venv
-from pipx.wrap import pipx_wrap
+from pipx.wrap import unwrapped
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -420,13 +420,14 @@ def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown i
                 ),
                 messages=(
                     OutputMessage(
-                        text=pipx_wrap(
+                        text=unwrapped(
                             f"""
                             {HAZARD} {package_name} is already installed in {venv.name!r}.
                             Not modifying existing installation in '{venv.root}'.
                             Pass '--force' to force installation.
                             """
-                        )
+                        ),
+                        wrap_indent="",
                     ),
                 ),
             ),

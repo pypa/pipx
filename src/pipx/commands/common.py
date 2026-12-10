@@ -66,7 +66,7 @@ from pipx.result import OutputMessage, OutputStream
 from pipx.trash import safe_unlink
 from pipx.util import PipxError, is_file_name, mkdir
 from pipx.venv import Venv
-from pipx.wrap import escape_control_chars, pipx_wrap
+from pipx.wrap import escape_control_chars, pipx_wrap, unwrapped
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
@@ -440,17 +440,17 @@ def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install
         if not userpath.in_current_path(str(local_bin_dir)):
             messages.append(
                 OutputMessage(
-                    text=pipx_wrap(
+                    text=unwrapped(
                         f"""
                         {HAZARD}  Note: '{local_bin_dir}' is not on your PATH
                         environment variable. These apps will not be globally
                         accessible until your PATH is updated. Run `pipx ensurepath` to
                         automatically add it, or manually modify your PATH in your
                         shell's config file (e.g. ~/.bashrc).
-                        """,
-                        subsequent_indent=" " * 4,
+                        """
                     ),
                     stream=OutputStream.LOG,
+                    wrap_indent=" " * 4,
                 )
             )
         messages.append(OutputMessage(text=f"done! {STARS}", stream=OutputStream.STDERR))
@@ -753,6 +753,7 @@ def _symlink_package_resource(
                 PATH at {existing_executable_on_path}
                 """,
                 subsequent_indent=" " * 4,
+                stream=sys.stderr,
             )
         )
     return None
@@ -836,6 +837,7 @@ def _warn_kept_link(symlink_path: Path, path: Path, *, exists: bool) -> None:
             pipx_wrap(
                 f"{HAZARD}  {symlink_path!s} changed while pipx checked it; pipx did not link it to {path!s}.",
                 subsequent_indent=" " * 4,
+                stream=sys.stderr,
             )
         )
         return
@@ -847,6 +849,7 @@ def _warn_kept_link(symlink_path: Path, path: Path, *, exists: bool) -> None:
             place instead of linking it to {path!s}.
             """,
             subsequent_indent=" " * 4,
+            stream=sys.stderr,
         )
     )
 

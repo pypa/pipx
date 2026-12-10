@@ -42,11 +42,16 @@ def ensure_pipx_paths(*, force: bool, prepend: bool, all_shells: bool, dry_run: 
 
         if dry_run:
             print(  # ruff:ignore[print]  # user-facing CLI output
-                pipx_wrap("This was a dry run; no changes were made to the system PATH configuration.")
+                pipx_wrap(
+                    "This was a dry run; no changes were made to the system PATH configuration.", stream=sys.stdout
+                )
             )
         elif written:
             print(  # ruff:ignore[print]  # user-facing CLI output
-                pipx_wrap("Users must open a new terminal or re-login for the PATH change to take effect."), end="\n\n"
+                pipx_wrap(
+                    "Users must open a new terminal or re-login for the PATH change to take effect.", stream=sys.stdout
+                ),
+                end="\n\n",
             )
 
         print(f"Otherwise pipx is ready to go! {STARS}")  # ruff:ignore[print]  # user-facing CLI output
@@ -67,7 +72,9 @@ def ensure_pipx_paths(*, force: bool, prepend: bool, all_shells: bool, dry_run: 
 
     if dry_run:
         print(  # ruff:ignore[print]  # user-facing CLI output
-            pipx_wrap("This was a dry run; no changes were made to your PATH or shell configuration files.")
+            pipx_wrap(
+                "This was a dry run; no changes were made to your PATH or shell configuration files.", stream=sys.stdout
+            )
         )
         return EXIT_CODE_OK
 
@@ -77,7 +84,8 @@ def ensure_pipx_paths(*, force: bool, prepend: bool, all_shells: bool, dry_run: 
                 """
                 Consider adding shell completions for pipx. Run 'pipx
                 completions' for instructions.
-                """
+                """,
+                stream=sys.stdout,
             ),
             end="\n\n",
         )
@@ -89,7 +97,8 @@ def ensure_pipx_paths(*, force: bool, prepend: bool, all_shells: bool, dry_run: 
                 f"""
                 {HAZARD}  All pipx binary directories are already in PATH. To add them
                 again anyway, try again with the '--force' flag.
-                """
+                """,
+                stream=sys.stderr,
             ),
         )
 
@@ -100,7 +109,8 @@ def ensure_pipx_paths(*, force: bool, prepend: bool, all_shells: bool, dry_run: 
                 You will need to open a new terminal or re-login for the PATH
                 changes to take effect. Alternatively, you can source your shell's
                 config file with e.g. 'source ~/.bashrc'.
-                """
+                """,
+                stream=sys.stdout,
             ),
             end="\n\n",
         )
@@ -127,7 +137,11 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
             raise _global_path_error(location, error, action="read") from error
         if existing == contents:
             print(  # ruff:ignore[print]  # user-facing CLI output
-                pipx_wrap(f"{location} is already in the system PATH configuration.", subsequent_indent=" " * 4)
+                pipx_wrap(
+                    f"{location} is already in the system PATH configuration.",
+                    subsequent_indent=" " * 4,
+                    stream=sys.stdout,
+                )
             )
             return False
         # the name alone does not make the file pipx's: an administrator may keep other settings in it
@@ -143,6 +157,7 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
             pipx_wrap(
                 f"Would write {location} to the system PATH configuration at {_GLOBAL_PATH_FILE}.",
                 subsequent_indent=" " * 4,
+                stream=sys.stdout,
             )
         )
         return False
@@ -152,6 +167,7 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
         pipx_wrap(
             f"Success! Added {location} to the system PATH configuration at {_GLOBAL_PATH_FILE}.",
             subsequent_indent=" " * 4,
+            stream=sys.stdout,
         )
     )
     return True
@@ -239,6 +255,7 @@ def ensure_path(location: Path, *, force: bool, prepend: bool, all_shells: bool,
                 pipx_wrap(
                     f"Would {'prepend' if prepend else 'append'} {location_str} to the PATH environment variable.",
                     subsequent_indent=" " * 4,
+                    stream=sys.stdout,
                 )
             )
             return False, False
@@ -250,6 +267,7 @@ def ensure_path(location: Path, *, force: bool, prepend: bool, all_shells: bool,
                 pipx_wrap(
                     f"Success! Added {location_str} to the PATH environment variable.",
                     subsequent_indent=" " * 4,
+                    stream=sys.stdout,
                 )
             )
         else:
@@ -258,6 +276,7 @@ def ensure_path(location: Path, *, force: bool, prepend: bool, all_shells: bool,
                     f"{HAZARD}  {location_str} is not added to the PATH environment variable successfully. "
                     f"You may need to add it to PATH manually.",
                     subsequent_indent=" " * 4,
+                    stream=sys.stdout,
                 )
             )
         return path_added, userpath.need_shell_restart(location_str)
@@ -271,11 +290,12 @@ def ensure_path(location: Path, *, force: bool, prepend: bool, all_shells: bool,
                 with e.g. 'source ~/.bashrc'.
                 """,
                 subsequent_indent=" " * 4,
+                stream=sys.stdout,
             )
         )
     else:
         print(  # ruff:ignore[print]  # user-facing CLI output
-            pipx_wrap(f"{location_str} is already in PATH.", subsequent_indent=" " * 4)
+            pipx_wrap(f"{location_str} is already in PATH.", subsequent_indent=" " * 4, stream=sys.stdout)
         )
     return False, need_shell_restart
 

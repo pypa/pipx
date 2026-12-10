@@ -110,7 +110,7 @@ from pipx.result import (
 from pipx.script import script_name_from_spec, validate_script_install
 from pipx.util import PipxError, get_venv_paths
 from pipx.venv import Venv, VenvContainer
-from pipx.wrap import escape_control_chars, pipx_wrap
+from pipx.wrap import escape_control_chars, pipx_wrap, unwrapped
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator, Sequence
@@ -431,7 +431,8 @@ def _get_python_interpreter(source_interpreter: Path | None) -> str | None:
             f"""
             The exported python interpreter '{source_interpreter}' is ignored
             as {reason}; using the default python instead.
-            """
+            """,
+            stream=sys.stdout,
         )
     )
 
@@ -899,13 +900,14 @@ def _handle_existing_install(
     if not options.existing.reinstall and options.existing.force and options.environment.python_flag_passed:
         messages.append(
             OutputMessage(
-                text=pipx_wrap(
+                text=unwrapped(
                     f"""
                     pipx ignores --python when you pass --force.
                     To reinstall {build.package_name} with {python},
                     run `pipx reinstall {venv.name} --python {python}` instead.
                     """
-                )
+                ),
+                wrap_indent="",
             )
         )
     if options.existing.force:
@@ -931,15 +933,13 @@ def _handle_existing_install(
     installed_version: Final[str] = escape_control_chars(venv.pipx_metadata.main_package.package_version)
     messages.append(
         OutputMessage(
-            text=pipx_wrap(
-                f"""
-                {venv.name!r}{f" ({installed_version})" if installed_version else ""} is already installed. Not
-                modifying existing installation in '{escape_control_chars(str(venv.root))}'.
-                Pass '--force' to force installation, or use
-                'pipx upgrade {escape_control_chars(venv.name)}' to upgrade.
-                """,
-                keep_newlines=True,
-            )
+            text=(
+                f"{venv.name!r}{f' ({installed_version})' if installed_version else ''} is already installed. Not\n"
+                f"modifying existing installation in '{escape_control_chars(str(venv.root))}'.\n"
+                "Pass '--force' to force installation, or use\n"
+                f"'pipx upgrade {escape_control_chars(venv.name)}' to upgrade."
+            ),
+            wrap_indent="",
         )
     )
     return _ExistingInstall(
@@ -1024,13 +1024,14 @@ def _upgrade_existing_venv(
             remove_stale_venv_resources(previous_resource_paths, venv, options.local_bin_dir, options.local_man_dir)
     return None, (
         OutputMessage(
-            text=pipx_wrap(
+            text=unwrapped(
                 f"""
                 upgraded package {escape_control_chars(venv.name)} from {escape_control_chars(installed_version)} to
                 {escape_control_chars(package_metadata.package_version)}
                 (location: {escape_control_chars(str(venv.root))})
                 """
-            )
+            ),
+            wrap_indent="",
         ),
     )
 

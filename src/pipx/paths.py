@@ -4,6 +4,7 @@ __lazy_modules__ = ["pipx.self_install", "pipx.wrap", "typing"]
 
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -185,6 +186,7 @@ class _PathContext:
                         "fallback to the new location, it is safe to delete the fallback location."
                     ),
                     subsequent_indent=" " * 4,
+                    stream=sys.stderr,
                 )
             )
 

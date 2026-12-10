@@ -51,7 +51,7 @@ from pipx.venv_inspect import (
     get_distributions_by_name,
     get_required_dependency_names,
 )
-from pipx.wrap import pipx_wrap
+from pipx.wrap import unwrapped
 
 if TYPE_CHECKING:
     from pipx.options import UninjectOptions
@@ -82,7 +82,7 @@ def uninject(venv_dir: Path, dependencies: list[str], options: UninjectOptions) 
         return _uninject_failure(
             venv.name,
             None,
-            pipx_wrap(
+            unwrapped(
                 f"""
                 Can't uninject from Virtual Environment {venv_dir.name!r}.
                 {venv_dir.name!r} has no internal pipx metadata.
@@ -91,6 +91,7 @@ def uninject(venv_dir: Path, dependencies: list[str], options: UninjectOptions) 
                 """
             ),
             stream=OutputStream.STDERR,
+            wrap_indent="",
         )
 
     errors: Final[list[OperationError]] = []
@@ -124,11 +125,12 @@ def _uninject_failure(
     error: str,
     *,
     stream: OutputStream = OutputStream.LOG,
+    wrap_indent: str | None = None,
 ) -> OperationResult[InjectionData]:
     return OperationResult(
         command=("uninject",),
         data=InjectionData(packages=(), skipped=()),
-        messages=(OutputMessage(text=error, stream=stream, level=OutputLevel.ERROR),),
+        messages=(OutputMessage(text=error, stream=stream, level=OutputLevel.ERROR, wrap_indent=wrap_indent),),
         exit_code=EXIT_CODE_UNINJECT_ERROR,
         errors=(
             OperationError(code="package_uninject_failed", message=error, environment=environment, package=package),
@@ -160,13 +162,13 @@ def _uninject_dep(
         return _uninject_failure(
             venv.name,
             package_name,
-            pipx_wrap(
+            unwrapped(
                 f"""
                 {package_name} is the main package of {venv.root.name}
                 venv. Use `pipx uninstall {venv.root.name}` to uninstall instead of uninject.
-                """,
-                subsequent_indent=" " * 4,
+                """
             ),
+            wrap_indent=" " * 4,
         )
 
     if package_name not in venv.pipx_metadata.injected_packages:

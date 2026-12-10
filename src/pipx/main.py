@@ -308,6 +308,7 @@ def get_command_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
             "  PIPX_USE_EMOJI         Overrides emoji behavior. Default value varies based on platform.",
             subsequent_indent=" " * 24,  # match the indent of argparse options
             keep_newlines=True,
+            stream=sys.stdout,
         ),
     )
 
@@ -2076,6 +2077,7 @@ def _setup(args: argparse.Namespace) -> None:
                 (https://github.com/pypa/pipx/issues/82).
                 """,
                 subsequent_indent=" " * 4,
+                stream=sys.stderr,
             )
         )
 
@@ -2261,7 +2263,7 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
             if output is OutputFormat.JSON:
                 raise
             print(  # ruff:ignore[print]  # user-facing CLI output
-                pipx_wrap(f"{HAZARD} {error}", subsequent_indent=" " * 4)
+                pipx_wrap(f"{HAZARD} {error.raw_message}", subsequent_indent=" " * 4, stream=sys.stdout)
             )
             return EXIT_CODE_SPECIFIED_PYTHON_EXECUTABLE_NOT_FOUND
 
