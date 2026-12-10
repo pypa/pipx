@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pipx.animate import animate
 from pipx.colors import BOLD, RED
 from pipx.constants import ExitCode
 from pipx.emojis import SLEEP
@@ -43,7 +44,6 @@ from typing import TYPE_CHECKING, Final
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from pipx.animate import animate
 from pipx.commands.common import (
     defer_post_install_actions,
     expose_package_resources,
