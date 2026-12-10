@@ -123,6 +123,8 @@ Or upgrade everything at once:
 
     $ pipx upgrade-all
 
+While pipx checks for updates, it shows progress on standard error even if every app is already up to date.
+
 .. tip::
 
     See what has an update before upgrading with ``pipx list --outdated``. The output lists each package's installed and

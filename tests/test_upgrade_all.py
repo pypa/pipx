@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import io
 import json
 import logging
 import os
@@ -8,12 +9,14 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 from dataclasses import replace
 from threading import Barrier, Event
 from typing import TYPE_CHECKING, Final, ParamSpec, TypeVar
 
 import pytest
 
+import pipx.animate
 from harness import (
     PIPX_METADATA_LEGACY_VERSIONS,
     SKIP_IF_WINDOWS,
@@ -46,12 +49,50 @@ def test_upgrade_all() -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_all_none(capsys: pytest.CaptureFixture[str]) -> None:
+def test_upgrade_all_none(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pipx.animate, "STDERR_IS_TTY", False)
     assert not run_pipx_cli(["install", "pycowsay"])
+    capsys.readouterr()
 
     assert not run_pipx_cli(["upgrade-all"])
 
-    assert "No packages upgraded after running 'pipx upgrade-all'" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert captured.err == "checking for updates...\n"
+    assert "No packages upgraded after running 'pipx upgrade-all'" in captured.out
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_animates_while_checking_for_updates(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
+
+    checking: Final[Event] = Event()
+    drawn: Final[Event] = Event()
+
+    class _Screen(io.StringIO):
+        def write(self, text: str, /) -> int:
+            if checking.is_set() and text.endswith(" checking for updates"):
+                drawn.set()
+            return super().write(text)
+
+    monkeypatch.setattr(sys, "stderr", _Screen())
+    monkeypatch.setattr(pipx.animate, "STDERR_IS_TTY", True)
+    monkeypatch.setattr(pipx.animate, "EMOJI_SUPPORT", True)
+    monkeypatch.setattr(pipx.animate, "WINDOWS", False)
+    monkeypatch.setenv("COLUMNS", "80")
+
+    def check_package(
+        cmd: Sequence[str | Path], **kwargs: str | dict[str, str | None]
+    ) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        checking.set()
+        assert drawn.wait(timeout=5)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="[]", stderr="")
+
+    check: Final[MockType] = mocker.patch("pipx.backends.pip.run_subprocess", autospec=True, side_effect=check_package)
+
+    assert (run_pipx_cli(["upgrade-all"]), check.call_count) == (0, 1)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pipx.animate import animate
 from pipx.colors import BOLD, RED
 from pipx.constants import ExitCode
 from pipx.emojis import SLEEP
@@ -635,16 +636,17 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     :param options: the options of the upgrade.
     :returns: the result listing the upgraded packages and the skipped ones.
     """
-    outdated: Final[OutdatedData] = inspect_outdated(
-        venv_container,
-        OutdatedOptions(
-            include_injected=options.include_injected,
-            upgradable_only=True,
-            pip_args=options.pip_args,
-            skip=options.skip,
-            backend=options.backend,
-        ),
-    )
+    with animate("checking for updates", do_animation=not options.verbose):
+        outdated: Final[OutdatedData] = inspect_outdated(
+            venv_container,
+            OutdatedOptions(
+                include_injected=options.include_injected,
+                upgradable_only=True,
+                pip_args=options.pip_args,
+                skip=options.skip,
+                backend=options.backend,
+            ),
+        )
     candidates: Final[set[tuple[str, str]]] = {
         (package.environment, package.package) for package in outdated.packages
     } | {
