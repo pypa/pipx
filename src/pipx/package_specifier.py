@@ -2073,12 +2073,31 @@ def changeable_advice(location: Path) -> str:
     :param location: the location another account can change.
     :returns: the sentences to append to an error about it.
     """
+    if (temp_variable := _ci_temp_variable(location)) is not None:
+        return (
+            f"Another account can change {location}. Set PIPX_HOME to a private directory under ${temp_variable} "
+            "for this job. To install apps, set PIPX_BIN_DIR to a private directory and add it to PATH. "
+            "See https://pipx.pypa.io/latest/how-to/troubleshoot.html#pipx-on-ci."
+        )
+
     if (command := write_access_fix(location)) is None:
         return f"Another account can change {location}. Set PIPX_HOME to a directory only you can change."
     return (
         f"Another account can change {location}. Remove that access with `{command}`, "
         "or set PIPX_HOME to a directory only you can change."
     )
+
+
+def _ci_temp_variable(location: Path) -> str | None:
+    if os.environ.get("PIPX_HOME") != "/opt/pipx" or not (
+        location == Path("/opt") or location.is_relative_to("/opt/pipx")
+    ):
+        return None
+    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("RUNNER_TEMP"):
+        return "RUNNER_TEMP"
+    if os.environ.get("TF_BUILD") == "True" and os.environ.get("AGENT_TEMPDIRECTORY"):
+        return "AGENT_TEMPDIRECTORY"
+    return None
 
 
 def write_access_fix(location: Path) -> str | None:
