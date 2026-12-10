@@ -1,2 +1,0 @@
-Suggest a private job directory when GitHub Actions or Azure Pipelines sets ``PIPX_HOME=/opt/pipx`` and pipx rejects
-the runner's permissions.

@@ -1,2 +1,0 @@
-When pipx rejects a directory's write permissions, the error explains why the check applies inside a private parent
-directory and shows how to remove the write access.

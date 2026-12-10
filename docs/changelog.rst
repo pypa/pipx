@@ -14,6 +14,76 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-20-0:
+
+`1.20.0 <https://github.com/pypa/pipx/tree/1.20.0>`_ - 2026-12-10
+=================================================================
+
+.. _release-1-20-0-added:
+
+Added
+-----
+
+- When ``pipx ensurepath --global`` cannot read or write the system PATH configuration file, the error now names the
+  file and the reason, and tells you to add the bin directory to ``PATH`` yourself, or to run pipx with ``sudo`` when
+  access was refused (:pr:`2726`) by :user:`Doooo4love` and :user:`gaborbernat`.
+
+.. _release-1-20-0-fixed:
+
+Fixed
+-----
+
+- Suggest a private job directory when GitHub Actions or Azure Pipelines sets ``PIPX_HOME=/opt/pipx`` and pipx rejects
+  the runner's permissions (:pr:`2739`) by :user:`gaborbernat`. (:issue:`2714`)
+- When pipx rejects a directory's write permissions, the error explains why the check applies inside a private parent
+  directory and shows how to remove the write access (:pr:`2740`) by :user:`gaborbernat`. (:issue:`2734`)
+- Fresh Linux root containers in GitHub Actions can install apps when ``/github/home`` fails pipx's permission check.
+  With implicit storage paths, pipx uses ``.pipx-github-actions`` in root's account home (:pr:`2743`) by
+  :user:`gaborbernat`.
+- On POSIX, a fresh install or managed run with an existing interpreter can use ``umask 0002`` when the existing parent
+  directories pass pipx's permission checks. pipx masks group and other write permissions when it creates its home and
+  virtual environment directories or installs shared pip (:pr:`2741`) by :user:`gaborbernat`.
+- On Windows, ``pipx run --python-args`` and a quoted ``pipx runpip`` command line now drop the quotes around each
+  argument: ``-W "ignore:some message"`` reaches Python and ``list --format 'freeze'`` reaches pip without the quotes.
+  Arguments split on spaces, tabs and line breaks. Double quotes and backslashes follow the Microsoft C runtime rule,
+  where 2n backslashes before ``"`` become n and the quote opens or closes, and 2n+1 become n and a literal ``"``;
+  backslashes before a ``"`` that closes a quoted word stay as typed, so ``"C:\My Dir\"`` keeps its trailing backslash.
+  A single quote opens a quote at the start of a word or right after an ``=`` that isn't part of ``==``, ``!=``, ``<=``
+  or ``>=`` and closes at the next single quote, so ``C:\Users\O'Brien`` and ``pycache_prefix='C:\My Cache'`` both work.
+  A single-quoted value can't hold an apostrophe, ``\"`` right before a space ends the quote, and a ``"`` in unquoted
+  code acts as a quote, so write ``-c 'print(" ")'`` instead of ``-c "print(\" \")"`` and ``-c 'print("hi")'`` instead
+  of ``-c print("hi")``. An unclosed quote in a ``pipx runpip`` command line now reports ``invalid pip arguments``
+  instead of a traceback, on every platform (:pr:`2727`) by :user:`Xeltic69` and :user:`gaborbernat`.
+- Quote package specs in the commands pipx suggests, so they work when pasted into shells such as zsh: the ``pipx[uv]``
+  install examples in the docs, the hint shown when ``uv`` is missing, and the ``pipx run --spec`` hints listed when an
+  app is not found (:pr:`2490`) by :user:`iceberg-kitten`, :user:`fallintoplace` and :user:`gaborbernat`.
+- Reject an empty or blank package spec, such as ``pipx install "$PKG"`` with ``PKG`` unset, instead of installing the
+  project in the working directory. ``pipx run`` and its ``--with``, ``pipx inject`` and ``--preinstall`` reject it too,
+  on both backends (:pr:`2725`) by :user:`driftwright` and :user:`gaborbernat`.
+- Report a missing local package path in ``pipx install``, ``pipx inject``, ``pipx run --spec``, and ``pipx
+  install-all``. For example, ``pipx install ./missing-project`` reports ``./missing-project does not exist``
+  (:pr:`2738`) by :user:`cansentay` and :user:`gaborbernat`.
+- Suggest a private container directory when pipx rejects the mounted home in a GitHub Actions job running as root
+  (:pr:`2742`) by :user:`gaborbernat`.
+- The progress spinner now shows when standard output is redirected but standard error is still a terminal, and fits the
+  width of that terminal; pip and uv progress bars that pipx forwards to standard error now fit that terminal too. On
+  Windows the spinner hides and restores the cursor of the console standard error writes to (:pr:`2730`) by
+  :user:`gaborbernat`.
+- When a ``--global`` command cannot create its folders and ``PIPX_GLOBAL_*`` variables are set, the suggested ``sudo``
+  command now keeps those variables, so pipx uses the same folders when run as root. When the system forbids the change
+  even for root, the error gives that reason and no longer suggests ``sudo`` (:pr:`2729`) by :user:`gaborbernat`.
+- When a file blocks a directory that pipx needs to create, pipx reports the path and suggests moving the file.
+  Read-only commands such as ``pipx list`` can use the platform log directory if a file blocks the configured log path
+  (:pr:`2736`) by :user:`Doooo4love` and :user:`gaborbernat`.
+- ``pipx upgrade-all`` shows progress again while checking for updates, even when every package is already up to date
+  (:pr:`2735`) by :user:`xixi-box` and :user:`gaborbernat`.
+- pipx no longer writes terminal escape codes into standard output when standard output is redirected to a file or pipe
+  while standard error is a terminal and ``COLUMNS`` is exported; the spinner now clears only standard error, where it
+  draws (:pr:`2728`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+- pipx now wraps each message to the width of the terminal it is printed on. Warnings and errors on standard error no
+  longer wrap at 80 columns when standard output is redirected to a file or pipe, and ``pipx uninject --output json``
+  error messages no longer contain line breaks (:pr:`2731`) by :user:`gaborbernat`.
+
 .. _release-1-19-4:
 
 `1.19.4 <https://github.com/pypa/pipx/tree/1.19.4>`_ - 2026-12-09

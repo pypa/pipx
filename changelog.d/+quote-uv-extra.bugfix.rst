@@ -1,1 +1,0 @@
-Quote package specs in the commands pipx suggests, so they work when pasted into shells such as zsh: the ``pipx[uv]`` install examples in the docs, the hint shown when ``uv`` is missing, and the ``pipx run --spec`` hints listed when an app is not found.
