@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Final
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
+from pipx.animate import animate
 from pipx.commands.common import (
     defer_post_install_actions,
     expose_package_resources,
@@ -624,16 +625,17 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     :param options: the options of the upgrade.
     :returns: the result listing the upgraded packages and the skipped ones.
     """
-    outdated: Final[OutdatedData] = inspect_outdated(
-        venv_container,
-        OutdatedOptions(
-            include_injected=options.include_injected,
-            upgradable_only=True,
-            pip_args=options.pip_args,
-            skip=options.skip,
-            backend=options.backend,
-        ),
-    )
+    with animate("checking for updates", do_animation=not options.verbose):
+        outdated: Final[OutdatedData] = inspect_outdated(
+            venv_container,
+            OutdatedOptions(
+                include_injected=options.include_injected,
+                upgradable_only=True,
+                pip_args=options.pip_args,
+                skip=options.skip,
+                backend=options.backend,
+            ),
+        )
     candidates: Final[set[tuple[str, str]]] = {
         (package.environment, package.package) for package in outdated.packages
     } | {

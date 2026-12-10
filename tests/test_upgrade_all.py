@@ -55,6 +55,16 @@ def test_upgrade_all_none(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_all_reports_checking_for_updates(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["upgrade-all"])
+
+    assert capsys.readouterr().err == "checking for updates...\n"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_all_warns_system_site_packages_is_ignored(caplog: pytest.LogCaptureFixture) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
 
