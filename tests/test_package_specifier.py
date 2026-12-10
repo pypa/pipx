@@ -391,7 +391,8 @@ def test_changeable_advice_for_root_job_container(
     advice = changeable_advice(Path(location))
 
     assert (
-        f"pipx rejected the permissions on {location}. Set PIPX_HOME to a private directory in the container." in advice,
+        f"pipx rejected the permissions on {location}. Set PIPX_HOME to a private directory in the container."
+        in advice,
         "https://pipx.pypa.io/latest/how-to/troubleshoot.html#pipx-in-containers" in advice,
     ) == (has_hint, has_hint)
 
