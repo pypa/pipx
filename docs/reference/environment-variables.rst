@@ -93,6 +93,15 @@ If a legacy home directory already exists on disk, pipx keeps its virtual enviro
 ``PIPX_HOME`` default: ``~/.local/pipx`` on any platform, and ``~\pipx`` on Windows. pipx uses them only when present
 and when ``PIPX_HOME`` is unset. See :doc:`Configure paths <../how-to/configure-paths>` to migrate off them.
 
+In a Linux GitHub Actions container running as root with ``HOME=/github/home``, pipx checks whether another account
+can change its default home path. If that check fails, pipx uses ``.pipx-github-actions`` in root's account home
+(usually ``/root/.pipx-github-actions``). This applies when the standard and legacy homes are absent, no
+``PIPX_HOME`` or XDG directory override is set, and the account home passes the permission check.
+
+pipx keeps the logs, caches, and virtual environments there. Apps, man pages, and completions go under the same
+directory by default. An explicit destination still takes priority. For example, with ``PIPX_BIN_DIR=/usr/bin``,
+``pipx install poetry`` exposes ``/usr/bin/poetry`` while its environment lives under ``/root/.pipx-github-actions``.
+
 On Unix, a pipx installation that manages itself recovers ``PIPX_HOME`` and ``PIPX_DEFAULT_PYTHON`` from its own
 virtual environment when those variables are unset, and ``PIPX_BIN_DIR`` when pipx was launched through its exposed
 link, so later shells stay attached to the same installation.

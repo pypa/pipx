@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
 from platformdirs import user_cache_path, user_log_path
 
-from harness import SKIP_IF_WINDOWS
-from pipx import paths
+from harness import ONLY_LINUX, SKIP_IF_WINDOWS, run_pipx_cli
+from pipx import package_specifier, paths
 from pipx.paths import CTX
+from pipx.util import PipxError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -115,3 +117,158 @@ def test_context_honors_xdg_cache_home(without_pipx_home: pytest.MonkeyPatch, tm
     CTX.make_local()
 
     assert CTX.venv_cache == cache / "pipx"
+
+
+@pytest.fixture
+def actions_passwd_home(without_pipx_home: pytest.MonkeyPatch, tmp_path: Path, mocker: MockerFixture) -> Path:
+    import pwd  # ruff:ignore[import-outside-top-level]  # Linux-only fixture
+
+    without_pipx_home.setenv("HOME", "/github/home")
+    without_pipx_home.setenv("GITHUB_ACTIONS", "true")
+    for name in ("PIPX_BIN_DIR", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"):
+        without_pipx_home.delenv(name, raising=False)
+    for name in ("OVERRIDE_PIPX_BIN_DIR", "OVERRIDE_PIPX_MAN_DIR", "OVERRIDE_PIPX_COMPLETION_DIR"):
+        without_pipx_home.setattr(paths, name, None)
+    default_home = tmp_path / "default"
+    without_pipx_home.setattr(paths, "DEFAULT_PIPX_HOME", default_home)
+    without_pipx_home.setattr(paths, "FALLBACK_PIPX_HOMES", [tmp_path / "legacy"])
+    without_pipx_home.setattr(os, "geteuid", mocker.create_autospec(os.geteuid, return_value=0))
+    (passwd_home := tmp_path / "root").mkdir()
+    without_pipx_home.setattr(
+        pwd,
+        "getpwuid",
+        mocker.create_autospec(
+            pwd.getpwuid, return_value=pwd.struct_passwd(("root", "x", 0, 0, "", str(passwd_home), "/bin/sh"))
+        ),
+    )
+    without_pipx_home.setattr(
+        package_specifier,
+        "changeable_by_others",
+        mocker.create_autospec(package_specifier.changeable_by_others, side_effect={default_home: default_home}.get),
+    )
+    return passwd_home
+
+
+@ONLY_LINUX
+def test_actions_uses_account_home_before_logging(
+    actions_passwd_home: Path, without_pipx_home: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    without_pipx_home.setenv("PIPX_BIN_DIR", str(tmp_path / "usr-bin"))
+    CTX.make_local()
+
+    assert not run_pipx_cli(["environment", "--value", "PIPX_HOME"])
+
+    home = actions_passwd_home / ".pipx-github-actions"
+    assert (
+        capsys.readouterr().out.strip(),
+        CTX.bin_dir,
+        CTX.man_dir,
+        CTX.completion_dir,
+        CTX.logs,
+        CTX.venv_cache,
+        CTX.trash,
+        CTX.logs.is_dir(),
+    ) == (
+        str(home),
+        tmp_path / "usr-bin",
+        home / "man",
+        home / "share",
+        home / "logs",
+        home / ".cache",
+        home / ".trash",
+        True,
+    )
+
+
+@ONLY_LINUX
+def test_actions_reports_selected_home_in_help(actions_passwd_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.make_local()
+    with pytest.raises(SystemExit) as exit_info:
+        run_pipx_cli(["--help"])
+
+    assert exit_info.value.code == 0
+    assert str(actions_passwd_home / ".pipx-github-actions" / "venvs") in capsys.readouterr().out
+
+
+@ONLY_LINUX
+@pytest.mark.usefixtures("actions_passwd_home")
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        pytest.param("GITHUB_ACTIONS", "false", id="outside-actions"),
+        pytest.param("HOME", "/home/root", id="ordinary-home"),
+        pytest.param("XDG_CACHE_HOME", "custom-cache", id="xdg"),
+        pytest.param("PIPX_HOME", "custom-pipx", id="explicit-pipx-home"),
+    ],
+)
+def test_actions_respects_nonalternate_paths(without_pipx_home: pytest.MonkeyPatch, name: str, value: str) -> None:
+    without_pipx_home.setenv(name, value)
+    CTX.make_local()
+
+    home = CTX.home
+    CTX.select_actions_home()
+
+    assert CTX.home == home
+
+
+@ONLY_LINUX
+@pytest.mark.usefixtures("actions_passwd_home")
+@pytest.mark.parametrize("dirname", [pytest.param("default", id="default"), pytest.param("legacy", id="legacy")])
+def test_actions_keeps_existing_stores(tmp_path: Path, dirname: str) -> None:
+    (existing := tmp_path / dirname).mkdir()
+    CTX.make_local()
+
+    CTX.select_actions_home()
+
+    assert CTX.home == existing
+
+
+@ONLY_LINUX
+@pytest.mark.usefixtures("actions_passwd_home")
+def test_actions_keeps_trusted_home(without_pipx_home: pytest.MonkeyPatch) -> None:
+    without_pipx_home.setattr(package_specifier, "changeable_by_others", lambda _path: None)
+    CTX.make_local()
+
+    home = CTX.home
+    CTX.select_actions_home()
+
+    assert CTX.home == home
+
+
+@ONLY_LINUX
+@pytest.mark.usefixtures("actions_passwd_home")
+def test_actions_keeps_non_root_home(without_pipx_home: pytest.MonkeyPatch) -> None:
+    without_pipx_home.setattr(os, "geteuid", lambda: 1001)
+    CTX.make_local()
+
+    home = CTX.home
+    CTX.select_actions_home()
+
+    assert CTX.home == home
+
+
+@ONLY_LINUX
+def test_actions_rejects_symlink_log_directory(actions_passwd_home: Path) -> None:
+    (home := actions_passwd_home / ".pipx-github-actions").mkdir()
+    (home / "logs").symlink_to(actions_passwd_home, target_is_directory=True)
+    CTX.make_local()
+
+    with pytest.raises(PipxError) as error:
+        CTX.select_actions_home()
+
+    assert error.value.raw_message == (
+        f"Cannot use {home} for GitHub Actions because its home or log directory is a symlink."
+    )
+
+
+@ONLY_LINUX
+def test_actions_global_ignores_local_fallback_error(
+    actions_passwd_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home := actions_passwd_home / ".pipx-github-actions").mkdir()
+    (home / "logs").symlink_to(actions_passwd_home, target_is_directory=True)
+    CTX.make_local()
+
+    assert not run_pipx_cli(["environment", "--global", "--value", "PIPX_HOME"])
+
+    assert capsys.readouterr().out.strip() == str(tmp_path / "global" / "pipxhome")

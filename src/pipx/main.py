@@ -201,11 +201,17 @@ def cli() -> ExitCode:
 
 
 def _dispatch(argv: list[str]) -> ExitCode:
+    actions_home_error: PipxError | None = None
+    try:
+        CTX.select_actions_home()
+    except PipxError as error:
+        # The parser needs the local paths for help and completion, but --global can bypass a local path error.
+        actions_home_error = error
     parser: Final[argparse.ArgumentParser] = get_command_parser()
     argcomplete.autocomplete(parser, always_complete_options=False)
     parsed_pipx_args: Final[argparse.Namespace] = parse_pipx_args(parser, argv)
     try:
-        _setup(parsed_pipx_args)
+        _setup(parsed_pipx_args, actions_home_error=actions_home_error)
         check_args(parsed_pipx_args)
         if not parsed_pipx_args.command:
             parser.print_help()
@@ -2015,7 +2021,7 @@ def parse_pipx_args(parser: argparse.ArgumentParser, args: list[str]) -> argpars
     return parser.parse_args(args)
 
 
-def _setup(args: argparse.Namespace) -> None:
+def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) -> None:
     _validate_environment_variables()
     if "version" in args and args.version:
         print(__version__)  # ruff:ignore[print]  # user-facing CLI output
@@ -2023,6 +2029,8 @@ def _setup(args: argparse.Namespace) -> None:
 
     if is_global := not constants.WINDOWS and getattr(args, "is_global", False):
         CTX.make_global()
+    elif actions_home_error is not None:
+        raise actions_home_error
 
     verbose: Final[int] = (
         -2 if _output_format(args) is OutputFormat.JSON else getattr(args, "verbose", 0) - getattr(args, "quiet", 0)
@@ -2119,7 +2127,10 @@ def _setup_logging(verbose: int) -> None:
     pipx_str: Final[str] = BOLD(GREEN("pipx >")) if sys.stdout and sys.stdout.isatty() else "pipx >"
     try:
         log_stream: TextIOWrapper = _open_log_file(CTX.logs)
-    except (FileExistsError, NotADirectoryError, PermissionError):
+    except (FileExistsError, NotADirectoryError, PermissionError) as error:
+        if CTX.using_actions_home:
+            msg = f"Cannot open the pipx log at {error.filename}: {error.strerror}. Set PIPX_HOME explicitly."
+            raise PipxError(msg, wrap_message=False) from error
         try:
             log_stream = _open_log_file(platformdirs.user_log_path("pipx"))
         except (FileExistsError, NotADirectoryError) as error:
