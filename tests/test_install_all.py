@@ -823,9 +823,7 @@ def test_install_all_reports_injected_failure(
     result: Final[int] = run_pipx_cli(["install-all", str(spec_file)])
 
     error: Final[str] = " ".join(capsys.readouterr().err.split())
-    expected_error: Final[str] = " ".join(
-        pipx_wrap(f"Unable to parse package spec: {missing_spec}", stream=sys.stderr).split()
-    )
+    expected_error: Final[str] = " ".join(pipx_wrap(f"{Path(missing_spec)} does not exist", stream=sys.stderr).split())
     assert (result, expected_error in error) == (1, True)
 
 
