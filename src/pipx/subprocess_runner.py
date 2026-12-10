@@ -11,9 +11,9 @@ __lazy_modules__ = [
     "pipx.fanout",
     "pipx.redact",
     "pipx.util",
+    "pipx.wrap",
     "pty",
     "select",
-    "shutil",
     "struct",
     "subprocess",
     "termios",
@@ -25,7 +25,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -47,6 +46,7 @@ from pipx.constants import MINGW, WINDOWS
 from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt, uninterrupted
 from pipx.redact import has_url_credentials, redact_command_line, redact_url_credentials
 from pipx.util import PipxError
+from pipx.wrap import terminal_size
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
@@ -307,11 +307,11 @@ def _run_streaming_subprocess(
     env: dict[str, str],
 ) -> subprocess.CompletedProcess[str]:
     stdout_destination: Final[TextIO] = sys.stderr if _STREAM_STDOUT_TO_STDERR.get() else sys.stdout
-    # Windows has no pseudo-terminal to hand the child, so it reads a pipe and rich, which pip draws its bar with,
-    # takes TTY_COMPATIBLE for the terminal we forward the output to and COLUMNS for a width it cannot measure.
+    # rich, which pip draws its bar with, takes TTY_COMPATIBLE and COLUMNS for the terminal we forward the output to;
+    # on Windows the child reads a pipe and cannot measure that terminal itself
     if stdout_destination.isatty():
         env.setdefault("TTY_COMPATIBLE", "1")
-        env.setdefault("COLUMNS", str(shutil.get_terminal_size().columns))
+        env.setdefault("COLUMNS", str(terminal_size(stdout_destination, fallback=(80, 24)).columns))
     stdout_chunks: Final[list[str]] = []
     stderr_chunks: Final[list[str]] = []
     channels: Final[dict[str, _StreamChannel]] = {
@@ -386,7 +386,7 @@ def _open_stream_channel(destination: TextIO) -> _StreamChannel:
     # hand the child a pseudo-terminal instead whenever the platform offers one
     if not WINDOWS and destination.isatty():
         reader, child = pty.openpty()
-        size: Final[os.terminal_size] = shutil.get_terminal_size()
+        size: Final[os.terminal_size] = terminal_size(destination, fallback=(80, 24))
         with suppress(OSError):
             fcntl.ioctl(child, termios.TIOCSWINSZ, struct.pack("HHHH", size.lines, size.columns, 0, 0))
         return _StreamChannel(reader=reader, child=child, terminal=True)

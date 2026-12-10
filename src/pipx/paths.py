@@ -3,6 +3,7 @@ from __future__ import annotations
 __lazy_modules__ = ["pipx.self_install", "pipx.wrap", "typing"]
 
 import logging
+import os
 import sys
 from dataclasses import dataclass
 from functools import cached_property
@@ -199,6 +200,19 @@ def get_expanded_environ(env_name: str) -> Path | None:
     return Path(value).expanduser().absolute() if (value := get_environment_value(env_name)) else None
 
 
+def global_sudo_hint() -> str:
+    """Build the sudo prefix for permission hints about global paths.
+
+    :returns: The sudo prefix with nonempty global path variables preserved across sudo's environment reset.
+    """
+    kept: Final[str] = ",".join(
+        name
+        for name in ("PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR", "PIPX_GLOBAL_MAN_DIR", "PIPX_GLOBAL_COMPLETION_DIR")
+        if os.environ.get(name)
+    )
+    return f"sudo --preserve-env={kept}" if kept else "sudo"
+
+
 #: The paths that pipx uses, resolved from the environment and the overrides.
 CTX: Final[_PathContext] = _PathContext()
 
@@ -222,4 +236,5 @@ __all__ = [
     "OVERRIDE_PIPX_MAN_DIR",
     "OVERRIDE_PIPX_SHARED_LIBS",
     "get_expanded_environ",
+    "global_sudo_hint",
 ]

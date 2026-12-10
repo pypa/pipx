@@ -110,6 +110,7 @@ from pipx.paths import (
     DEFAULT_PIPX_GLOBAL_HOME,
     DEFAULT_PIPX_GLOBAL_MAN_DIR,
     DEFAULT_PIPX_MAN_DIR,
+    global_sudo_hint,
 )
 from pipx.redact import redact_url_credentials
 from pipx.result import OperationError, OperationResult, OutputFormat, error_envelope, render_result
@@ -2088,14 +2089,7 @@ def _unwritable_home_fix(error: PermissionError, *, is_global: bool) -> str:
     # root can fix a refused access, but not a folder the system forbids changing (EPERM), such as an immutable one
     if error.errno != errno.EACCES:
         return folders
-    # sudo resets the environment, so the global folders a user picked have to be carried over for pipx to create them
-    kept: Final[str] = ",".join(
-        name
-        for name in ("PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR", "PIPX_GLOBAL_MAN_DIR", "PIPX_GLOBAL_COMPLETION_DIR")
-        if os.environ.get(name)
-    )
-    sudo: Final[str] = f"sudo --preserve-env={kept}" if kept else "sudo"
-    return f"run pipx with {sudo}, or {folders}"
+    return f"run pipx with {global_sudo_hint()}, or {folders}"
 
 
 def _validate_environment_variables() -> None:

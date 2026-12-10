@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from pipx.emojis import EMOJI_SUPPORT
 
-__lazy_modules__ = ["logging", "pipx.fanout", "shutil", "threading"]
+__lazy_modules__ = ["logging", "pipx.fanout", "pipx.wrap", "threading"]
 
 import logging
-import shutil
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,6 +13,7 @@ from typing import TYPE_CHECKING, Final
 
 from pipx.constants import WINDOWS
 from pipx.fanout import output_is_held
+from pipx.wrap import terminal_size
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -50,7 +50,7 @@ def animate(message: str, *, do_animation: bool, delay: float = 0) -> Generator[
         return
 
     minimum_columns: Final[int] = 16
-    if not do_animation or not STDERR_IS_TTY or shutil.get_terminal_size(fallback=(0, 0)).columns <= minimum_columns:
+    if not do_animation or not STDERR_IS_TTY or terminal_size(sys.stderr, fallback=(0, 0)).columns <= minimum_columns:
         sys.stderr.write(f"{message}...\n")
         yield
         return
@@ -85,7 +85,7 @@ def animate(message: str, *, do_animation: bool, delay: float = 0) -> Generator[
 
 
 def _print_animation(message: str, event: Event, delay: float, spinner: _Spinner) -> None:
-    term_cols: Final[int] = shutil.get_terminal_size(fallback=(9999, 24)).columns
+    term_cols: Final[int] = terminal_size(sys.stderr, fallback=(9999, 24)).columns
     event.wait(delay)
     while not event.wait(0):
         for symbol in spinner.frames:
@@ -131,7 +131,7 @@ def _win_cursor(*, visible: bool) -> None:
     if sys.platform != "win32":  # narrows the platform so the type checker accepts ctypes.windll
         return
     cursor_info: Final[_CursorInfo] = _CursorInfo()
-    handle: Final[int] = ctypes.windll.kernel32.GetStdHandle(-11)
+    handle: Final[int] = ctypes.windll.kernel32.GetStdHandle(-12)  # STD_ERROR_HANDLE
     ctypes.windll.kernel32.GetConsoleCursorInfo(handle, ctypes.byref(cursor_info))
     cursor_info.visible = visible
     ctypes.windll.kernel32.SetConsoleCursorInfo(handle, ctypes.byref(cursor_info))

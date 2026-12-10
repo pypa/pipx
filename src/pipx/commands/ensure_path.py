@@ -6,7 +6,6 @@ __lazy_modules__ = ["pipx.paths", "pipx.util", "pipx.wrap", "re", "shlex", "typi
 
 import errno
 import logging
-import os
 import re
 import shlex
 import site
@@ -18,7 +17,7 @@ from typing import Final, Literal
 import userpath
 
 from pipx.constants import EXIT_CODE_OK, MACOS, ExitCode
-from pipx.paths import CTX
+from pipx.paths import CTX, global_sudo_hint
 from pipx.util import PipxError
 from pipx.wrap import pipx_wrap
 
@@ -175,16 +174,9 @@ def _ensure_global_path(location: Path, *, force: bool, prepend: bool, dry_run: 
 
 
 def _global_path_error(location: Path, error: OSError, *, action: Literal["read", "write"]) -> PipxError:
-    # sudo resets the environment, so the global folders a user picked have to be carried over for pipx to use them
-    kept: Final[str] = ",".join(
-        name
-        for name in ("PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR", "PIPX_GLOBAL_MAN_DIR", "PIPX_GLOBAL_COMPLETION_DIR")
-        if os.environ.get(name)
-    )
-    sudo: Final[str] = f"sudo --preserve-env={kept}" if kept else "sudo"
     # root can fix a refused access, but not a missing or read-only directory, nor an immutable file (EPERM)
     fix: Final[str] = (
-        f"Run pipx with {sudo}, or add {location} to PATH yourself."
+        f"Run pipx with {global_sudo_hint()}, or add {location} to PATH yourself."
         if error.errno == errno.EACCES
         else f"Add {location} to PATH yourself."
     )
