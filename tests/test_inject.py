@@ -175,7 +175,7 @@ def test_inject_json_reports_partial_failure(
                 {
                     "code": "package_inject_failed",
                     "environment": "pycowsay",
-                    "message": f"Unable to parse package spec: {missing_project}",
+                    "message": f"{missing_project} does not exist",
                     "package": str(missing_project),
                 }
             ],

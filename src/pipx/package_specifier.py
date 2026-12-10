@@ -441,6 +441,9 @@ def _parse_local_path(package_spec: str, base: Path | None) -> _LocalPath:
         separator: Final[str] = os.sep if split_path_extras(str(resolved))[1] and resolved.is_dir() else ""
         return _LocalPath(path=f"{resolved}{separator}{package_extras_str}")
 
+    if "/" in package_path_str or os.sep in package_path_str or Path(package_path_str).drive:
+        msg = f"{redact_url_credentials(package_path_str)} does not exist"
+        raise PipxError(msg)
     msg = f"Unable to parse package spec: {redact_url_credentials(package_spec)}"
     raise PipxError(msg)
 
