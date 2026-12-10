@@ -21,7 +21,14 @@ import pytest
 from harness import SKIP_IF_WINDOWS, WIN
 from pipx.fanout import fan_out
 from pipx.redact import redact_url_credentials
-from pipx.subprocess_runner import exec_app, get_site_packages, run_pypackage_bin, run_subprocess, subprocess_post_check
+from pipx.subprocess_runner import (
+    exec_app,
+    get_site_packages,
+    run_pypackage_bin,
+    run_subprocess,
+    stream_subprocess_stdout_to_stderr,
+    subprocess_post_check,
+)
 from pipx.util import PipxError
 
 if TYPE_CHECKING:
@@ -259,9 +266,7 @@ def test_subprocess_stream_reports_the_terminal_to_the_child(
     monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
     monkeypatch.delenv("COLUMNS", raising=False)
     mocker.patch("pipx.subprocess_runner.sys.stdout.isatty", return_value=stdout_is_a_terminal, autospec=True)
-    mocker.patch(
-        "pipx.subprocess_runner.shutil.get_terminal_size", return_value=os.terminal_size((120, 40)), autospec=True
-    )
+    mocker.patch("pipx.subprocess_runner.terminal_size", return_value=os.terminal_size((120, 40)), autospec=True)
     result: Final[subprocess.CompletedProcess[str]] = run_subprocess(
         [
             sys.executable,
@@ -272,6 +277,32 @@ def test_subprocess_stream_reports_the_terminal_to_the_child(
     )
 
     assert result.stdout.strip() == expected
+
+
+@SKIP_IF_WINDOWS
+def test_subprocess_stream_sizes_the_child_by_the_terminal_it_writes_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fcntl  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import pty  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    import struct  # ruff:ignore[import-outside-top-level]  # only needed to pack the terminal size
+    import termios  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    controller, terminal = pty.openpty()
+    fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
+    monkeypatch.delenv("COLUMNS", raising=False)
+    monkeypatch.delenv("LINES", raising=False)
+    monkeypatch.setattr(sys, "__stdout__", StringIO())
+    with (
+        os.fdopen(terminal, "w", encoding="utf-8") as stderr,
+        os.fdopen(controller, "rb", buffering=0),
+        stream_subprocess_stdout_to_stderr(enabled=True),
+    ):
+        monkeypatch.setattr(sys, "stderr", stderr)
+        result: Final[subprocess.CompletedProcess[str]] = run_subprocess(
+            [sys.executable, "-c", "import os; print(os.environ['COLUMNS'], os.get_terminal_size(1).columns)"],
+            stream_output=True,
+        )
+
+    assert result.stdout.split() == ["50", "50"]
 
 
 @pytest.mark.parametrize(
@@ -518,9 +549,7 @@ def terminal_stdout(mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
     monkeypatch.delenv("COLUMNS", raising=False)
     mocker.patch("pipx.subprocess_runner.sys.stdout.isatty", return_value=True, autospec=True)
-    mocker.patch(
-        "pipx.subprocess_runner.shutil.get_terminal_size", return_value=os.terminal_size((120, 40)), autospec=True
-    )
+    mocker.patch("pipx.subprocess_runner.terminal_size", return_value=os.terminal_size((120, 40)), autospec=True)
 
 
 @pytest.mark.parametrize(
