@@ -307,6 +307,31 @@ On Azure Pipelines, use ``AGENT_TEMPDIRECTORY`` and `Azure Pipelines logging com
       - bash: pipx install pycowsay
       - bash: pycowsay hello
 
+.. _pipx-in-containers:
+
+GitHub Actions job containers
+=============================
+
+GitHub Actions can mount a runner-owned directory as ``/github/home`` and set ``HOME`` to it. A Linux job that runs
+as root inside the container can then hit the permission check when pipx uses that mount for its virtual
+environments. See the `runner's container setup
+<https://github.com/actions/runner/blob/75697f7df6b1104a47f8109b276e38f700fd921f/src/Runner.Worker/ContainerOperationProvider.cs#L310-L314>`_.
+
+For a system-wide app install in a disposable container, run ``pipx install --global poetry``. This uses the
+container's global pipx directories. With the defaults, later steps find the app if ``/usr/local/bin`` is on
+``PATH``.
+
+To keep a per-user pipx home inside the container, set ``PIPX_HOME`` to a directory owned by the container user
+under a trusted path. For the root user in the Fedora job container, this keeps the original bin directory
+and leaves ``HOME`` available to other tools:
+
+.. code-block:: yaml
+
+    - run: pipx install poetry
+      env:
+        PIPX_HOME: /root/.local/share/pipx
+        PIPX_BIN_DIR: /usr/bin
+
 On other CI systems with the same error, set :doc:`the pipx paths <configure-paths>` to directories under a
 job-owned location whose parent directories also meet the permission check.
 

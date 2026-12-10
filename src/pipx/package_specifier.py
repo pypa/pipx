@@ -2080,6 +2080,18 @@ def changeable_advice(location: Path) -> str:
             "See https://pipx.pypa.io/latest/how-to/troubleshoot.html#pipx-on-ci."
         )
 
+    if (
+        sys.platform == "linux"
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("HOME") == "/github/home"
+        and location.is_relative_to("/github/home")
+        and os.geteuid() == 0
+    ):
+        return (
+            f"pipx rejected the permissions on {location}. Set PIPX_HOME to a private directory in the container. "
+            "See https://pipx.pypa.io/latest/how-to/troubleshoot.html#pipx-in-containers."
+        )
+
     if (command := write_access_fix(location)) is None:
         return f"Another account can change {location}. Set PIPX_HOME to a directory only you can change."
     return (

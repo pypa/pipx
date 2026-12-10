@@ -368,6 +368,34 @@ def test_changeable_advice_for_ci(
     ) == (bool(variable),) * 3
 
 
+@ONLY_LINUX
+@pytest.mark.parametrize(
+    ("environment", "location", "uid", "has_hint"),
+    [
+        pytest.param({"GITHUB_ACTIONS": "true", "HOME": "/github/home"}, "/github/home", 0, True, id="mount"),
+        pytest.param(
+            {"GITHUB_ACTIONS": "true", "HOME": "/github/home"}, "/github/home/.local/share/pipx", 0, True, id="child"
+        ),
+        pytest.param({"GITHUB_ACTIONS": "true", "HOME": "/github/home"}, "/github/home", 1001, False, id="non-root"),
+        pytest.param({"HOME": "/github/home"}, "/github/home", 0, False, id="outside-actions"),
+        pytest.param({"GITHUB_ACTIONS": "true", "HOME": "/root"}, "/github/home", 0, False, id="other-home"),
+        pytest.param({"GITHUB_ACTIONS": "true", "HOME": "/github/home"}, "/opt", 0, False, id="outside-mount"),
+    ],
+)
+def test_changeable_advice_for_root_job_container(
+    mocker: MockerFixture, environment: dict[str, str], location: str, uid: int, *, has_hint: bool
+) -> None:
+    mocker.patch.dict(os.environ, environment, clear=True)
+    mocker.patch.object(os, "geteuid", return_value=uid, autospec=True)
+
+    advice = changeable_advice(Path(location))
+
+    assert (
+        f"pipx rejected the permissions on {location}. Set PIPX_HOME to a private directory in the container." in advice,
+        "https://pipx.pypa.io/latest/how-to/troubleshoot.html#pipx-in-containers" in advice,
+    ) == (has_hint, has_hint)
+
+
 @pytest.mark.parametrize(
     ("given", "previous"),
     [
