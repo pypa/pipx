@@ -258,6 +258,23 @@ user cannot create one, pipx exits with this error and names the directory. With
 system directories, point ``PIPX_HOME``, ``PIPX_BIN_DIR``, and ``PIPX_MAN_DIR`` (or their ``PIPX_GLOBAL_*``
 counterparts) at directories you can write; see :doc:`configure-paths`.
 
+******************************************
+ pipx cannot trust the Python interpreter
+******************************************
+
+On macOS and Linux, pipx checks the interpreter and each directory and symbolic link on the way to it before using an
+installed environment. The error names the first path it rejects. On macOS, pipx accepts group write permission for
+the system's ``admin`` group, including on a Homebrew directory such as ``/opt/homebrew/opt``.
+
+If write permission causes the error, pipx names the group by its numeric ID, reports write permission for others,
+or reports both. For a path you own, the suggested ``chmod`` command removes the rejected permissions. For example,
+``chmod o-w /opt/homebrew/opt`` removes write permission for others and keeps the group's permissions. If the path
+must stay writable or belongs to another account, reinstall with a trusted interpreter:
+
+.. code-block:: console
+
+    $ pipx reinstall TOOL --python /path/to/trusted/python
+
 .. _pipx-on-ci:
 
 ********************************************
