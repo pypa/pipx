@@ -24,7 +24,7 @@ from harness import (
 from package_info import PKG
 from pipx.commands import common
 from pipx.paths import CTX
-from pipx.pipx_metadata_file import JsonEncoderHandlesPath, PipxMetadata
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.util import PipxError
 from pipx.venv import Venv
 from pipx.wrap import pipx_wrap
@@ -421,29 +421,31 @@ def test_install_all_rejects_an_injection_without_a_package_spec(
     )
 
 
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_install_all_reports_a_file_in_place_of_an_environment(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_install_all_keeps_a_file_at_the_environment_path(
+    snapshot_with_injection: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    entry: Final[Path] = CTX.venvs / "mytool"
-    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry = CTX.venvs / "tool"
     entry.write_text("keep me", encoding="utf-8")
-    metadata = PipxMetadata(entry, read=False).to_dict()
-    metadata["main_package"].update(package="mytool", package_or_url="mytool", package_version="1.0")
-    # a pinned injection is what makes install-all publish a snapshot, which reads the entry as a directory
-    metadata["injected_packages"]["plug"] = dict(
-        metadata["main_package"], package="plug", package_or_url="plug", pinned=True
-    )
-    snapshot: Final[Path] = tmp_path / "pipx.json"
-    snapshot.write_text(
-        json.dumps({"venvs": {"mytool": {"metadata": metadata}}}, cls=JsonEncoderHandlesPath), encoding="utf-8"
-    )
 
-    assert run_pipx_cli(["install-all", str(snapshot)]) == 1
+    assert run_pipx_cli(["install-all", str(snapshot_with_injection)]) == 1
 
-    output = capsys.readouterr()
-    assert "Cannot install mytool:" in " ".join((output.out + output.err).split())
+    message = f"Cannot install tool: {entry} is not a directory. Move or remove it and try again."
+    assert pipx_wrap(message, stream=sys.stderr) in capsys.readouterr().err
     assert entry.read_text(encoding="utf-8") == "keep me"
+
+
+def test_install_all_keeps_a_broken_link_at_the_environment_path(
+    snapshot_with_injection: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = CTX.venvs / "tool"
+    entry.symlink_to("gone", target_is_directory=True)
+
+    assert run_pipx_cli(["install-all", "--force", str(snapshot_with_injection)]) == 1
+
+    message = f"Cannot install tool: {entry} is not a directory. Move or remove it and try again."
+    assert pipx_wrap(message, stream=sys.stderr) in capsys.readouterr().err
+    assert entry.readlink() == Path("gone")
+    assert not entry.exists()
 
 
 def test_install_all_can_retry_after_a_pinned_injection_fails(

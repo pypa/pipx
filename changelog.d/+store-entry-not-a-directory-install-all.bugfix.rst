@@ -1,2 +1,2 @@
-A file or a broken symlink at an environment path now stops ``pipx install-all`` with a message instead of a
-traceback, and the path is left untouched.
+When a file or broken symlink occupies an environment path, ``pipx install-all`` reports the path and continues with
+the other environments in the snapshot.
