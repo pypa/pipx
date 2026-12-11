@@ -144,6 +144,11 @@ Verify:
 Run it after installing a new Python version so every app moves to it. Use ``--python`` to target a specific
 interpreter and ``--skip PKG ...`` to exclude environments.
 
+If pipx reports that an older environment has no preinstall history and you never used ``--preinstall`` for it, run
+``pipx reinstall --assume-no-preinstalls NAME``. Use ``pipx reinstall-all --assume-no-preinstalls`` when this holds
+for every included environment with missing history. pipx still replays any recorded requirements. For an environment
+that used preinstalls, :doc:`supply its original requirements in a snapshot </reference/metadata>`.
+
 If a legacy environment would rebuild under a name another environment already uses, pipx reports the collision and
 leaves the legacy environment at its current path.
 

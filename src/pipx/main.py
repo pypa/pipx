@@ -1251,9 +1251,18 @@ def _add_reinstall(
     )
     _complete_with(parser.add_argument("package", metavar="ENVIRONMENT"), venv_completer)
     _add_python_options(parser)
+    _add_assume_no_preinstalls(parser)
     _add_backend_arg(parser)
     _add_output_option(parser)
     parser.set_defaults(func=_cmd_reinstall)
+
+
+def _add_assume_no_preinstalls(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--assume-no-preinstalls",
+        action="store_true",
+        help="Confirm you used no --preinstall options for any selected environment with missing preinstall history.",
+    )
 
 
 def _cmd_reinstall(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[ReinstallData]:
@@ -1261,10 +1270,11 @@ def _cmd_reinstall(args: argparse.Namespace, ctx: _DispatchContext) -> Operation
     with ctx.venv_container.venv_lock(venv_dir) as venv_lock:
         from pipx.commands.reinstall import reinstall
 
-        return reinstall(venv_dir, _reinstall_options(ctx), venv_lock=venv_lock)
+        options = _reinstall_options(ctx, assume_no_preinstalls=args.assume_no_preinstalls)
+        return reinstall(venv_dir, options, venv_lock=venv_lock)
 
 
-def _reinstall_options(ctx: _DispatchContext) -> ReinstallOptions:
+def _reinstall_options(ctx: _DispatchContext, *, assume_no_preinstalls: bool = False) -> ReinstallOptions:
     return ReinstallOptions(
         local_bin_dir=CTX.bin_dir,
         local_man_dir=CTX.man_dir,
@@ -1273,6 +1283,7 @@ def _reinstall_options(ctx: _DispatchContext) -> ReinstallOptions:
         python_flag_passed=ctx.python_flag_passed,
         backend=ctx.backend,
         skip=ctx.skip_list,
+        assume_no_preinstalls=assume_no_preinstalls,
     )
 
 
@@ -1299,16 +1310,16 @@ def _add_reinstall_all(subparsers: argparse._SubParsersAction, shared_parser: ar
     )
     _add_python_options(parser)
     parser.add_argument("--skip", nargs="+", default=[], help="skip these packages")
+    _add_assume_no_preinstalls(parser)
     _add_backend_arg(parser)
     _add_output_option(parser)
     parser.set_defaults(func=_cmd_reinstall_all)
 
 
 def _cmd_reinstall_all(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult[ReinstallData]:
-    del args
     from pipx.commands.reinstall import reinstall_all
 
-    return reinstall_all(ctx.venv_container, _reinstall_options(ctx))
+    return reinstall_all(ctx.venv_container, _reinstall_options(ctx, assume_no_preinstalls=args.assume_no_preinstalls))
 
 
 def _add_health(
