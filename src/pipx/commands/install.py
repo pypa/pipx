@@ -200,6 +200,7 @@ def _install_spec_venv(
     venv_dir: Final[Path] = venv_container.get_venv_dir(f"{main_package.package}{main_package.exposure.suffix}")
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # report setup and installer failures for this snapshot entry
+        _reject_non_directory_store_entry(venv_dir, f"{main_package.package}{main_package.exposure.suffix}")
         package_pip_args: Final[list[list[str]]] = _snapshot_pip_args(venv_metadata, packages, venv_dir, options)
         with (
             locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock,
@@ -309,6 +310,12 @@ def _install_spec_venv(
     if deferred_messages:
         render_messages(tuple(deferred_messages), quiet=0)
     return venv_dir.name, True
+
+
+def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
+    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
+        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
+        raise PipxError(msg)
 
 
 def _snapshot_pip_args(
@@ -805,12 +812,6 @@ def _install_into_venv(
             return False
         run.packages.append(_installed_package(built, package_name))
         return True
-
-
-def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
-    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
-        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
-        raise PipxError(msg)
 
 
 # holds everything needed to fill a venv, letting pipx repeat it when the first interpreter turns out unsupported
