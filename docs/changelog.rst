@@ -14,6 +14,22 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-1:
+
+`1.21.1 <https://github.com/pypa/pipx/tree/1.21.1>`_ - 2026-12-11
+=================================================================
+
+.. _release-1-21-1-fixed:
+
+Fixed
+-----
+
+- When a file or broken symlink occupies an environment path, ``pipx install-all`` reports the path and continues with
+  the other environments in the snapshot (:pr:`2748`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+- When pipx refuses an environment's interpreter, it identifies the owner or write permission that failed the check. For
+  paths you own, the suggested ``chmod`` command removes only the rejected write permissions (:pr:`2750`) by
+  :user:`xixi-box` and :user:`gaborbernat`.
+
 .. _release-1-21-0:
 
 `1.21.0 <https://github.com/pypa/pipx/tree/1.21.0>`_ - 2026-12-11
