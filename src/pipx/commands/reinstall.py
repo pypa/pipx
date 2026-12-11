@@ -266,6 +266,7 @@ def _rebuild_venv(
         )
         raise PipxError(msg)
 
+    preinstalls = _reinstall_preinstalls(venv, assume_no_preinstalls=options.assume_no_preinstalls)
     main_pip_args, injected_pip_args = _reinstall_args(venv, options, main_package)
     old_resource_paths: Final[set[Path]] = _reinstall_resources(venv, options.local_bin_dir, options.local_man_dir)
     running: Final[bool] = runs_from_venv(venv_dir)
@@ -302,7 +303,7 @@ def _rebuild_venv(
                         python=options.python,
                         venv_args=venv.pipx_metadata.venv_args,
                         python_flag_passed=options.python_flag_passed,
-                        preinstall_packages=main_package.preinstall_packages,
+                        preinstall_packages=preinstalls,
                     ),
                     existing=ExistingOptions(force=True, reinstall=True),
                     pip_args=main_pip_args,
@@ -372,6 +373,22 @@ def _rebuild_venv(
     )
 
 
+def _reinstall_preinstalls(venv: Venv, *, assume_no_preinstalls: bool) -> list[str] | None:
+    package = venv.pipx_metadata.main_package
+    if package.lock_file is not None:
+        return package.preinstall_packages
+    if package.preinstall_packages is None:
+        if assume_no_preinstalls:
+            return []
+        msg = (
+            f"{venv.name}: this record has no preinstall history. If you used no --preinstall options, run "
+            f"pipx reinstall --assume-no-preinstalls {venv.name}. Otherwise, set main_package.preinstall_packages "
+            "to the original requirements in a pipx list --json snapshot and run pipx install-all --force SNAPSHOT."
+        )
+        raise PipxError(msg)
+    return trusted_recorded_preinstall_packages(package.preinstall_packages, venv.root)
+
+
 def _reinstall_args(
     venv: Venv, options: ReinstallOptions, main_package: PackageInfo
 ) -> tuple[list[str], dict[str, list[str]]]:
@@ -379,8 +396,6 @@ def _reinstall_args(
     # checked before the backup, so a refused source leaves the environment as it was
     backend: Final[str] = options.backend.cli or venv.pipx_metadata.backend
     main_pip_args: Final[list[str]] = _repair_pip_args(venv, main_package, given, backend)
-    if main_package.lock_file is None:
-        trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv.root)
     injected_pip_args: Final[dict[str, list[str]]] = {
         name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [], backend)
         for name, package in venv.pipx_metadata.injected_packages.items()

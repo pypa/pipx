@@ -261,6 +261,7 @@ class ReinstallOptions:
     :param cooldown: the cooldown applied in place of the recorded one, when set.
     :param include_injected: whether ``pip_args`` and ``cooldown`` apply to the injected packages too.
     :param prefer_recorded_injections: whether to keep compatible recorded versions when restoring injections.
+    :param assume_no_preinstalls: whether the caller confirms installs with missing history used no preinstalls.
     """
 
     local_bin_dir: Path
@@ -274,6 +275,7 @@ class ReinstallOptions:
     cooldown: CooldownOptions = DEFAULT_COOLDOWN_OPTIONS
     include_injected: bool = False
     prefer_recorded_injections: bool = True
+    assume_no_preinstalls: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
