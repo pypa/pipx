@@ -201,10 +201,19 @@ def test_pipx_metadata_file_keys_injected_package_by_name(
     assert list(read_payload(payload).injected_packages) == ["inj_package"]
 
 
-def test_pipx_metadata_file_preserves_unknown_preinstalls_from_version_0_12(
+def test_pipx_metadata_file_defaults_preinstalls_from_version_0_12(
     payload: dict[str, JsonValue], read_payload: Callable[[dict[str, JsonValue]], PipxMetadata]
 ) -> None:
     payload["pipx_metadata_version"] = "0.12"
+    _main_package(payload).pop("preinstall_packages")
+
+    package = read_payload(payload).main_package
+    assert (package.preinstall_packages, "preinstall_packages" in package.to_dict()) == ([], True)
+
+
+def test_pipx_metadata_file_preserves_unknown_preinstalls_from_current_version(
+    payload: dict[str, JsonValue], read_payload: Callable[[dict[str, JsonValue]], PipxMetadata]
+) -> None:
     _main_package(payload).pop("preinstall_packages")
 
     package = read_payload(payload).main_package

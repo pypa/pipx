@@ -195,9 +195,11 @@ class PipxMetadata:
         :raises PipxError: when the metadata cannot be read or a snapshot's explicit config path is relative.
         """
         self._convert_legacy_metadata(input_dict)
-        # Preinstall first appeared when pipx wrote schema 0.2. Older schemas could not record a preinstall.
+        # Pipx started recording preinstalls in schema 0.13. Older records cannot say whether the install used any,
+        # so rebuild them without preinstalls as earlier releases did. A current record that omits the field is
+        # incomplete, and rebuilding it needs the original requirements.
         input_dict["main_package"].setdefault(
-            "preinstall_packages", [] if input_dict["pipx_metadata_version"] == "0.1" else None
+            "preinstall_packages", [] if input_dict["pipx_metadata_version"] != _METADATA_VERSION else None
         )
         if from_snapshot:
             for package in (input_dict["main_package"], *input_dict.get("injected_packages", {}).values()):
