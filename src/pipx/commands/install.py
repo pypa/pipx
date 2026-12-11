@@ -197,20 +197,22 @@ def _install_spec_venv(
     venv_container: VenvContainer, venv_metadata: PipxMetadata, options: InstallOptions
 ) -> tuple[str, bool]:
     main_package: Final[PackageInfo] = venv_metadata.main_package
-    venv_dir: Final[Path] = venv_container.get_venv_dir(f"{main_package.package}{main_package.exposure.suffix}")
+    package_name: Final[str] = f"{main_package.package}{main_package.exposure.suffix}"
+    venv_dir: Final[Path] = venv_container.get_venv_dir(package_name)
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # report setup and installer failures for this snapshot entry
         package_pip_args: Final[list[list[str]]] = _snapshot_pip_args(venv_metadata, packages, venv_dir, options)
         with (
             locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock,
             pinned_constraints((main_package,) if main_package.lock_file is None else ()) as main_constraints,
-            publish_pinned_snapshot(
-                venv_dir,
-                options,
-                enabled=bool(venv_metadata.injected_packages) or main_package.pinned,
-            ) as deferred_messages,
             ExitStack() as replay,
         ):
+            _reject_non_directory_store_entry(venv_dir, package_name)
+            deferred_messages = replay.enter_context(
+                publish_pinned_snapshot(
+                    venv_dir, options, enabled=bool(venv_metadata.injected_packages) or main_package.pinned
+                )
+            )
             package_cooldown: Final[int | None] = _resolve_cooldown(
                 main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
@@ -351,6 +353,12 @@ def _snapshot_pip_args(
             f"; translated for {backend}: {' '.join(kept)}" if kept else "",
         )
     return [[*translated, *pip_args] for translated, _ in translations]
+
+
+def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
+    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
+        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
+        raise PipxError(msg)
 
 
 def _resolve_cooldown(
@@ -805,12 +813,6 @@ def _install_into_venv(
             return False
         run.packages.append(_installed_package(built, package_name))
         return True
-
-
-def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
-    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
-        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
-        raise PipxError(msg)
 
 
 # holds everything needed to fill a venv, letting pipx repeat it when the first interpreter turns out unsupported

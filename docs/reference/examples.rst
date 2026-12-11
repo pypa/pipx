@@ -212,6 +212,9 @@ the restore fail. Pass ``--python`` with a compatible interpreter to override th
 When you pass ``--force``, pipx keeps the existing environment's interpreter. To switch it first, use
 ``pipx reinstall PACKAGE --python INTERPRETER``.
 
+If a file or broken symlink occupies an environment path, pipx leaves it in place and restores the other environments.
+Move the entry out of the way and rerun the command to restore the remaining environment.
+
 Up to eight environments install at once, with their output printed in snapshot order:
 
 .. code-block:: console
