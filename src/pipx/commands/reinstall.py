@@ -473,8 +473,9 @@ class _ResourceIdentity:
 def _create_reinstall_backup(venv_dir: Path) -> Path:
     # keep the backup in the trash rather than beside the venv, so it is not enumerated as a broken environment; when
     # venvs is on another filesystem, moving the venv there and back copies it
-    trash_directory()
-    reserved: Final[Path] = Path(mkdtemp(prefix=f"{venv_dir.name}-", suffix=REINSTALL_BACKUP_SUFFIX, dir=CTX.trash))
+    reserved: Final[Path] = Path(
+        mkdtemp(prefix=f"{venv_dir.name}-", suffix=REINSTALL_BACKUP_SUFFIX, dir=trash_directory())
+    )
     reserved.rmdir()
     backup_dir: Final[Path] = reserved.with_name(
         f"{reserved.name.removesuffix(REINSTALL_BACKUP_SUFFIX)}{REINSTALL_RECOVERY_SUFFIX}"

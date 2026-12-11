@@ -1069,9 +1069,8 @@ def test_install_reports_a_dangling_store_link(capsys: pytest.CaptureFixture[str
 def test_command_reports_a_file_blocking_the_trash_directory(
     command: list[str], installed_pycowsay: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert installed_pycowsay.is_dir()
+    recorded: Final[bytes] = (metadata := installed_pycowsay / "pipx_metadata.json").read_bytes()
     CTX.trash.write_text("keep me", encoding="utf-8")
-    capsys.readouterr()
 
     assert run_pipx_cli(command) == 1
 
@@ -1079,7 +1078,7 @@ def test_command_reports_a_file_blocking_the_trash_directory(
     assert output.err.startswith(f"Cannot create {CTX.trash}:")
     assert "move the file blocking the directory" in output.err
     assert CTX.trash.read_text(encoding="utf-8") == "keep me"
-    assert installed_pycowsay.is_dir()
+    assert metadata.read_bytes() == recorded
 
 
 @pytest.mark.parametrize(

@@ -115,8 +115,9 @@ class VenvBackup:
     def _new_backup_dir(self) -> Path:
         # the backup lives in the trash, not beside the venv, so a concurrent list or reinstall-all does not enumerate
         # it as a broken environment; when venvs is on another filesystem, moving it there and back copies it
-        trash_directory()
-        backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{self._venv_dir.name}-", suffix=_BACKUP_SUFFIX, dir=CTX.trash))
+        backup_dir: Final[Path] = Path(
+            mkdtemp(prefix=f"{self._venv_dir.name}-", suffix=_BACKUP_SUFFIX, dir=trash_directory())
+        )
         backup_dir.rmdir()
         return backup_dir
 
@@ -223,7 +224,7 @@ def trash_directory() -> Path:
     try:
         mkdir_managed(CTX.trash)
     except (FileExistsError, NotADirectoryError) as error:
-        msg = f"Cannot create {error.filename}: {error.strerror or error}; move the file blocking the directory."
+        msg: Final[str] = f"Cannot create {error.filename}: {error.strerror}; move the file blocking the directory."
         raise PipxError(msg, wrap_message=False) from error
     return CTX.trash
 
