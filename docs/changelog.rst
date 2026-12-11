@@ -14,6 +14,29 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-0:
+
+`1.21.0 <https://github.com/pypa/pipx/tree/1.21.0>`_ - 2026-12-11
+=================================================================
+
+.. _release-1-21-0-added:
+
+Added
+-----
+
+- Add ``--assume-no-preinstalls`` to ``pipx reinstall`` and ``pipx reinstall-all`` so users can confirm they installed
+  older environments without ``--preinstall`` (:pr:`2746`) by :user:`xixi-box` and :user:`gaborbernat`.
+
+.. _release-1-21-0-fixed:
+
+Fixed
+-----
+
+- Keep the suggested ``pipx reinstall --python`` command on one line when ``pipx install --force`` reuses an environment
+  (:pr:`2747`) by :user:`gaborbernat`.
+- ``pipx install --force`` and ``pipx reinstall`` now tell you to move a file that blocks the trash directory
+  (:pr:`2744`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+
 .. _release-1-20-0:
 
 `1.20.0 <https://github.com/pypa/pipx/tree/1.20.0>`_ - 2026-12-10
