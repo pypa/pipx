@@ -23,9 +23,11 @@ __lazy_modules__ = [
     "pipx.trash",
     "pipx.util",
     "pipx.wrap",
+    "shlex",
 ]
 
 import logging
+import shlex
 import stat
 import sys
 import time
@@ -79,7 +81,6 @@ from pipx.package_specifier import (
     with_installer_options,
     without_editable_pip_args,
     without_requirements,
-    write_access_fix,
 )
 from pipx.pipx_metadata_file import PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -1466,22 +1467,19 @@ def require_trusted_venv_python(interpreter: Path, environment: str) -> None:
     """
     if WINDOWS:
         return
-    if (location := _changeable_interpreter_path(interpreter.absolute())) is not None:
-        command: Final[str | None] = write_access_fix(location)
-        fix: Final[str] = (
-            "Run" if command is None else f"Another account can change it. Remove that access with `{command}`, or run"
-        )
+    if (problem := _interpreter_path_problem(interpreter.absolute())) is not None:
+        location, detail = problem
         msg = (
             f"{environment}: cannot trust the Python interpreter at {location}. "
-            f"{fix} `pipx reinstall {environment}` with a trusted Python interpreter."
+            f"{detail} `pipx reinstall {environment}` with a trusted Python interpreter."
         )
         raise PipxError(msg, wrap_message=False)
 
 
-def _changeable_interpreter_path(interpreter: Path) -> Path | None:
+def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
     from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
-    trusted: Final[set[int]] = {0, geteuid()}
+    uid: Final[int] = geteuid()
     macos_admin_gid: Final[int | None] = _macos_admin_gid()
     parent, *parts = interpreter.parts
     directory = Path(parent)
@@ -1494,22 +1492,28 @@ def _changeable_interpreter_path(interpreter: Path) -> Path | None:
             directory = directory.parent
             continue
         component: Final[Path] = directory / part
-        if (entry := _trusted_interpreter_entry(component, trusted)) is None:
-            return component
+        if (entry := _interpreter_entry(component)) is None:
+            return component, "Run"
         status, target = entry
+        if status.st_uid not in {0, uid}:
+            return component, f"It belongs to user ID {status.st_uid}. Run"
         if target is not None:
             link_count += 1
             if link_count > max_interpreter_links:
-                return component
+                return component, "Run"
             directory = Path(target.anchor)
             pending.extend(reversed(target.parts[1:]))
             continue
-        if not _trusted_interpreter_component(component, status, parent=bool(pending), admin_gid=macos_admin_gid):
-            return component
+        if (
+            detail := _interpreter_component_problem(
+                component, status, parent=bool(pending), admin_gid=macos_admin_gid, uid=uid
+            )
+        ) is not None:
+            return component, detail
         if not pending:
             return None
         directory = component
-    return directory
+    return directory, "Run"
 
 
 def _macos_admin_gid() -> int | None:
@@ -1523,27 +1527,41 @@ def _macos_admin_gid() -> int | None:
         return None
 
 
-def _trusted_interpreter_entry(path: Path, trusted: set[int]) -> tuple[stat_result, Path | None] | None:
+def _interpreter_entry(path: Path) -> tuple[stat_result, Path | None] | None:
     try:
         status = path.lstat()
         target = path.parent / path.readlink() if stat.S_ISLNK(status.st_mode) else None
     except OSError:
         return None
-    return (status, target) if status.st_uid in trusted else None
+    return status, target
 
 
-def _trusted_interpreter_component(
-    component: Path, status: stat_result, *, parent: bool, admin_gid: int | None
-) -> bool:
+def _interpreter_component_problem(
+    component: Path, status: stat_result, *, parent: bool, admin_gid: int | None, uid: int
+) -> str | None:
     mode: Final[int] = status.st_mode
     # By default macOS administrators can use sudo, and Homebrew uses their group.
     group_write: Final[bool] = bool(
         mode & stat.S_IWGRP and status.st_gid != admin_gid and not private_group(component, status.st_gid)
     )
     # A sticky parent protects the next component, whose ownership must still be checked.
-    if (mode & stat.S_IWOTH or group_write) and not (parent and mode & stat.S_ISVTX):
-        return False
-    return stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode)
+    other_write: Final[bool] = bool(mode & stat.S_IWOTH)
+    if (other_write or group_write) and not (parent and mode & stat.S_ISVTX):
+        bits = []
+        changes = []
+        if group_write:
+            bits.append(f"g+w (group ID {status.st_gid})")
+            changes.append("g-w")
+        if other_write:
+            bits.append("o+w (others)")
+            changes.append("o-w")
+        reason = f"The mode includes {' and '.join(bits)}."
+        if status.st_uid == uid:
+            return f"{reason} Remove it with `chmod {','.join(changes)} {shlex.quote(str(component))}`, or run"
+        return f"{reason} Run"
+    if stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode):
+        return None
+    return "Run"
 
 
 class _InstalledSource(NamedTuple):

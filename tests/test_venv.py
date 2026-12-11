@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import platform
 import shutil
 import stat
@@ -86,12 +87,67 @@ def test_has_package(venv_with_site_packages: _SitePackagesVenv) -> None:
 
 
 @SKIP_IF_WINDOWS
-def test_require_trusted_venv_python_suggests_reinstall_for_a_missing_interpreter(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param(lambda path: path / "gone", id="missing"),
+        pytest.param(lambda path: path, id="directory"),
+        pytest.param(lambda path: Path(path.anchor), id="root"),
+    ],
+)
+def test_unusable_interpreter_suggests_reinstall(tmp_path: Path, location: Callable[[Path], Path]) -> None:
+    interpreter = location(tmp_path)
     with pytest.raises(PipxError) as error:
-        require_trusted_venv_python(tmp_path / "gone" / "python", "demo")
+        require_trusted_venv_python(interpreter, "demo")
 
     assert error.value.raw_message == (
-        f"demo: cannot trust the Python interpreter at {tmp_path / 'gone'}. "
+        f"demo: cannot trust the Python interpreter at {interpreter}. "
+        "Run `pipx reinstall demo` with a trusted Python interpreter."
+    )
+
+
+@SKIP_IF_WINDOWS
+def test_interpreter_link_loop_suggests_reinstall(tmp_path: Path) -> None:
+    interpreter = tmp_path / "python"
+    interpreter.symlink_to(interpreter)
+
+    with pytest.raises(PipxError) as error:
+        require_trusted_venv_python(interpreter, "demo")
+
+    assert error.value.raw_message == (
+        f"demo: cannot trust the Python interpreter at {interpreter}. "
+        "Run `pipx reinstall demo` with a trusted Python interpreter."
+    )
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("uid", "detail"),
+    [
+        pytest.param(0, "The mode includes o+w (others).", id="root-owned"),
+        pytest.param(201, "It belongs to user ID 201.", id="another-owner"),
+    ],
+)
+def test_interpreter_permission_error_for_another_owner(
+    tmp_path: Path, mocker: MockerFixture, uid: int, detail: str
+) -> None:
+    interpreter = tmp_path / "python"
+    interpreter.touch()
+    interpreter.chmod(0o707)
+    lstat = Path.lstat
+
+    def owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        return os.stat_result((*status[: stat.ST_UID], (uid if path == interpreter else 0), *status[stat.ST_UID + 1 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
+    mocker.patch("os.geteuid", autospec=True, return_value=501)
+
+    with pytest.raises(PipxError) as error:
+        require_trusted_venv_python(interpreter, "demo")
+
+    assert error.value.raw_message == (
+        f"demo: cannot trust the Python interpreter at {interpreter}. {detail} "
         "Run `pipx reinstall demo` with a trusted Python interpreter."
     )
 
@@ -169,13 +225,35 @@ def test_interpreter_probe_trusts_a_per_user_group(
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "admin_offset", "bits", "change"),
+    [
+        pytest.param(0o775, 1, "g+w (group ID {gid})", "g-w", id="group"),
+        pytest.param(0o757, 1, "o+w (others)", "o-w", id="others"),
+        pytest.param(0o777, 1, "g+w (group ID {gid}) and o+w (others)", "g-w,o-w", id="group-and-others"),
+        pytest.param(0o777, 0, "o+w (others)", "o-w", id="trusted-admin-group"),
+    ],
+)
 def test_interpreter_probe_checks_intermediate_link_locations(
-    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
+    venv_with_site_packages: _SitePackagesVenv,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    mode: int,
+    admin_offset: int,
+    *,
+    bits: str,
+    change: str,
 ) -> None:
+    from grp import struct_group  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
     venv, _, run_probe = venv_with_site_packages
     (target := tmp_path / "python").touch(mode=0o600)
-    (directory := tmp_path / "shared").mkdir()
-    directory.chmod(0o777)
+    (directory := tmp_path / "shared directory").mkdir()
+    directory.chmod(mode)
+    gid = directory.stat().st_gid
+    own_primary_group(mocker, gid, shared=True)
+    mocker.patch("pipx.venv.MACOS", True)
+    mocker.patch("grp.getgrnam", return_value=struct_group(("admin", "", gid + admin_offset, [])), autospec=True)
     (link := directory / "python").symlink_to(target)
     venv.python_path.unlink()
     venv.python_path.symlink_to(link)
@@ -184,8 +262,8 @@ def test_interpreter_probe_checks_intermediate_link_locations(
         Venv(venv.root).has_package("demo")
 
     assert error.value.raw_message == (
-        f"{venv.root.name}: cannot trust the Python interpreter at {directory}. Another account can change it. "
-        f"Remove that access with `chmod g-w,o-w {directory}`, "
+        f"{venv.root.name}: cannot trust the Python interpreter at {directory}. "
+        f"The mode includes {bits.format(gid=gid)}. Remove it with `chmod {change} '{directory}'`, "
         f"or run `pipx reinstall {venv.root.name}` with a trusted Python interpreter."
     )
     run_probe.assert_not_called()
