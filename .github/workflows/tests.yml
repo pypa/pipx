@@ -41,9 +41,6 @@ jobs:
           python-version: "3.15"
       - name: 🧪 Install and upgrade an app with Homebrew Python
         if: runner.os == 'macOS'
-        env:
-          PIPX_HOME: ${{ runner.temp }}/pipx-homebrew
-          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-homebrew/bin
         run: |
           brew_prefix="$(brew --prefix)"
           python_prefix="$(brew --prefix python@3.15)"
@@ -53,11 +50,16 @@ jobs:
           uv venv --python "$brew_python" "$RUNNER_TEMP/pipx-cli"
           uv pip install --python "$RUNNER_TEMP/pipx-cli/bin/python" .
           pipx="$RUNNER_TEMP/pipx-cli/bin/pipx"
+          HOME="$(mktemp -d "$RUNNER_TEMP/pipx-homebrew.XXXXXX")"
+          export HOME
+          unset PIPX_HOME PIPX_BIN_DIR
           "$pipx" install --python "$brew_python" pycowsay==0.0.0.1
-          app_python="$PIPX_HOME/venvs/pycowsay/bin/python"
+          venvs="$("$pipx" environment --value PIPX_LOCAL_VENVS)"
+          app_python="$venvs/pycowsay/bin/python"
           readlink "$app_python"
           test "$(readlink "$app_python")" = "$brew_python"
-          "$pipx" upgrade-all
+          printf '%s\n' 'pycowsay==0.0.0.2' > "$HOME/constraints.txt"
+          "$pipx" upgrade-all --pip-args="--constraint \"$HOME/constraints.txt\""
           test "$("$app_python" -c 'from importlib.metadata import version; print(version("pycowsay"))')" = "0.0.0.2"
       - name: 🐍 Set up Python ${{ matrix.py }}
         uses: astral-sh/setup-uv@v10.4.0
