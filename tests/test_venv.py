@@ -152,6 +152,27 @@ def test_interpreter_probe_checks_macos_group_write(
     assert run_probe.call_count == probe_count
 
 
+@SKIP_IF_WINDOWS
+def test_interpreter_probe_trusts_a_homebrew_group_no_other_login_shares(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    homebrew: Final[Path] = tmp_path / "homebrew"
+    (opt := homebrew / "opt").mkdir(parents=True)
+    (bin_dir := homebrew / "Cellar" / "python@3.15" / "3.15.3" / "bin").mkdir(parents=True)
+    (bin_dir / "python3.15").touch(mode=0o700)
+    (opt / "python@3.15").symlink_to(Path("../Cellar/python@3.15/3.15.3"))
+    opt.chmod(0o775)
+    own_primary_group(mocker, opt.stat().st_gid, name="staff")
+    mocker.patch("pipx.venv.MACOS", True)
+    mocker.patch("grp.getgrnam", side_effect=KeyError)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(opt / "python@3.15" / "bin" / "python3.15")
+
+    assert Venv(venv.root).has_package("demo")
+    run_probe.assert_called_once()
+
+
 @ONLY_LINUX
 def test_interpreter_probe_trusts_a_per_user_group(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture

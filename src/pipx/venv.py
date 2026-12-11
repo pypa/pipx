@@ -1536,14 +1536,30 @@ def _trusted_interpreter_component(
     component: Path, status: stat_result, *, parent: bool, admin_gid: int | None
 ) -> bool:
     mode: Final[int] = status.st_mode
-    # By default macOS administrators can use sudo, and Homebrew uses their group.
+    # By default macOS administrators can use sudo, and Homebrew uses their group. Look the group name up as well,
+    # because a directory service can give getgrnam a different record from the gid stored on disk.
     group_write: Final[bool] = bool(
-        mode & stat.S_IWGRP and status.st_gid != admin_gid and not private_group(component, status.st_gid)
+        mode & stat.S_IWGRP
+        and status.st_gid != admin_gid
+        and not _macos_privileged_group(status.st_gid)
+        and not private_group(component, status.st_gid, macos=MACOS)
     )
     # A sticky parent protects the next component, whose ownership must still be checked.
     if (mode & stat.S_IWOTH or group_write) and not (parent and mode & stat.S_ISVTX):
         return False
     return stat.S_ISDIR(mode) if parent else stat.S_ISREG(mode)
+
+
+def _macos_privileged_group(gid: int) -> bool:
+    if not MACOS:
+        return False
+    from grp import getgrgid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+
+    try:
+        name: Final[str] = getgrgid(gid).gr_name
+    except KeyError:
+        return False
+    return name in {"admin", "wheel"}
 
 
 class _InstalledSource(NamedTuple):

@@ -1817,15 +1817,17 @@ def _path_entries(path: Path, *, follow_leaf_symlink: bool) -> Iterator[tuple[Pa
                 pending.append((location.parent / target, inspect_target))
 
 
-def private_group(location: Path, gid: int) -> bool:
+def private_group(location: Path, gid: int, *, macos: bool = False) -> bool:
     """Return whether only the current account can use the group permissions of a filesystem entry.
 
     :param location: the entry, as found on disk without following a final symlink.
     :param gid: the entry's group.
+    :param macos: whether to accept a group on macOS that no other local login receives, which covers Homebrew's
+        group-writable prefix without trusting a group shared with another account.
     :returns: whether the group is the current account's own and no access control list widens it; always False off
-        Linux.
+        Linux unless ``macos`` is set.
     """
-    if sys.platform != "linux":
+    if sys.platform != "linux" and not macos:
         return False
     import grp  # ruff:ignore[import-outside-top-level]  # only available on POSIX
     import pwd  # ruff:ignore[import-outside-top-level]  # only available on POSIX
@@ -1835,6 +1837,10 @@ def private_group(location: Path, gid: int) -> bool:
         group: Final[grp.struct_group] = grp.getgrgid(gid)
     except KeyError:
         return False
+    if macos:
+        return _macos_private_group(
+            location, name=account.pw_name, primary_gid=account.pw_gid, uid=account.pw_uid, gid=gid
+        )
     if not (
         group.gr_name == account.pw_name
         and account.pw_gid == gid
@@ -1849,6 +1855,37 @@ def private_group(location: Path, gid: int) -> bool:
         return error.errno == errno.ENODATA
     # with an access ACL the group bits show the mask over named entries, which can grant any account write access
     return False
+
+
+def _macos_private_group(location: Path, *, name: str, primary_gid: int, uid: int, gid: int) -> bool:
+    # macOS Homebrew prefixes are commonly group-writable with the account's primary group, which is often the shared
+    # staff group. Accept it only while no other local login receives the group; macOS has no nsswitch.conf, so its
+    # absence means the account list is local.
+    local_databases: Final[bool] = _local_account_databases() or not Path("/etc/nsswitch.conf").exists()
+    try:
+        current_groups: Final[list[int]] = os.getgrouplist(name, primary_gid)
+    except (OSError, ValueError):
+        return False
+    return bool(
+        local_databases
+        and gid in current_groups
+        and not _another_login_gets(gid, uid)
+        and _no_group_access_acl(location, ("system.posix_acl_access", "com.apple.acl.text"))
+    )
+
+
+def _no_group_access_acl(location: Path, attributes: tuple[str, ...]) -> bool:
+    missing: Final[set[int]] = {errno.ENODATA, errno.ENOTSUP, getattr(errno, "ENOATTR", errno.ENODATA)}
+    for attribute in attributes:
+        try:
+            os.getxattr(location, attribute, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in missing:
+                return False
+        else:
+            # an ACL can grant write access to a named account even when the group bits do not show it
+            return False
+    return True
 
 
 def _local_account_databases() -> bool:
