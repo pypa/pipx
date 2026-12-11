@@ -2453,15 +2453,16 @@ def test_force_flag_without_python_does_not_warn(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_force_install_python_warning_suggests_reinstall_of_environment(capsys: pytest.CaptureFixture[str]) -> None:
+def test_force_install_python_warning_suggests_reinstall_of_environment(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
     capsys.readouterr()
 
     assert not run_pipx_cli(["install", "--force", "--python", sys.executable, PKG["pycowsay"]["spec"]])
 
-    assert f"run `pipx reinstall pycowsay --python {sys.executable}` instead" in " ".join(
-        capsys.readouterr().out.split()
-    )
+    assert f"pipx reinstall pycowsay --python {sys.executable}" in capsys.readouterr().out.splitlines()
 
 
 @SKIP_IF_WINDOWS

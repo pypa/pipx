@@ -900,16 +900,11 @@ def _handle_existing_install(
     if not options.existing.reinstall and options.existing.force and options.environment.python_flag_passed:
         messages.append(
             OutputMessage(
-                text=unwrapped(
-                    f"""
-                    pipx ignores --python when you pass --force.
-                    To reinstall {build.package_name} with {python},
-                    run `pipx reinstall {venv.name} --python {python}` instead.
-                    """
-                ),
+                text="pipx ignores --python when you pass --force. To switch interpreters, run:",
                 wrap_indent="",
             )
         )
+        messages.append(OutputMessage(text=f"pipx reinstall {venv.name} --python {python}"))
     if options.existing.force:
         messages.append(OutputMessage(text=f"Installing to existing venv {venv.name!r}"))
         return _ExistingInstall(
