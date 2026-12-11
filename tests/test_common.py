@@ -1062,6 +1062,29 @@ def test_install_reports_a_dangling_store_link(capsys: pytest.CaptureFixture[str
 @pytest.mark.parametrize(
     "command",
     [
+        pytest.param(["install", "--force", "pycowsay"], id="install-force"),
+        pytest.param(["reinstall", "pycowsay"], id="reinstall"),
+    ],
+)
+def test_command_reports_a_file_blocking_the_trash_directory(
+    command: list[str], installed_pycowsay: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert installed_pycowsay.is_dir()
+    CTX.trash.write_text("keep me", encoding="utf-8")
+    capsys.readouterr()
+
+    assert run_pipx_cli(command) == 1
+
+    output = capsys.readouterr()
+    assert output.err.startswith(f"Cannot create {CTX.trash}:")
+    assert "move the file blocking the directory" in output.err
+    assert CTX.trash.read_text(encoding="utf-8") == "keep me"
+    assert installed_pycowsay.is_dir()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         pytest.param(["uninstall", "foo-bar-x@2"], id="uninstall"),
         pytest.param(["reinstall", "foo-bar-x@2"], id="reinstall"),
         pytest.param(["unexpose", "foo-bar-x@2"], id="unexpose"),

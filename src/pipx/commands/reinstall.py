@@ -73,6 +73,7 @@ from pipx.commands.transaction import (
     reinstall_publication_path,
     restore_backup,
     runs_from_venv,
+    trash_directory,
 )
 from pipx.fanout import fan_out, locked_in_order, uninterrupted
 from pipx.options import (
@@ -100,7 +101,7 @@ from pipx.redact import redact_url_credentials
 from pipx.replay_constraints import ReplaySource, bind_replay_sources, pinned_constraints, verify_replayed_pins
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import safe_unlink
-from pipx.util import PipxError, mkdir_managed
+from pipx.util import PipxError
 from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
@@ -472,7 +473,7 @@ class _ResourceIdentity:
 def _create_reinstall_backup(venv_dir: Path) -> Path:
     # keep the backup in the trash rather than beside the venv, so it is not enumerated as a broken environment; when
     # venvs is on another filesystem, moving the venv there and back copies it
-    mkdir_managed(CTX.trash)
+    trash_directory()
     reserved: Final[Path] = Path(mkdtemp(prefix=f"{venv_dir.name}-", suffix=REINSTALL_BACKUP_SUFFIX, dir=CTX.trash))
     reserved.rmdir()
     backup_dir: Final[Path] = reserved.with_name(

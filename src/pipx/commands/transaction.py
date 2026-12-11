@@ -115,7 +115,7 @@ class VenvBackup:
     def _new_backup_dir(self) -> Path:
         # the backup lives in the trash, not beside the venv, so a concurrent list or reinstall-all does not enumerate
         # it as a broken environment; when venvs is on another filesystem, moving it there and back copies it
-        mkdir_managed(CTX.trash)
+        trash_directory()
         backup_dir: Final[Path] = Path(mkdtemp(prefix=f"{self._venv_dir.name}-", suffix=_BACKUP_SUFFIX, dir=CTX.trash))
         backup_dir.rmdir()
         return backup_dir
@@ -212,6 +212,20 @@ def repoint_imports(source: Path, target: Path) -> bool:
 
 def _moved(entry: str, source: Path, target: Path) -> str:
     return str(target / path.relative_to(source)) if (path := Path(entry)).is_relative_to(source) else entry
+
+
+def trash_directory() -> Path:
+    """Return the trash directory, creating it.
+
+    :returns: the directory that holds the backups.
+    :raises PipxError: when a file blocks the directory.
+    """
+    try:
+        mkdir_managed(CTX.trash)
+    except (FileExistsError, NotADirectoryError) as error:
+        msg = f"Cannot create {error.filename}: {error.strerror or error}; move the file blocking the directory."
+        raise PipxError(msg, wrap_message=False) from error
+    return CTX.trash
 
 
 def move_dir(source: Path, target: Path) -> None:
@@ -621,4 +635,5 @@ __all__ = [
     "repoint_imports",
     "restore_backup",
     "runs_from_venv",
+    "trash_directory",
 ]
