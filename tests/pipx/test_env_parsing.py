@@ -18,6 +18,7 @@ from pipx.constants import FetchPythonOptions
         pytest.param(None, " always ", FetchPythonOptions.ALWAYS, False, id="whitespace-padded"),
         pytest.param(None, "   ", FetchPythonOptions.NEVER, False, id="whitespace-only"),
         pytest.param(None, "", FetchPythonOptions.NEVER, False, id="empty"),
+        pytest.param(None, " Always ", FetchPythonOptions.NEVER, True, id="padded-wrong-case"),
         pytest.param(None, "garbage", FetchPythonOptions.NEVER, True, id="invalid-value"),
     ],
 )

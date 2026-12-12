@@ -9,9 +9,6 @@ from typing import Final
 
 def compute_fetch_python(missing_raw: str | None, python_raw: str | None) -> tuple[FetchPythonOptions, bool]:
     fetch_missing: Final[bool] = (missing_raw or "").strip().lower() not in {"", "0", "false", "f", "no", "n", "off"}
-    # a variable exported by a shell or set with `set VAR=value` on Windows can carry surrounding whitespace, which the
-    # enum reads as an unknown value and refuses for every command; the parsers below strip, and take a blank value for
-    # unset, for the same reason
     raw: Final[str] = (python_raw or "").strip() or (
         FetchPythonOptions.MISSING.value if fetch_missing else FetchPythonOptions.NEVER.value
     )
