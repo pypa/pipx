@@ -51,6 +51,18 @@ def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
     assert "nothing has been installed with pipx" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_list_when_bin_dir_is_a_file(capsys: pytest.CaptureFixture[str]) -> None:
+    CTX.bin_dir.rename(CTX.bin_dir.with_name("old-bin"))
+    CTX.bin_dir.touch()
+
+    assert not run_pipx_cli(["list"])
+
+    out: Final[str] = capsys.readouterr().out
+    assert "package pycowsay" in out
+    assert f"- {app_name('pycowsay')} (symlink missing or pointing to unexpected location)" in out
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.skipif(not constants.WINDOWS and os.geteuid() == 0, reason="root reads files whatever their mode")
 @pytest.mark.parametrize(

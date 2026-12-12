@@ -762,14 +762,6 @@ def test_get_exposed_paths_ignores_symlink_into_removed_dir(tmp_path: Path) -> N
     assert get_exposed_paths_for_package(venv_resource_path, local_resource_dir) == set()
 
 
-def test_get_exposed_paths_ignores_a_file_in_place_of_the_directory(tmp_path: Path) -> None:
-    # PIPX_BIN_DIR can name a path that is not a directory, and pipx list only reads it, so the scan must not raise
-    (venv_resource_path := tmp_path / "venv_bin").mkdir()
-    (local_resource_dir := tmp_path / "bin").write_text("not a directory\n", encoding="utf-8")
-
-    assert get_exposed_paths_for_package(venv_resource_path, local_resource_dir) == set()
-
-
 def test_get_exposed_paths_ignores_unreadable_copy(tmp_path: Path, mocker: MockerFixture) -> None:
     mocker.patch.object(common, "can_symlink", autospec=True, return_value=False)
     (venv_resource_path := tmp_path / "venv_bin").mkdir()
