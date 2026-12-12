@@ -304,6 +304,7 @@ def _rebuild_venv(
                         python=options.python,
                         venv_args=venv.pipx_metadata.venv_args,
                         python_flag_passed=options.python_flag_passed,
+                        fetch_python=options.fetch_python,
                         preinstall_packages=preinstalls,
                     ),
                     existing=ExistingOptions(force=True, reinstall=True),
@@ -320,7 +321,7 @@ def _rebuild_venv(
                         exposure_enabled=venv.pipx_metadata.exposure_enabled,
                         cooldown_days=main_package.cooldown_days,
                     ),
-                    cooldown=options.cooldown if main_package.lock_file is None else CooldownOptions(),
+                    cooldown=options.overrides.cooldown if main_package.lock_file is None else CooldownOptions(),
                     backend=(
                         recorded_backend := replace(
                             options.backend, cli=options.backend.cli or venv.pipx_metadata.backend
@@ -393,18 +394,21 @@ def _reinstall_preinstalls(venv: Venv, *, assume_no_preinstalls: bool) -> list[s
 def _reinstall_args(
     venv: Venv, options: ReinstallOptions, main_package: PackageInfo
 ) -> tuple[list[str], dict[str, list[str]]]:
-    given: Final[list[str]] = list(options.pip_args) if main_package.lock_file is None else []
+    given: Final[list[str]] = list(options.overrides.pip_args) if main_package.lock_file is None else []
     # checked before the backup, so a refused source leaves the environment as it was
     backend: Final[str] = options.backend.cli or venv.pipx_metadata.backend
     main_pip_args: Final[list[str]] = _repair_pip_args(venv, main_package, given, backend)
     injected_pip_args: Final[dict[str, list[str]]] = {
-        name: _repair_pip_args(venv, package, given if options.include_injected and not package.pinned else [], backend)
+        name: _repair_pip_args(
+            venv, package, given if options.overrides.include_injected and not package.pinned else [], backend
+        )
         for name, package in venv.pipx_metadata.injected_packages.items()
     }
     if backend == PIP:
         if main_package.lock_file is None:
+            cooldown_days: Final[int | None] = options.overrides.cooldown.days
             venv.validate_pip_cutoff(
-                main_pip_args, main_package.cooldown_days if options.cooldown.days is None else options.cooldown.days
+                main_pip_args, main_package.cooldown_days if cooldown_days is None else cooldown_days
             )
         venv.check_upgrade_shared_libs(pip_args=main_pip_args, verbose=options.verbose)
     return main_pip_args, injected_pip_args
@@ -518,16 +522,16 @@ def bind_reinstall_sources(
                 name,
                 _require_injected_url(package, venv.name),
                 _repair_pip_args(venv, package, []) if args is None else args[name],
-                options.cooldown.days
+                options.overrides.cooldown.days
                 if options is not None
-                and options.include_injected
+                and options.overrides.include_injected
                 and not package.pinned
-                and options.cooldown.days is not None
+                and options.overrides.cooldown.days is not None
                 else package.cooldown_days,
                 package if package.pinned else None,
                 tuple(package.expected_apps),
                 preferred_version=package.package_version
-                if not package.pinned and (options is None or options.prefer_recorded_injections)
+                if not package.pinned and (options is None or options.overrides.prefer_recorded_injections)
                 else None,
             )
             for name, package in records.items()
@@ -570,13 +574,13 @@ def replay_injections(
     :returns: the injection messages.
     """
     messages: Final[list[OutputMessage]] = []
-    requested_cooldown: Final[int | None] = options.cooldown.days
+    requested_cooldown: Final[int | None] = options.overrides.cooldown.days
     replayed: Final[list[PackageInfo]] = []
     recorded: Final[dict[str, PackageInfo]] = venv.pipx_metadata.injected_packages
     for injected_name, injected_package in recorded.items():
         cooldown: Final[int | None] = (
             requested_cooldown
-            if options.include_injected and not injected_package.pinned and requested_cooldown is not None
+            if options.overrides.include_injected and not injected_package.pinned and requested_cooldown is not None
             else injected_package.cooldown_days
         )
         with pinned_constraints((*replayed, injected_package)) as replay_constraints:

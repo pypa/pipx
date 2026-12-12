@@ -247,6 +247,7 @@ def _install_spec_venv(
                         python_from_snapshot=python_from_snapshot,
                         venv_args=options.environment.venv_args or venv_metadata.venv_args,
                         python_flag_passed=options.environment.python_flag_passed,
+                        fetch_python=options.environment.fetch_python,
                         preinstall_packages=(
                             trusted_recorded_preinstall_packages(main_package.preinstall_packages, venv_dir)
                             if main_package.lock_file is None and restores

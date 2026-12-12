@@ -732,7 +732,10 @@ def _cmd_install_all(args: argparse.Namespace, ctx: _DispatchContext) -> ExitCod
             local_bin_dir=CTX.bin_dir,
             local_man_dir=CTX.man_dir,
             environment=EnvironmentOptions(
-                python=ctx.python, venv_args=ctx.venv_args, python_flag_passed=ctx.python_flag_passed
+                python=ctx.python,
+                venv_args=ctx.venv_args,
+                python_flag_passed=ctx.python_flag_passed,
+                fetch_python=ctx.fetch_python,
             ),
             existing=ExistingOptions(force=args.force),
             pip_args=ctx.pip_args,
@@ -1052,6 +1055,7 @@ def _cmd_upgrade(args: argparse.Namespace, ctx: _DispatchContext) -> OperationRe
             force=args.force,
             install=args.install,
             python_flag_passed=ctx.python_flag_passed,
+            fetch_python=ctx.fetch_python,
             backend=ctx.backend,
             cooldown=ctx.cooldown,
         ),
@@ -1281,6 +1285,7 @@ def _reinstall_options(ctx: _DispatchContext, *, assume_no_preinstalls: bool = F
         python=ctx.python,
         verbose=ctx.verbose,
         python_flag_passed=ctx.python_flag_passed,
+        fetch_python=ctx.fetch_python,
         backend=ctx.backend,
         skip=ctx.skip_list,
         assume_no_preinstalls=assume_no_preinstalls,

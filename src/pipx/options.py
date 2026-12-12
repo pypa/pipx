@@ -214,7 +214,8 @@ class UninjectOptions:
     verbose: bool
 
 
-# upgrade-all shares this record; skip applies to upgrade-all alone, install, python and venv_args to upgrade alone
+# upgrade-all shares this record; skip applies to upgrade-all alone, while install, python, fetch_python and venv_args
+# apply to upgrade alone
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UpgradeOptions:
     """Options of the upgrade command.
@@ -228,6 +229,7 @@ class UpgradeOptions:
     :param cooldown: the cooldown applied to the new releases.
     :param install: whether to install the package when it is missing.
     :param python: the Python interpreter to upgrade with, or None for the default.
+    :param fetch_python: whether to fetch a missing Python interpreter.
     :param venv_args: extra arguments passed when creating the environment.
     :param skip: the packages to leave out of the upgrade.
     """
@@ -241,8 +243,29 @@ class UpgradeOptions:
     cooldown: CooldownOptions
     install: bool = False
     python: str | None = None
+    fetch_python: FetchPythonOptions = FetchPythonOptions.NEVER
     venv_args: list[str] = field(default_factory=list)
     skip: Sequence[str] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReinstallOverrideOptions:
+    """Options that override recorded installer settings during an upgrade repair.
+
+    :param pip_args: installer arguments from the upgrade that requested the repair.
+    :param cooldown: the cooldown applied in place of the recorded one, when set.
+    :param include_injected: whether ``pip_args`` and ``cooldown`` apply to the injected packages too.
+    :param prefer_recorded_injections: whether to keep compatible recorded versions when restoring injections.
+    """
+
+    pip_args: Sequence[str] = ()
+    cooldown: CooldownOptions = DEFAULT_COOLDOWN_OPTIONS
+    include_injected: bool = False
+    prefer_recorded_injections: bool = True
+
+
+#: the override options of a reinstall that keeps the environment's recorded installer settings.
+DEFAULT_REINSTALL_OVERRIDE_OPTIONS: Final[ReinstallOverrideOptions] = ReinstallOverrideOptions()
 
 
 # reinstall-all, repair and the interpreter upgrade rebuild through reinstall; skip applies to reinstall-all alone
@@ -255,12 +278,10 @@ class ReinstallOptions:
     :param python: the Python interpreter to rebuild the environment with.
     :param verbose: whether to print verbose output.
     :param python_flag_passed: whether ``--python`` was given on the command line.
+    :param fetch_python: whether to fetch a missing Python interpreter.
     :param backend: the backend that installs the package.
     :param skip: the packages to leave out of the reinstall.
-    :param pip_args: installer arguments from the upgrade that requested the repair.
-    :param cooldown: the cooldown applied in place of the recorded one, when set.
-    :param include_injected: whether ``pip_args`` and ``cooldown`` apply to the injected packages too.
-    :param prefer_recorded_injections: whether to keep compatible recorded versions when restoring injections.
+    :param overrides: installer settings that override what the environment recorded.
     :param assume_no_preinstalls: whether the caller confirms installs with missing history used no preinstalls.
     """
 
@@ -269,12 +290,10 @@ class ReinstallOptions:
     python: str
     verbose: bool
     python_flag_passed: bool = False
+    fetch_python: FetchPythonOptions = FetchPythonOptions.NEVER
     backend: BackendOptions = DEFAULT_BACKEND_OPTIONS
     skip: Sequence[str] = ()
-    pip_args: Sequence[str] = ()
-    cooldown: CooldownOptions = DEFAULT_COOLDOWN_OPTIONS
-    include_injected: bool = False
-    prefer_recorded_injections: bool = True
+    overrides: ReinstallOverrideOptions = DEFAULT_REINSTALL_OVERRIDE_OPTIONS
     assume_no_preinstalls: bool = False
 
 
@@ -396,6 +415,7 @@ __all__ = [
     "DEFAULT_BACKEND_OPTIONS",
     "DEFAULT_COOLDOWN_OPTIONS",
     "DEFAULT_RECORD_OPTIONS",
+    "DEFAULT_REINSTALL_OVERRIDE_OPTIONS",
     "AppLookupOptions",
     "BackendOptions",
     "CooldownOptions",
@@ -408,6 +428,7 @@ __all__ = [
     "OutdatedOptions",
     "RecordOptions",
     "ReinstallOptions",
+    "ReinstallOverrideOptions",
     "RunInterpreterOptions",
     "RunOptions",
     "SyncOptions",
