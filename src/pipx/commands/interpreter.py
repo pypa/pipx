@@ -58,7 +58,7 @@ def list_interpreters(
     users: Final[dict[str, list[PipxMetadata]]] = _standalone_interpreter_users(venv_container)
     output: Final[list[str]] = [f"Standalone interpreters are in {CTX.standalone_python_cachedir}"]
     listed: Final[list[_Interpreter]] = []
-    for interpreter in _installed_standalone_interpreters():
+    for interpreter in sorted(_installed_standalone_interpreters(), key=lambda path: path.name):
         output.append(f"Python {interpreter.name}")
         if used_in := users.get(interpreter.name, []):
             output.append("    Used in:")
