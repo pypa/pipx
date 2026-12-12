@@ -1285,7 +1285,7 @@ def get_exposed_paths_for_package(
     :param package_resource_paths: the recorded resource names and their sources, when available.
     :returns: the exposed paths that belong to the environment.
     """
-    if not local_resource_dir.exists():
+    if not local_resource_dir.is_dir():
         return set()
 
     scan: Final[_ResourceDirScan] = _scan_resource_dir(local_resource_dir)
