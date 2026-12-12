@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,6 +9,9 @@ from harness import run_pipx_cli
 from pipx.paths import CTX
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
     from pytest_mock import MockerFixture
 
 
@@ -149,16 +150,5 @@ def test_cache_purge_counts_environment_moved_to_trash(
 
 
 @pytest.fixture
-def blocked_cache(request: pytest.FixtureRequest, mocker: MockerFixture) -> Path:
-    request.getfixturevalue("pipx_temp_env")
-    blocked = CTX.venv_cache / "blocked-cache"
-    blocked.mkdir(parents=True)
-    rmtree = shutil.rmtree
-
-    def remove_if_allowed(path: Path, *, ignore_errors: bool) -> None:
-        if path != blocked:
-            rmtree(path, ignore_errors=ignore_errors)
-
-    mocker.patch.object(shutil, "rmtree", side_effect=remove_if_allowed, autospec=True)
-    mocker.patch.object(Path, "rename", side_effect=PermissionError("locked directory"), autospec=True)
-    return blocked
+def blocked_cache(block_directory: Callable[[Path], Path]) -> Path:
+    return block_directory(CTX.venv_cache / "blocked-cache")

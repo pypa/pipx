@@ -82,6 +82,10 @@ pipx unpacks each interpreter into its standalone cache. Manage them with:
     $ pipx interpreter prune
     $ pipx interpreter upgrade
 
+``interpreter prune`` removes builds that no environment uses. If pipx cannot delete a build or move it to the trash,
+it reports the path, continues with the other builds and exits with code ``1``. Use ``--output json`` to list
+:doc:`successful removals and failures <../reference/json-output>` separately.
+
 ``interpreter upgrade`` moves environments on standalone builds to the newest patch release of their minor version,
 including environments installed with an exact version such as ``--python 3.14.8``. If a build cannot be downloaded,
 pipx reports the failure and continues with other builds. If an environment cannot be rebuilt, pipx reports it and

@@ -616,6 +616,25 @@ def utils_path_dirs(tmp_path_factory: pytest.TempPathFactory) -> list[Path]:
 
 
 @pytest.fixture
+def block_directory(request: pytest.FixtureRequest, mocker: MockerFixture) -> Callable[[Path], Path]:
+    request.getfixturevalue("pipx_temp_env")
+
+    def block(directory: Path) -> Path:
+        directory.mkdir(parents=True)
+        rmtree = shutil.rmtree
+
+        def remove_if_allowed(path: Path, *, ignore_errors: bool) -> None:
+            if path != directory:
+                rmtree(path, ignore_errors=ignore_errors)
+
+        mocker.patch.object(shutil, "rmtree", side_effect=remove_if_allowed, autospec=True)
+        mocker.patch.object(Path, "rename", side_effect=PermissionError("locked directory"), autospec=True)
+        return directory
+
+    return block
+
+
+@pytest.fixture
 def pipx_temp_env(
     monkeypatch: pytest.MonkeyPatch,
     pipx_session_shared_dir: Path,
