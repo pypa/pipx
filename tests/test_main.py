@@ -609,6 +609,16 @@ def test_list_with_file_blocking_home(capsys: pytest.CaptureFixture[str], tmp_pa
     assert CTX.log_file in (tmp_path / "fallback_logs").glob("cmd_*.log")
 
 
+def test_prune_without_writable_cache_tags(capsys: pytest.CaptureFixture[str], mocker: MockerFixture) -> None:
+    mocker.patch.object(Path, "write_text", autospec=True, side_effect=PermissionError)
+
+    assert run_pipx_cli(["interpreter", "prune", "--output", "json"]) == 0
+
+    stdout, stderr = capsys.readouterr()
+    assert not stderr
+    assert json.loads(stdout)["data"] == {"interpreters": [], "removed": [], "upgraded": []}
+
+
 def test_file_blocks_fallback_log(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     CTX.logs.parent.mkdir(parents=True)
     CTX.logs.touch()

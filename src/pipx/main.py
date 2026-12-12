@@ -2075,15 +2075,17 @@ def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) ->
             CTX.venv_cache,
             CTX.standalone_python_cachedir,
         ]:
-            if not (cachedir_tag := cachedir / "CACHEDIR.TAG").exists():
-                _LOGGER.debug("Adding CACHEDIR.TAG to cache directory")
-                cachedir_tag.write_text(
-                    "Signature: 8a477f597d28d172789f06886806bc55\n"
-                    "# This file is a cache directory tag created by pipx.\n"
-                    "# For information about cache directory tags, see:\n"
-                    "#       https://bford.info/cachedir/\n",
-                    encoding="utf-8",
-                )
+            # Backup tools use the tag, but pipx can run without it.
+            with contextlib.suppress(OSError):
+                if not (cachedir_tag := cachedir / "CACHEDIR.TAG").exists():
+                    _LOGGER.debug("Adding CACHEDIR.TAG to cache directory")
+                    cachedir_tag.write_text(
+                        "Signature: 8a477f597d28d172789f06886806bc55\n"
+                        "# This file is a cache directory tag created by pipx.\n"
+                        "# For information about cache directory tags, see:\n"
+                        "#       https://bford.info/cachedir/\n",
+                        encoding="utf-8",
+                    )
 
     empty_trash()
 
