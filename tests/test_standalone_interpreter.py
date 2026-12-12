@@ -735,6 +735,27 @@ def test_list_used_standalone_interpreters(capsys: pytest.CaptureFixture[str]) -
     assert (_TARGET_PYTHON_VERSION in out, "pycowsay" in out) == (True, True)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_standalone_interpreters_has_stable_order(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = CTX.standalone_python_cachedir
+    builds = [cache / name for name in ("3.13", "3.12")]
+    for build in builds:
+        build.mkdir(parents=True)
+    iterdir = Path.iterdir
+
+    def list_entries(path: Path) -> Iterator[Path]:
+        return iter(builds) if path == cache else iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", list_entries)
+
+    assert not run_pipx_cli(["interpreter", "list", "--output", "json"])
+
+    result = json.loads(capsys.readouterr().out)
+    assert [build["version"] for build in result["data"]["interpreters"]] == ["3.12", "3.13"]
+
+
 @pytest.fixture
 def pycowsay_on_fetched_python(
     pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
