@@ -139,18 +139,36 @@ def prune_interpreters(
     """
     users: Final[dict[str, list[PipxMetadata]]] = _standalone_interpreter_users(venv_container)
     removed: Final[list[str]] = []
+    errors: Final[list[OperationError]] = []
     for interpreter in _installed_standalone_interpreters():
         if interpreter.name in users:
             continue
         rmdir(interpreter, safe_rm=True)
-        removed.append(interpreter.name)
-    report: Final[str] = (
-        "\n".join(["Removed:", *(f" - Python {name}" for name in removed)]) if removed else "Nothing to remove"
+        if interpreter.is_dir():
+            errors.append(
+                OperationError(
+                    code="interpreter_prune_failed",
+                    message=f"Failed to remove standalone interpreter {interpreter}.",
+                ),
+            )
+        else:
+            removed.append(interpreter.name)
+
+    messages: list[OutputMessage] = []
+    if removed:
+        messages.append(OutputMessage(text="\n".join(["Removed:", *(f" - Python {name}" for name in removed)])))
+    elif not errors:
+        messages.append(OutputMessage(text="Nothing to remove"))
+    messages.extend(
+        OutputMessage(text=error.message, stream=OutputStream.STDERR, level=OutputLevel.ERROR) for error in errors
     )
     return OperationResult(
         command=("interpreter", "prune"),
         data=InterpreterData(interpreters=(), removed=tuple(removed), upgraded=()),
-        messages=(OutputMessage(text=report),),
+        messages=tuple(messages),
+        exit_code=ExitCode(1 if errors else 0),
+        errors=tuple(errors),
+        succeeded=bool(removed),
     )
 
 
