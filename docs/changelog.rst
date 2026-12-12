@@ -14,6 +14,27 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-2:
+
+`1.21.2 <https://github.com/pypa/pipx/tree/1.21.2>`_ - 2026-12-12
+=================================================================
+
+.. _release-1-21-2-fixed:
+
+Fixed
+-----
+
+- Ignore leading and trailing whitespace in ``PIPX_FETCH_PYTHON``. A blank value selects the default policy, ``never``
+  (:pr:`2752`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+- Sort cached builds by name in both text and JSON output from ``pipx interpreter list`` (:pr:`2754`) by
+  :user:`abhi06032005` and :user:`gaborbernat`.
+- ``pipx interpreter prune`` now reports builds it cannot remove and exits with code ``1`` (:pr:`2755`) by
+  :user:`abhi06032005` and :user:`gaborbernat`.
+- ``pipx list`` now shows installed environments and marks their apps as missing when ``PIPX_BIN_DIR`` points to a file
+  (:pr:`2753`) by :user:`qianeric-backup` and :user:`gaborbernat`.
+- pipx continues when it cannot write ``CACHEDIR.TAG`` in the virtual environment or interpreter cache (:pr:`2756`) by
+  :user:`gaborbernat`.
+
 .. _release-1-21-1:
 
 `1.21.1 <https://github.com/pypa/pipx/tree/1.21.1>`_ - 2026-12-11
