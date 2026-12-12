@@ -1,1 +1,1 @@
-Report failed removals from ``pipx interpreter prune`` and return a nonzero exit code when an interpreter cannot be removed.
+``pipx interpreter prune`` now reports builds it cannot remove and exits with code ``1``.

@@ -800,34 +800,63 @@ def test_list_after_prune_shows_no_standalone_interpreter(capsys: pytest.Capture
     assert ("Standalone interpreters" in out, len(out.splitlines())) == (True, 1)
 
 
-@pytest.mark.usefixtures("pipx_temp_env")
 @pytest.mark.parametrize(
     ("removable_builds", "status"),
     [pytest.param([], "error", id="total-failure"), pytest.param(["3.13"], "partial", id="partial-failure")],
 )
-def test_prune_reports_a_build_that_could_not_be_removed(
-    capsys: pytest.CaptureFixture[str], mocker: MockerFixture, removable_builds: list[str], status: str
+def test_prune_reports_failed_removals(
+    capsys: pytest.CaptureFixture[str], blocked_build: Path, removable_builds: list[str], status: str
 ) -> None:
-    cache = CTX.standalone_python_cachedir
-    blocked = cache / "3.12"
-    blocked.mkdir(parents=True)
     for name in removable_builds:
-        (cache / name).mkdir()
-    rmtree = shutil.rmtree
-
-    def remove_if_unlocked(path: Path, *, ignore_errors: bool) -> None:
-        if path != blocked:
-            rmtree(path, ignore_errors=ignore_errors)
-
-    mocker.patch.object(shutil, "rmtree", side_effect=remove_if_unlocked, autospec=True)
-    mocker.patch.object(Path, "rename", side_effect=PermissionError("locked directory"), autospec=True)
+        (blocked_build.parent / name).mkdir()
 
     assert run_pipx_cli(["interpreter", "prune", "--output", "json"]) == 1
 
+    assert json.loads(capsys.readouterr().out) == {
+        "command": ["interpreter", "prune"],
+        "data": {"interpreters": [], "removed": removable_builds, "upgraded": []},
+        "errors": [
+            {
+                "code": "interpreter_prune_failed",
+                "message": f"Failed to remove standalone interpreter {blocked_build}.",
+                "environment": None,
+                "package": None,
+            },
+        ],
+        "exit_code": 1,
+        "pipx_result_version": "1",
+        "status": status,
+    }
+    assert [entry for entry in blocked_build.parent.iterdir() if entry.is_dir()] == [blocked_build]
+
+
+def test_prune_reports_failure_in_text(capsys: pytest.CaptureFixture[str], blocked_build: Path) -> None:
+    assert run_pipx_cli(["interpreter", "prune"]) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err.splitlines()[-1:]) == (
+        "",
+        [f"Failed to remove standalone interpreter {blocked_build}."],
+    )
+
+
+@pytest.fixture
+def blocked_build(block_directory: Callable[[Path], Path]) -> Path:
+    return block_directory(CTX.standalone_python_cachedir / "3.12")
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_prune_counts_build_moved_to_trash(capsys: pytest.CaptureFixture[str], mocker: MockerFixture) -> None:
+    build = CTX.standalone_python_cachedir / "3.12"
+    build.mkdir(parents=True)
+    mocker.patch.object(shutil, "rmtree", autospec=True)
+
+    assert not run_pipx_cli(["interpreter", "prune", "--output", "json"])
+
     result = json.loads(capsys.readouterr().out)
-    assert (result["status"], result["data"]["removed"]) == (status, removable_builds)
-    assert [error["code"] for error in result["errors"]] == ["interpreter_prune_failed"]
-    assert [entry for entry in cache.iterdir() if entry.is_dir()] == [blocked]
+    assert (result["status"], result["errors"], result["data"]["removed"]) == ("success", [], [build.name])
+    assert not build.exists()
+    assert len(list(CTX.trash.glob(f"*.{build.name}"))) == 1
 
 
 @pytest.fixture

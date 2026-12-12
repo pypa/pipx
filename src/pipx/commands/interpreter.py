@@ -135,7 +135,7 @@ def prune_interpreters(
     """Remove the standalone Python interpreters that no environment uses.
 
     :param venv_container: the container of the environments, to find which interpreters are in use.
-    :returns: the result listing the removed interpreters.
+    :returns: the result listing the removed interpreters and any failures.
     """
     users: Final[dict[str, list[PipxMetadata]]] = _standalone_interpreter_users(venv_container)
     removed: Final[list[str]] = []
@@ -143,7 +143,7 @@ def prune_interpreters(
     for interpreter in _installed_standalone_interpreters():
         if interpreter.name in users:
             continue
-        rmdir(interpreter, safe_rm=True)
+        rmdir(interpreter)
         if interpreter.is_dir():
             errors.append(
                 OperationError(
@@ -154,7 +154,7 @@ def prune_interpreters(
         else:
             removed.append(interpreter.name)
 
-    messages: list[OutputMessage] = []
+    messages: Final[list[OutputMessage]] = []
     if removed:
         messages.append(OutputMessage(text="\n".join(["Removed:", *(f" - Python {name}" for name in removed)])))
     elif not errors:
