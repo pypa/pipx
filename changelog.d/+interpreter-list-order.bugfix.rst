@@ -1,1 +1,1 @@
-List cached standalone interpreters in a consistent order in text and JSON output.
+Sort cached builds by name in both text and JSON output from ``pipx interpreter list``.

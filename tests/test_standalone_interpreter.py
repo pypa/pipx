@@ -735,25 +735,37 @@ def test_list_used_standalone_interpreters(capsys: pytest.CaptureFixture[str]) -
     assert (_TARGET_PYTHON_VERSION in out, "pycowsay" in out) == (True, True)
 
 
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_list_standalone_interpreters_has_stable_order(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("reverse_cache_order")
+def test_list_standalone_interpreters_by_name(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["interpreter", "list"])
+
+    assert capsys.readouterr().out.splitlines()[1:] == ["Python 3.10", "    Unused", "Python 3.9", "    Unused"]
+
+
+@pytest.fixture
+def reverse_cache_order(
+    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # create the builds in the temporary cache
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cache = CTX.standalone_python_cachedir
-    builds = [cache / name for name in ("3.13", "3.12")]
-    for build in builds:
-        build.mkdir(parents=True)
+    cache: Final[Path] = CTX.standalone_python_cachedir
+    (cache / "3.9").mkdir(parents=True)
+    (cache / "3.10").mkdir()
     iterdir = Path.iterdir
 
     def list_entries(path: Path) -> Iterator[Path]:
-        return iter(builds) if path == cache else iterdir(path)
+        return iter(sorted(iterdir(path), reverse=True)) if path == cache else iterdir(path)
 
     monkeypatch.setattr(Path, "iterdir", list_entries)
 
+
+@pytest.mark.usefixtures("reverse_cache_order")
+def test_list_standalone_interpreters_by_name_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert not run_pipx_cli(["interpreter", "list", "--output", "json"])
 
-    result = json.loads(capsys.readouterr().out)
-    assert [build["version"] for build in result["data"]["interpreters"]] == ["3.12", "3.13"]
+    assert [build["version"] for build in json.loads(capsys.readouterr().out)["data"]["interpreters"]] == [
+        "3.10",
+        "3.9",
+    ]
 
 
 @pytest.fixture
