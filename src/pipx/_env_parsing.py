@@ -9,7 +9,7 @@ from typing import Final
 
 def compute_fetch_python(missing_raw: str | None, python_raw: str | None) -> tuple[FetchPythonOptions, bool]:
     fetch_missing: Final[bool] = (missing_raw or "").strip().lower() not in {"", "0", "false", "f", "no", "n", "off"}
-    raw: Final[str] = python_raw or (
+    raw: Final[str] = (python_raw or "").strip() or (
         FetchPythonOptions.MISSING.value if fetch_missing else FetchPythonOptions.NEVER.value
     )
     try:

@@ -57,7 +57,8 @@ instead:
         ``install-all``, ``inject``, ``upgrade``, ``upgrade-all`` and ``run``. An explicit ``--cooldown`` wins, and
         ``--cooldown 0`` opts a single command out. A locked install ignores it. Default: unset.
     - - ``PIPX_FETCH_PYTHON``
-      - When to fetch a standalone Python build: ``always``, ``missing``, or ``never``. Default: ``never``.
+      - When to fetch a standalone Python build: ``always``, ``missing``, or ``never``. Leading and trailing
+        whitespace is ignored. A blank value selects the default, ``never``.
     - - ``PIPX_FETCH_MISSING_PYTHON``
       - Deprecated alias for ``PIPX_FETCH_PYTHON=missing``. Default: unset.
     - - ``PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE``
