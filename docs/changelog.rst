@@ -14,6 +14,20 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-3:
+
+`1.21.3 <https://github.com/pypa/pipx/tree/1.21.3>`_ - 2026-12-13
+=================================================================
+
+.. _release-1-21-3-fixed:
+
+Fixed
+-----
+
+- ``pipx install-all``, ``upgrade``, ``reinstall``, ``reinstall-all``, and ``repair`` now honor ``--fetch-python`` and
+  ``PIPX_FETCH_PYTHON`` when a package's ``Requires-Python`` rules out the default interpreter (:pr:`2757`) by
+  :user:`cosmoh8sgrass` and :user:`gaborbernat`.
+
 .. _release-1-21-2:
 
 `1.21.2 <https://github.com/pypa/pipx/tree/1.21.2>`_ - 2026-12-12
