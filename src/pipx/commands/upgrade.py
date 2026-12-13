@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pipx.animate import animate
 from pipx.colors import BOLD, RED
-from pipx.constants import ExitCode
+from pipx.constants import ExitCode, FetchPythonOptions
 from pipx.emojis import SLEEP
 
 __lazy_modules__ = [
@@ -76,6 +76,7 @@ from pipx.options import (
     InstallOptions,
     OutdatedOptions,
     ReinstallOptions,
+    ReinstallOverrideOptions,
 )
 from pipx.package_specifier import (
     installs_editable,
@@ -170,6 +171,7 @@ def _upgrade_venv(
                         python=options.python,
                         venv_args=options.venv_args,
                         python_flag_passed=options.python_flag_passed,
+                        fetch_python=options.fetch_python,
                     ),
                     existing=ExistingOptions(force=options.force),
                     pip_args=options.pip_args,
@@ -235,12 +237,19 @@ def _repaired_venv(
                     local_man_dir=CTX.man_dir,
                     python=base_python,
                     verbose=options.verbose,
+                    fetch_python=(
+                        FetchPythonOptions.NEVER
+                        if options.install and options.python_flag_passed
+                        else options.fetch_python
+                    ),
                     backend=options.backend,
-                    prefer_recorded_injections=False,
                     # the rebuild installs what the upgrade then keeps, so it obeys the upgrade's index and cooldown
-                    pip_args=options.pip_args,
-                    cooldown=options.cooldown,
-                    include_injected=options.include_injected,
+                    overrides=ReinstallOverrideOptions(
+                        pip_args=options.pip_args,
+                        cooldown=options.cooldown,
+                        include_injected=options.include_injected,
+                        prefer_recorded_injections=False,
+                    ),
                 ),
                 venv_lock=venv_lock,
             ).messages
