@@ -14,6 +14,7 @@ __lazy_modules__ = [
     "pathlib",
     "pipx.commands.common",
     "pipx.commands.inject",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.trash",
@@ -41,6 +42,7 @@ from pipx.commands.inject import (
     InjectionPackage,
     InjectionStatus,
 )
+from pipx.package_specifier import get_extras
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.result import OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
@@ -49,11 +51,14 @@ from pipx.venv import Venv
 from pipx.venv_inspect import (
     fetch_info_in_venv,
     get_distributions_by_name,
+    get_package_dependencies,
     get_required_dependency_names,
 )
 from pipx.wrap import unwrapped
 
 if TYPE_CHECKING:
+    from importlib import metadata
+
     from pipx.options import UninjectOptions
     from pipx.pipx_metadata_file import PackageInfo
 
@@ -181,20 +186,29 @@ def _uninject_dep(
     package: Final[PackageInfo] = venv.package_metadata[package_name]
     resource_paths: Final[set[Path]] = _get_include_resource_paths(package, venv, local_bin_dir, local_man_dir)
 
-    if not leave_deps:
-        # once the package is gone, nothing records what it pulled in
-        requirements_before: Final[dict[str, set[str]]] = _requirements_by_name(venv.maintenance_python)
+    # once the package is gone, nothing records what it pulled in
+    distributions_before, env_before = _installed_distributions(venv.maintenance_python)
+    requirements_before: Final[dict[str, set[str]]] = _requirements_by_name(distributions_before, env_before)
+    required_by: Final[str | None] = _get_requiring_package(venv, package_name, distributions_before, env_before)
 
-    venv.uninstall_packages(package_name, was_injected=True)
+    if required_by is None:
+        venv.uninstall_packages(package_name, was_injected=True)
 
-    # inspect again: the uninstall can drop search path entries, such as an editable install's .pth
-    if not leave_deps and (
-        deps_of_uninstalled := _get_orphaned_dependencies(
-            venv, canonicalize_name(package_name), requirements_before, _requirements_by_name(venv.maintenance_python)
-        )
-    ):
-        _LOGGER.info("Dependencies of uninstalled package: %s", deps_of_uninstalled)
-        venv.uninstall_packages(*sorted(deps_of_uninstalled))
+        # inspect again: the uninstall can drop search path entries, such as an editable install's .pth
+        if not leave_deps and (
+            deps_of_uninstalled := _get_orphaned_dependencies(
+                venv,
+                canonicalize_name(package_name),
+                requirements_before,
+                _requirements_by_name(*_installed_distributions(venv.maintenance_python)),
+            )
+        ):
+            _LOGGER.info("Dependencies of uninstalled package: %s", deps_of_uninstalled)
+            venv.uninstall_packages(*sorted(deps_of_uninstalled))
+    else:
+        # the distribution stays because another package of the environment needs it; only the injection is dropped
+        venv.pipx_metadata.injected_packages.pop(package_name)
+        venv.pipx_metadata.write()
 
     if package.exposure.include_apps:
         # the uninstall dropped this package's record, so what the venv still expects belongs to its other packages
@@ -207,7 +221,8 @@ def _uninject_dep(
             else:
                 _LOGGER.info("removed file %s", path)
 
-    deps_string: Final[str] = "" if leave_deps else " and its dependencies"
+    deps_string: Final[str] = "" if leave_deps or required_by else " and its dependencies"
+    kept_string: Final[str] = f", but kept it installed because {BOLD(required_by)} requires it" if required_by else ""
     return OperationResult(
         command=("uninject",),
         data=InjectionData(
@@ -224,7 +239,10 @@ def _uninject_dep(
         ),
         messages=(
             OutputMessage(
-                text=f"Uninjected package {BOLD(package_name)}{deps_string} from venv {BOLD(venv.root.name)} {STARS}"
+                text=(
+                    f"Uninjected package {BOLD(package_name)}{deps_string} from venv {BOLD(venv.root.name)}"
+                    f"{kept_string} {STARS}"
+                )
             ),
         ),
     )
@@ -257,12 +275,42 @@ def _get_include_resource_paths(
     )
 
 
-def _requirements_by_name(venv_python: Path) -> dict[str, set[str]]:
+def _installed_distributions(venv_python: Path) -> tuple[dict[str, metadata.Distribution], dict[str, str]]:
     venv_sys_path, venv_env, _ = fetch_info_in_venv(venv_python)
-    return {
-        name: get_required_dependency_names(distribution, venv_env)
-        for name, distribution in get_distributions_by_name(venv_sys_path).items()
+    return get_distributions_by_name(venv_sys_path), venv_env
+
+
+def _requirements_by_name(
+    distributions: dict[str, metadata.Distribution], venv_env: dict[str, str]
+) -> dict[str, set[str]]:
+    return {name: get_required_dependency_names(distribution, venv_env) for name, distribution in distributions.items()}
+
+
+def _get_requiring_package(
+    venv: Venv, package_name: str, distributions: dict[str, metadata.Distribution], venv_env: dict[str, str]
+) -> str | None:
+    # a package the main or another injected package needs cannot go without breaking that one; unlike the removal of
+    # dependencies, only the extras each package was asked for count, as an unrequested one installs nothing
+    canonical: Final[str] = canonicalize_name(package_name)
+    roots: Final[dict[str, str | None]] = {
+        canonicalize_name(venv.main_package_name): venv.pipx_metadata.main_package.package_or_url,
+        **{canonicalize_name(name): info.package_or_url for name, info in venv.pipx_metadata.injected_packages.items()},
     }
+    roots.pop(canonical, None)
+    for root, package_or_url in roots.items():
+        pending: list[tuple[str, frozenset[str]]] = [
+            (root, frozenset(get_extras(package_or_url) if package_or_url else ()))
+        ]
+        visited: set[tuple[str, frozenset[str]]] = set()
+        while pending:
+            if (current := pending.pop()) in visited or (distribution := distributions.get(current[0])) is None:
+                continue
+            visited.add(current)
+            for requirement in get_package_dependencies(distribution, set(current[1]), venv_env):
+                if (dependency := canonicalize_name(requirement.name)) == canonical:
+                    return root
+                pending.append((dependency, frozenset(requirement.extras)))
+    return None
 
 
 def _get_orphaned_dependencies(

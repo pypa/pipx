@@ -17,6 +17,7 @@ from package_info import PKG
 from pipx.commands import common
 from pipx.constants import WINDOWS
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.redact import redact_url_credentials
 from pipx.venv import Venv
 
@@ -25,6 +26,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture
+
+_BACKENDS: Final = [
+    pytest.param("pip", id="pip"),
+    pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")),
+]
 
 
 @pytest.mark.usefixtures("installed_pycowsay")
@@ -414,15 +420,7 @@ def test_uninject_editable_removes_its_dependencies(tmp_path: Path) -> None:
     assert not list((CTX.venvs / "pycowsay").rglob("six-*.dist-info"))
 
 
-@pytest.mark.parametrize(
-    "backend",
-    [
-        pytest.param("pip", id="pip"),
-        pytest.param(
-            "uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
-        ),
-    ],
-)
+@pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_uninject_removes_all_orphaned_dependencies(backend: str) -> None:
     assert not run_pipx_cli(["install", "pycowsay", "--backend", backend])
@@ -435,15 +433,7 @@ def test_uninject_removes_all_orphaned_dependencies(backend: str) -> None:
     assert {path.name for path in venv_dir.rglob("*.dist-info")} == installed_before
 
 
-@pytest.mark.parametrize(
-    "backend",
-    [
-        pytest.param("pip", id="pip"),
-        pytest.param(
-            "uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
-        ),
-    ],
-)
+@pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.parametrize(
     ("injected", "installed_by_hand", "left_over"),
     [
@@ -609,3 +599,101 @@ def test_uninject_preserves_main_dependency_with_extra_marker(tmp_path: Path) ->
     assert not subprocess.run(
         [Venv(CTX.venvs / "main-app").python_path, "-c", "import shared_pkg"], check=False
     ).returncode
+
+
+def _can_import(venv_name: str, module: str) -> bool:
+    return not subprocess.run(
+        [Venv(CTX.venvs / venv_name).python_path, "-c", f"import {module}"], check=False
+    ).returncode
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninject_keeps_a_package_the_main_package_requires(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+) -> None:
+    main: Final[Path] = write_wheel(tmp_path, "main_app", "1.0", requires=("six",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(main)])
+    # pinning a dependency is the usual way to end up with an injection the main package depends on
+    assert not run_pipx_cli(["inject", "main-app", "six==1.17.0", "--force"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["uninject", "main-app", "six"])
+
+    assert _can_import("main-app", "six")
+    assert "kept it installed because main-app requires it" in capsys.readouterr().out
+    assert not PipxMetadata(CTX.venvs / "main-app").injected_packages
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninject_keeps_a_package_another_injected_package_requires(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+) -> None:
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("six",))
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "main_app", "1.0"))])
+    assert not run_pipx_cli(["inject", "main-app", "six", str(plugin)])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["uninject", "main-app", "six"])
+
+    assert _can_import("main-app", "six")
+    assert "kept it installed because plugin requires it" in capsys.readouterr().out
+
+    # nothing else needs six now, so it goes together with the plugin that held it
+    assert not run_pipx_cli(["uninject", "main-app", "plugin"])
+
+    assert not _can_import("main-app", "six")
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninject_removes_a_package_nothing_requires(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "main_app", "1.0"))])
+    assert not run_pipx_cli(["inject", "main-app", "six"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["uninject", "main-app", "six"])
+
+    assert "kept it installed" not in capsys.readouterr().out
+    assert not _can_import("main-app", "six")
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninject_removes_a_package_only_an_unrequested_extra_requires(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+) -> None:
+    main: Final[Path] = write_wheel(
+        tmp_path, "main_app", "1.0", requires=('helper; extra == "fast"',), provides_extra=("fast",)
+    )
+    assert not run_pipx_cli(["install", "--backend", backend, str(main)])
+    assert not run_pipx_cli(["inject", "main-app", str(write_wheel(tmp_path, "helper", "1.0"))])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["uninject", "main-app", "helper"])
+
+    assert "kept it installed" not in capsys.readouterr().out
+    assert not _can_import("main-app", "helper")
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninject_keeps_a_package_a_requested_extra_requires(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+) -> None:
+    write_wheel(tmp_path, "helper", "1.0")
+    main: Final[Path] = write_wheel(
+        tmp_path, "main_app", "1.0", requires=('helper; extra == "fast"',), provides_extra=("fast",)
+    )
+    pip_args: Final[str] = f"--pip-args=--find-links={tmp_path}"
+    assert not run_pipx_cli(["install", "--backend", backend, f"{main}[fast]", pip_args])
+    assert not run_pipx_cli(["inject", "main-app", "helper==1.0", "--force", pip_args])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["uninject", "main-app", "helper"])
+
+    assert _can_import("main-app", "helper")
+    assert "kept it installed because main-app requires it" in capsys.readouterr().out
