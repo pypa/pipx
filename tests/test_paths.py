@@ -108,6 +108,25 @@ def test_context_uses_platform_dirs_without_any_home(without_pipx_home: pytest.M
     )
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param("", id="empty"), pytest.param("   ", id="blank"), pytest.param("\t", id="tab")],
+)
+def test_context_treats_blank_home_as_unset(without_pipx_home: pytest.MonkeyPatch, tmp_path: Path, value: str) -> None:
+    default: Final[Path] = tmp_path / "default"
+    without_pipx_home.setattr(paths, "FALLBACK_PIPX_HOMES", [tmp_path / "absent"])
+    without_pipx_home.setattr(paths, "DEFAULT_PIPX_HOME", default)
+    without_pipx_home.setenv("PIPX_HOME", value)
+    without_pipx_home.setenv("PIPX_BIN_DIR", value)
+    without_pipx_home.setattr(paths, "OVERRIDE_PIPX_BIN_DIR", None)
+    CTX.make_local()
+
+    assert CTX.home == default
+    assert CTX.bin_dir == paths.DEFAULT_PIPX_BIN_DIR.resolve()
+    assert paths.get_expanded_environ("PIPX_HOME") is None
+
+
 @SKIP_IF_WINDOWS
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_context_honors_xdg_cache_home(without_pipx_home: pytest.MonkeyPatch, tmp_path: Path) -> None:
