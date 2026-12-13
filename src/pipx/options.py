@@ -264,10 +264,6 @@ class ReinstallOverrideOptions:
     prefer_recorded_injections: bool = True
 
 
-#: the override options of a reinstall that keeps the environment's recorded installer settings.
-DEFAULT_REINSTALL_OVERRIDE_OPTIONS: Final[ReinstallOverrideOptions] = ReinstallOverrideOptions()
-
-
 # reinstall-all, repair and the interpreter upgrade rebuild through reinstall; skip applies to reinstall-all alone
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReinstallOptions:
@@ -293,7 +289,7 @@ class ReinstallOptions:
     fetch_python: FetchPythonOptions = FetchPythonOptions.NEVER
     backend: BackendOptions = DEFAULT_BACKEND_OPTIONS
     skip: Sequence[str] = ()
-    overrides: ReinstallOverrideOptions = DEFAULT_REINSTALL_OVERRIDE_OPTIONS
+    overrides: ReinstallOverrideOptions = field(default_factory=ReinstallOverrideOptions)
     assume_no_preinstalls: bool = False
 
 
@@ -415,7 +411,6 @@ __all__ = [
     "DEFAULT_BACKEND_OPTIONS",
     "DEFAULT_COOLDOWN_OPTIONS",
     "DEFAULT_RECORD_OPTIONS",
-    "DEFAULT_REINSTALL_OVERRIDE_OPTIONS",
     "AppLookupOptions",
     "BackendOptions",
     "CooldownOptions",

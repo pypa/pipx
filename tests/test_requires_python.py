@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -12,8 +13,8 @@ import pytest
 from flit_core.wheel import make_wheel_in
 from packaging.specifiers import SpecifierSet
 
-from harness import app_name, run_pipx_cli, write_wheel
-from pipx import main, standalone_python
+from harness import app_name, pipx_subprocess_env, run_pipx_cli, write_wheel
+from pipx import standalone_python
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 from pipx.interpreter import InterpreterResolutionError
 from pipx.package_specifier import find_links_locations
@@ -722,21 +723,20 @@ def test_interpreter_upgrade_keeps_the_standalone_python_the_package_rules_out(
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_commands_forward_fetch_python_to_requires_python_fallback(
-    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], mocker: MockerFixture
+def test_commands_try_to_download_a_missing_python(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str], fake_interpreters: _FakeInterpreters
 ) -> None:
-    cli_args: Final[list[str]] = _prepare_fetch_python_command(command, tmp_path, capsys)
-    fallback: Final[MockType] = mocker.patch(
-        "pipx.commands.install.interpreter_for", autospec=True, side_effect=PipxError("stop after fallback")
-    )
+    arguments: Final[list[str]] = _prepare_fetch_python_command(command, tmp_path, capsys)
+    fake_interpreters({}, {})
 
-    assert run_pipx_cli(cli_args) == 1
+    assert run_pipx_cli(arguments) == 1
 
-    fallback.assert_called_once_with(SpecifierSet(_other_python_spec()), FetchPythonOptions.MISSING)
+    assert "pipx could not obtain a Python matching" in capsys.readouterr().err
 
 
 def _prepare_fetch_python_command(command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
-    requires_python: Final[str] = _other_python_spec()
+    other_minor: Final[int] = 12 if sys.version_info.minor == 11 else sys.version_info.minor - 1
+    requires_python: Final[str] = f"==3.{other_minor}.*"
     wheels_dir: Final[Path] = tmp_path / "wheels"
     if command == "upgrade-install":
         write_wheel(wheels_dir, "oldtool", "1.0", requires_python=requires_python)
@@ -750,6 +750,7 @@ def _prepare_fetch_python_command(command: str, tmp_path: Path, capsys: pytest.C
 
     wheel: Final[Path] = write_wheel(wheels_dir, "oldtool", "1.0")
     assert not run_pipx_cli(["install", "--backend", "pip", str(wheel)])
+    write_wheel(wheels_dir, "oldtool", "1.0", requires_python=requires_python)
     if command == "install-all":
         capsys.readouterr()
         assert not run_pipx_cli(["list", "--json"])
@@ -758,10 +759,8 @@ def _prepare_fetch_python_command(command: str, tmp_path: Path, capsys: pytest.C
         spec_file: Final[Path] = tmp_path / "spec.json"
         spec_file.write_text(json.dumps(snapshot), encoding="utf-8")
         assert not run_pipx_cli(["uninstall", "oldtool"])
-        write_wheel(wheels_dir, "oldtool", "1.0", requires_python=requires_python)
         return ["install-all", "--fetch-python=missing", str(spec_file)]
 
-    write_wheel(wheels_dir, "oldtool", "1.0", requires_python=requires_python)
     if command == "reinstall":
         return ["reinstall", "--fetch-python=missing", "oldtool"]
     if command == "reinstall-all":
@@ -774,80 +773,41 @@ def _prepare_fetch_python_command(command: str, tmp_path: Path, capsys: pytest.C
     return ["upgrade", "--fetch-python=missing", "oldtool"]
 
 
-def _other_python_spec() -> str:
-    other_minor: Final[int] = 12 if sys.version_info.minor == 11 else sys.version_info.minor - 1
-    return f"==3.{other_minor}.*"
+@pytest.mark.usefixtures("mocked_github_api")
+def test_reinstall_uses_cached_standalone_python_from_environment(
+    older_python: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    minor: Final[str] = f"3.{sys.version_info.minor}"
+    wheel: Final[Path] = write_wheel(tmp_path, "newtool", "1.0", requires_python=f"=={minor}.*")
+    assert not run_pipx_cli(["install", "--backend", "pip", "--python", minor, "--fetch-python=always", str(wheel)])
+    capsys.readouterr()
+
+    result: Final[CompletedProcess[str]] = subprocess.run(
+        [sys.executable, "-m", "pipx", "reinstall", "newtool"],
+        env=pipx_subprocess_env()
+        | {"PIPX_DEFAULT_PYTHON": older_python, "PIPX_FETCH_PYTHON": "missing", "PATH": os.environ["PATH_TEST"]},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert f"This package needs Python =={minor}.*" in result.stdout
+    recorded: Final[Path | None] = PipxMetadata(CTX.venvs / "newtool").source_interpreter
+    assert recorded is not None
+    assert recorded.is_relative_to(CTX.standalone_python_cachedir / minor)
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        pytest.param("install-all", id="install-all"),
-        pytest.param("reinstall", id="reinstall"),
-    ],
-)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_commands_forward_fetch_python_from_environment(
-    command: str,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    mocker: MockerFixture,
-) -> None:
-    cli_args: Final[list[str]] = [
-        arg for arg in _prepare_fetch_python_command(command, tmp_path, capsys) if arg != "--fetch-python=missing"
-    ]
-    monkeypatch.setattr(main, "_FETCH_PYTHON", FetchPythonOptions.MISSING)
-    fallback: Final[MockType] = mocker.patch(
-        "pipx.commands.install.interpreter_for", autospec=True, side_effect=PipxError("stop after fallback")
-    )
-
-    assert run_pipx_cli(cli_args) == 1
-
-    fallback.assert_called_once_with(SpecifierSet(_other_python_spec()), FetchPythonOptions.MISSING)
-
-
-@pytest.mark.usefixtures("pipx_temp_env", "capsys")
-def test_reinstall_fetches_standalone_python_when_package_excludes_default(
-    older_python: str, tmp_path: Path, mocker: MockerFixture
-) -> None:
-    wheels_dir: Final[Path] = tmp_path / "wheels"
-    wheel: Final[Path] = write_wheel(wheels_dir, "oldtool", "1.0")
-    assert not run_pipx_cli(["install", "--backend", "pip", str(wheel)])
-    write_wheel(wheels_dir, "oldtool", "1.0", requires_python=f"<{sys.version_info.major}.{sys.version_info.minor}")
-
-    def resolve(minor: str, fetch: FetchPythonOptions) -> str:
-        if fetch is FetchPythonOptions.MISSING:
-            return older_python
-        raise InterpreterResolutionError(source="PATH", version=minor)
-
-    mocker.patch("pipx.requires_python.find_python_interpreter", side_effect=resolve, autospec=True)
-
-    assert not run_pipx_cli(["reinstall", "--fetch-python=missing", "oldtool"])
-
-    recorded: Final[str] = PipxMetadata(CTX.venvs / "oldtool").python_version or ""
-    assert recorded != f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-
-
-@pytest.mark.usefixtures("pipx_temp_env", "capsys")
 def test_upgrade_install_with_explicit_python_does_not_fetch_on_unfinished_venv(
-    tmp_path: Path, mocker: MockerFixture
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], fake_interpreters: _FakeInterpreters
 ) -> None:
-    wheels_dir: Final[Path] = tmp_path / "wheels"
-    wheel: Final[Path] = write_wheel(wheels_dir, "oldtool", "1.0")
-    assert not run_pipx_cli(["install", "--backend", "pip", str(wheel)])
-    write_wheel(wheels_dir, "oldtool", "1.0", requires_python=_other_python_spec())
-    venv_dir: Final[Path] = CTX.venvs / "oldtool"
-    initial_python: Final[str | None] = PipxMetadata(venv_dir).python_version
-    (venv_dir / "pipx_unfinished_v2").touch()
-    fallback: Final[MockType] = mocker.patch(
-        "pipx.commands.install.interpreter_for", autospec=True, side_effect=PipxError("stop after fallback")
-    )
+    _prepare_fetch_python_command("upgrade-unfinished", tmp_path, capsys)
+    fake_interpreters({}, {})
 
     assert run_pipx_cli(["upgrade", "--install", "--python", sys.executable, "--fetch-python=missing", "oldtool"]) == 1
 
-    fallback.assert_called_once_with(SpecifierSet(_other_python_spec()), FetchPythonOptions.NEVER)
-    assert PipxMetadata(venv_dir).python_version == initial_python
+    assert "to let pipx download it" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("pipx_temp_env", "capsys")
@@ -861,8 +821,9 @@ def test_upgrade_install_with_explicit_python_keeps_existing_interpreter_on_unfi
     assert not run_pipx_cli(["install", "--backend", "pip", "--python", older_python, str(wheel)])
     venv_dir: Final[Path] = CTX.venvs / "oldtool"
     initial_python: Final[str | None] = PipxMetadata(venv_dir).python_version
-    (venv_dir / "pipx_unfinished_v2").touch()
+    (marker := venv_dir / "pipx_unfinished_v2").touch()
 
     assert not run_pipx_cli(["upgrade", "--install", "--python", sys.executable, "--fetch-python=missing", "oldtool"])
 
+    assert not marker.exists()
     assert PipxMetadata(venv_dir).python_version == initial_python
