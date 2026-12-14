@@ -821,13 +821,18 @@ def _backup_preserves_link(venv_dir: Path, target: Path) -> bool:
 
 def _summary_source_matches(destination: Path, source: Path) -> bool:
     try:
+        owner: Final[Path] = source.parent.resolve() / source.name
         if destination.is_symlink():
-            # Compare the paths, not the inodes: pip hardlinks files out of its wheel cache, so the copy
-            # inside another environment can be the same inode while the link still points into one of them.
-            return destination.resolve() == source.resolve()
-        return copy_source(destination) == source.parent.resolve() / source.name
-    except OSError:
+            return destination.exists() and _link_target(destination) == owner
+        return copy_source(destination) == owner
+    except (OSError, RuntimeError):  # Path.resolve() raises RuntimeError on symlink loops before Python 3.13
         return False
+
+
+def _link_target(link: Path) -> Path:
+    # with UV_LINK_MODE=symlink the venv's own file links on into uv's cache, so only the first hop names the venv
+    target: Final[Path] = link.parent / _without_extended_prefix(str(link.readlink()))
+    return target.parent.resolve() / target.name
 
 
 def _warn_kept_link(symlink_path: Path, path: Path, *, exists: bool) -> None:
@@ -905,12 +910,6 @@ def exposed_app_names(name: str, suffix: str) -> set[str]:
     # keeps that name until pipx exposes it again
     app: Final[Path] = Path(name)
     return {add_suffix(name, suffix), f"{app.stem}{suffix}{app.suffix}"}
-
-
-def _link_target(link: Path) -> Path:
-    # with UV_LINK_MODE=symlink the venv's own file links on into uv's cache, so only the first hop names the venv
-    target: Final[Path] = link.parent / _without_extended_prefix(str(link.readlink()))
-    return target.parent.resolve() / target.name
 
 
 def _remove_refused_copies(directory: Path, refused: set[Path]) -> None:
