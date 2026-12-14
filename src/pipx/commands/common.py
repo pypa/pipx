@@ -822,7 +822,9 @@ def _backup_preserves_link(venv_dir: Path, target: Path) -> bool:
 def _summary_source_matches(destination: Path, source: Path) -> bool:
     try:
         if destination.is_symlink():
-            return destination.samefile(source)
+            # Compare the paths, not the inodes: pip hardlinks files out of its wheel cache, so the copy
+            # inside another environment can be the same inode while the link still points into one of them.
+            return destination.resolve() == source.resolve()
         return copy_source(destination) == source.parent.resolve() / source.name
     except OSError:
         return False
