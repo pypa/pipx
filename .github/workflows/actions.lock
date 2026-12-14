@@ -25,7 +25,6 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.0'
         - 'tox-dev/github-workflows@6.9.0'
     '.github/workflows/upgrade-release-tools.yaml': []
-    '.github/workflows/verify-ubuntu.yml': []
     '.github/workflows/zizmor.yml':
         - 'actions/checkout@v7.0.1'
         - 'zizmorcore/zizmor-action@v0.9.2'
