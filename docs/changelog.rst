@@ -14,6 +14,21 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-4:
+
+`1.21.4 <https://github.com/pypa/pipx/tree/1.21.4>`_ - 2026-12-14
+=================================================================
+
+.. _release-1-21-4-fixed:
+
+Fixed
+-----
+
+- ``pipx uninject`` keeps a package installed when the main app or another injected package still needs it (:pr:`2759`)
+  by :user:`mccalpink` and :user:`gaborbernat`.
+- pipx ignores whitespace-only values in its path variables and ``PIPX_DEFAULT_PYTHON`` (:pr:`2760`) by
+  :user:`waw666waw666` and :user:`gaborbernat`.
+
 .. _release-1-21-3:
 
 `1.21.3 <https://github.com/pypa/pipx/tree/1.21.3>`_ - 2026-12-13
