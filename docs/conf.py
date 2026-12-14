@@ -155,4 +155,5 @@ def _add_page_description(
         return
 
 
+llms_txt_suppress_unknown_node_warnings = ["PassthroughTextElement", "attribution", "mermaid"]
 markdown_http_base = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
