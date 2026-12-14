@@ -36,7 +36,9 @@ def test_self_managed_value_is_discovered(
     name: str,
     attribute: str,
 ) -> None:
-    assert environment_value(self_managed_installation, name, {}) == getattr(self_managed_installation, attribute)
+    expected: Final[Path] = getattr(self_managed_installation, attribute)
+    assert environment_value(self_managed_installation, name, {}) == expected
+    assert environment_value(self_managed_installation, name, {name: "  "}) == expected
 
 
 @_SKIP_ON_WINDOWS
@@ -44,7 +46,7 @@ def test_self_managed_explicit_environment_wins(
     self_managed_installation: _SelfManagedInstallation,
     environment_value: Callable[[_SelfManagedInstallation, str, Mapping[str, str]], Path],
 ) -> None:
-    explicit_home: Final[Path] = self_managed_installation.home.parent / "explicit"
+    explicit_home: Final[Path] = self_managed_installation.home.parent / "explicit home"
     assert environment_value(self_managed_installation, "PIPX_HOME", {"PIPX_HOME": str(explicit_home)}) == explicit_home
 
 
@@ -148,6 +150,17 @@ def test_self_managed_global_home_keeps_default_paths(
     assert discover(self_managed_installation.venv, str(self_managed_installation.executable)) == {
         "PIPX_DEFAULT_PYTHON": str(self_managed_installation.source_interpreter)
     }
+
+
+@_SKIP_ON_WINDOWS
+def test_self_managed_blank_global_home_uses_default(
+    self_managed_installation: _SelfManagedInstallation,
+    discover: Callable[[Path, str], dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("pipx.self_install.DEFAULT_PIPX_GLOBAL_HOME", self_managed_installation.home)
+    monkeypatch.setenv("PIPX_GLOBAL_HOME", " ")
+    assert "PIPX_HOME" not in discover(self_managed_installation.venv, str(self_managed_installation.executable))
 
 
 @_SKIP_ON_WINDOWS

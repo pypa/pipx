@@ -122,8 +122,7 @@ def test_context_treats_blank_home_as_unset(without_pipx_home: pytest.MonkeyPatc
     without_pipx_home.setattr(paths, "OVERRIDE_PIPX_BIN_DIR", None)
     CTX.make_local()
 
-    assert CTX.home == default
-    assert CTX.bin_dir == paths.DEFAULT_PIPX_BIN_DIR.resolve()
+    assert (CTX.home, CTX.bin_dir) == (default, paths.DEFAULT_PIPX_BIN_DIR.resolve())
     assert paths.get_expanded_environ("PIPX_HOME") is None
 
 

@@ -36,11 +36,7 @@ def discover_self_managed_environment() -> dict[str, str]:
         return {}
 
     environment: Final[dict[str, str]] = {}
-    # a blank value counts as unset, as it does in get_environment_value below
-    global_home_raw: Final[str | None] = os.environ.get("PIPX_GLOBAL_HOME")
-    global_home: Final[Path] = Path(
-        global_home_raw if global_home_raw and global_home_raw.strip() else DEFAULT_PIPX_GLOBAL_HOME
-    ).expanduser()
+    global_home: Final[Path] = Path(_environment_override("PIPX_GLOBAL_HOME") or DEFAULT_PIPX_GLOBAL_HOME).expanduser()
     # a pipx installed with --global serves every user, so only --global may select the global paths
     if (home := venv.parent.parent).resolve() != global_home.resolve():
         environment["PIPX_HOME"] = str(home)
@@ -64,6 +60,10 @@ def discover_self_managed_environment() -> dict[str, str]:
     ):
         environment["PIPX_DEFAULT_PYTHON"] = str(backing)
     return environment
+
+
+def _environment_override(name: str) -> str | None:
+    return value if (value := os.environ.get(name, "")).strip() else None
 
 
 def _matches_self_managed_name(name: str, metadata: dict[str, _JsonValue]) -> bool:
@@ -115,13 +115,9 @@ def get_environment_value(name: str) -> str | None:
     """Return the value of a variable, from the environment or the self-managed pipx environment.
 
     :param name: the environment variable to look up, falling back to the self-managed pipx environment.
-    :returns: the value, or None when the variable is set nowhere or only to whitespace.
+    :returns: the value, or None when neither source provides a nonblank value.
     """
-    # a blank value, such as PIPX_HOME=" " from an unset shell variable, counts as unset:
-    # Path(" ") would otherwise resolve to a directory named with spaces under the working directory,
-    # and a blank PIPX_DEFAULT_PYTHON would be looked up as an interpreter name
-    value: Final[str | None] = os.environ.get(name, _SELF_MANAGED_ENVIRONMENT.get(name))
-    return value if value and value.strip() else None
+    return _environment_override(name) or _SELF_MANAGED_ENVIRONMENT.get(name)
 
 
 __all__ = [
