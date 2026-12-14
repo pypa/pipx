@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
     from pytest_mock import MockerFixture
 
-_BACKENDS: Final = [
+_BACKENDS: Final[list[pytest.ParameterSet]] = [
     pytest.param("pip", id="pip"),
     pytest.param("uv", id="uv", marks=pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")),
 ]
@@ -601,33 +601,58 @@ def test_uninject_preserves_main_dependency_with_extra_marker(tmp_path: Path) ->
     ).returncode
 
 
-def _can_import(venv_name: str, module: str) -> bool:
-    return not subprocess.run(
-        [Venv(CTX.venvs / venv_name).python_path, "-c", f"import {module}"], check=False
-    ).returncode
-
-
 @pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize(
+    ("requires", "extras", "kept"),
+    [
+        pytest.param(("helper",), "", True, id="direct"),
+        pytest.param(("middle[fast]",), "", True, id="transitive-extra"),
+        pytest.param(("cycle",), "", False, id="unrelated-cycle"),
+        pytest.param(('helper; extra == "fast"',), "[fast]", True, id="requested-extra"),
+        pytest.param(('helper; extra == "fast"',), "", False, id="unrequested-extra"),
+        pytest.param((), "", False, id="independent"),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_uninject_keeps_a_package_the_main_package_requires(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+def test_uninject_main_dependency(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    backend: str,
+    requires: tuple[str, ...],
+    extras: str,
+    *,
+    kept: bool,
 ) -> None:
-    main: Final[Path] = write_wheel(tmp_path, "main_app", "1.0", requires=("six",))
-    assert not run_pipx_cli(["install", "--backend", backend, str(main)])
-    # pinning a dependency is the usual way to end up with an injection the main package depends on
-    assert not run_pipx_cli(["inject", "main-app", "six==1.17.0", "--force"])
+    write_wheel(tmp_path, "helper", "1.0")
+    write_wheel(tmp_path, "middle", "1.0", requires=('helper; extra == "fast"',), provides_extra=("fast",))
+    write_wheel(tmp_path, "cycle", "1.0", requires=("main-app",))
+    main: Final[Path] = write_wheel(tmp_path, "main_app", "1.0", requires=requires, provides_extra=("fast",))
+    pip_args: Final[str] = f"--pip-args=--find-links={tmp_path}"
+    assert not run_pipx_cli(["install", "--backend", backend, f"{main}{extras}", pip_args])
+    assert not run_pipx_cli([
+        "inject",
+        "main-app",
+        "helper==1.0",
+        "--force",
+        "--include-apps",
+        "--skip-maintenance",
+        pip_args,
+    ])
+    link: Final[Path] = CTX.bin_dir / app_name("helper")
+    assert file_or_symlink(link)
     capsys.readouterr()
 
-    assert not run_pipx_cli(["uninject", "main-app", "six"])
+    assert not run_pipx_cli(["uninject", "main-app", "helper"])
 
-    assert _can_import("main-app", "six")
-    assert "kept it installed because main-app requires it" in capsys.readouterr().out
+    assert ("kept it installed because main-app requires it" in capsys.readouterr().out) is kept
     assert not PipxMetadata(CTX.venvs / "main-app").injected_packages
+    assert not file_or_symlink(link)
+    assert any((CTX.venvs / "main-app").rglob("helper-1.0.dist-info")) is kept
 
 
 @pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_uninject_keeps_a_package_another_injected_package_requires(
+def test_uninject_keeps_dependency_until_last_plugin_is_removed(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
 ) -> None:
     plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("six",))
@@ -635,65 +660,72 @@ def test_uninject_keeps_a_package_another_injected_package_requires(
     assert not run_pipx_cli(["inject", "main-app", "six", str(plugin)])
     capsys.readouterr()
 
-    assert not run_pipx_cli(["uninject", "main-app", "six"])
+    assert not run_pipx_cli(["uninject", "main-app", "six", "--leave-deps"])
 
-    assert _can_import("main-app", "six")
     assert "kept it installed because plugin requires it" in capsys.readouterr().out
+    venv: Final[Venv] = Venv(CTX.venvs / "main-app")
+    assert not subprocess.run([venv.python_path, "-c", "import six"], check=False).returncode
 
-    # nothing else needs six now, so it goes together with the plugin that held it
     assert not run_pipx_cli(["uninject", "main-app", "plugin"])
 
-    assert not _can_import("main-app", "six")
+    assert not list(venv.root.rglob("six-*.dist-info"))
 
 
 @pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize(
+    ("requires", "helper_requires", "speedup_requires", "flags", "kept"),
+    [
+        pytest.param(("helper",), "speedup", (), [], False, id="extra-only"),
+        pytest.param(("helper[fast]",), "speedup", (), [], True, id="shared-extra"),
+        pytest.param(("helper",), "speedup", (), ["--leave-deps"], True, id="leave-deps"),
+        pytest.param(("helper", 'helper[fast]; extra == "tools"'), "speedup", (), [], False, id="inactive"),
+        pytest.param(("helper",), "speedup", ("helper[fast]",), [], False, id="cycle"),
+        pytest.param(("helper",), "middle[fast]", (), [], False, id="transitive"),
+    ],
+)
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_uninject_removes_a_package_nothing_requires(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
+def test_uninject_extra_of_required_package(
+    tmp_path: Path,
+    backend: str,
+    requires: tuple[str, ...],
+    helper_requires: str,
+    speedup_requires: tuple[str, ...],
+    *,
+    flags: list[str],
+    kept: bool,
 ) -> None:
-    assert not run_pipx_cli(["install", "--backend", backend, str(write_wheel(tmp_path, "main_app", "1.0"))])
-    assert not run_pipx_cli(["inject", "main-app", "six"])
-    capsys.readouterr()
-
-    assert not run_pipx_cli(["uninject", "main-app", "six"])
-
-    assert "kept it installed" not in capsys.readouterr().out
-    assert not _can_import("main-app", "six")
-
-
-@pytest.mark.parametrize("backend", _BACKENDS)
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_uninject_removes_a_package_only_an_unrequested_extra_requires(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
-) -> None:
-    main: Final[Path] = write_wheel(
-        tmp_path, "main_app", "1.0", requires=('helper; extra == "fast"',), provides_extra=("fast",)
+    write_wheel(tmp_path, "speedup", "1.0", requires=speedup_requires)
+    write_wheel(tmp_path, "middle", "1.0", requires=('speedup; extra == "fast"',), provides_extra=("fast",))
+    write_wheel(
+        tmp_path, "helper", "1.0", requires=("middle", f'{helper_requires}; extra == "fast"'), provides_extra=("fast",)
     )
-    assert not run_pipx_cli(["install", "--backend", backend, str(main)])
-    assert not run_pipx_cli(["inject", "main-app", str(write_wheel(tmp_path, "helper", "1.0"))])
-    capsys.readouterr()
-
-    assert not run_pipx_cli(["uninject", "main-app", "helper"])
-
-    assert "kept it installed" not in capsys.readouterr().out
-    assert not _can_import("main-app", "helper")
-
-
-@pytest.mark.parametrize("backend", _BACKENDS)
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_uninject_keeps_a_package_a_requested_extra_requires(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, backend: str
-) -> None:
-    write_wheel(tmp_path, "helper", "1.0")
-    main: Final[Path] = write_wheel(
-        tmp_path, "main_app", "1.0", requires=('helper; extra == "fast"',), provides_extra=("fast",)
-    )
+    main: Final[Path] = write_wheel(tmp_path, "main_app", "1.0", requires=requires, provides_extra=("tools",))
     pip_args: Final[str] = f"--pip-args=--find-links={tmp_path}"
-    assert not run_pipx_cli(["install", "--backend", backend, f"{main}[fast]", pip_args])
-    assert not run_pipx_cli(["inject", "main-app", "helper==1.0", "--force", pip_args])
-    capsys.readouterr()
+    assert not run_pipx_cli(["install", "--backend", backend, str(main), pip_args])
+    assert not run_pipx_cli(["inject", "main-app", "helper[fast]", "--force", pip_args])
+    venv: Final[Path] = CTX.venvs / "main-app"
+    assert any(venv.rglob("speedup-1.0.dist-info"))
+
+    assert not run_pipx_cli(["uninject", "main-app", "helper", *flags])
+
+    assert any(venv.rglob("helper-1.0.dist-info"))
+    assert any(venv.rglob("middle-1.0.dist-info"))
+    assert any(venv.rglob("speedup-1.0.dist-info")) is kept
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninject_extra_preserves_unmanaged_dependency(tmp_path: Path, backend: str) -> None:
+    write_wheel(tmp_path, "speedup", "1.0")
+    write_wheel(tmp_path, "helper", "1.0", requires=('speedup; extra == "fast"',), provides_extra=("fast",))
+    main: Final[Path] = write_wheel(tmp_path, "main_app", "1.0", requires=("helper",))
+    pip_args: Final[str] = f"--pip-args=--find-links={tmp_path}"
+    assert not run_pipx_cli(["install", "--backend", backend, str(main), pip_args])
+    assert not run_pipx_cli(["inject", "main-app", "helper[fast]", "--force", pip_args])
+    manual: Final[Path] = write_wheel(tmp_path, "manual", "1.0", requires=("speedup",))
+    assert not run_pipx_cli(["runpip", "main-app", "install", str(manual)])
 
     assert not run_pipx_cli(["uninject", "main-app", "helper"])
 
-    assert _can_import("main-app", "helper")
-    assert "kept it installed because main-app requires it" in capsys.readouterr().out
+    assert not PipxMetadata(CTX.venvs / "main-app").injected_packages
+    assert any((CTX.venvs / "main-app").rglob("speedup-1.0.dist-info"))
