@@ -663,6 +663,16 @@ def test_get_latest_python_releases_fails_on_http_error(
     assert sleep.call_count == sleeps
 
 
+@pytest.mark.usefixtures("pipx_temp_env", "published_darwin_release")
+def test_fetch_python_reports_release_lookup_failure(
+    mocker: MockerFixture, http_error: Callable[[int], urllib.error.HTTPError], capsys: pytest.CaptureFixture[str]
+) -> None:
+    mocker.patch.object(standalone_python, "urlopen", side_effect=http_error(403), autospec=True)
+
+    assert run_pipx_cli(["reinstall-all", "--python", "3.14", "--fetch-python=always"]) == 1
+    assert "Unable to fetch python-build-standalone release data" in capsys.readouterr().err
+
+
 def test_get_latest_python_releases_sets_request_timeout(mocker: MockerFixture) -> None:
     urlopen: Final[MockType] = mocker.patch.object(
         standalone_python,

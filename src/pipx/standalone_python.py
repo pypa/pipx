@@ -3,6 +3,7 @@ from __future__ import annotations
 from http import HTTPStatus
 
 from pipx.animate import animate
+from pipx.util import PipxError, owner_only_file_lock
 
 __lazy_modules__ = [
     "datetime",
@@ -12,7 +13,6 @@ __lazy_modules__ = [
     "pathlib",
     "pipx",
     "pipx.paths",
-    "pipx.util",
     "platform",
     "shutil",
     "tarfile",
@@ -39,7 +39,6 @@ from urllib.request import Request, urlopen
 
 from pipx import constants
 from pipx.paths import CTX
-from pipx.util import PipxError, owner_only_file_lock
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -165,7 +164,7 @@ def resolve_python_version(requested_version: str) -> tuple[str, tuple[str, str]
 
     :param requested_version: the version, or its leading parts, such as ``3.13``.
     :returns: the full version, and the download link and digest of its build.
-    :raises PipxError: when no build matches the requested version.
+    :raises NoMatchingPythonError: when no build matches the requested version.
     """
     requested_release: Final[list[str]] = requested_version.split(".")
 
@@ -174,7 +173,7 @@ def resolve_python_version(requested_version: str) -> tuple[str, tuple[str, str]
             return full_version, download_link
 
     msg = f"Unable to acquire a standalone python build matching {requested_version}."
-    raise PipxError(msg)
+    raise NoMatchingPythonError(msg)
 
 
 def list_pythons(*, use_cache: bool = True) -> dict[str, tuple[str, str]]:
@@ -307,6 +306,10 @@ def _backoff_or_raise(error: Exception, attempt: int, url: str) -> None:
         raise error
     _LOGGER.debug("fetch attempt %d/%d for %s failed (%s); retrying", attempt, fetch_attempts, url, error)
     sleep(0.5 * 2 ** (attempt - 1))
+
+
+class NoMatchingPythonError(PipxError):
+    """The standalone release index has no build for the requested version."""
 
 
 @contextmanager
@@ -471,6 +474,7 @@ class _PythonIndex(TypedDict):
 __all__ = [
     "GITHUB_API_URL",
     "MACHINE_SUFFIX",
+    "NoMatchingPythonError",
     "download_python_build_standalone",
     "get_latest_python_releases",
     "get_or_update_index",

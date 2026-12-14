@@ -447,9 +447,8 @@ def test_fetch_python_unsupported_platform_raises(
     mocker.patch.object(pipx.standalone_python.platform, "machine", return_value=machine, autospec=True)
     mocker.patch.object(pipx.standalone_python.platform, "libc_ver", return_value=(libc, ""), autospec=True)
 
-    with pytest.raises(InterpreterResolutionError, match="python-build-standalone") as error:
+    with pytest.raises(PipxError, match=expected_platform):
         find_python_interpreter("3.99", fetch_python=FetchPythonOptions.ALWAYS)
-    assert expected_platform in str(error.value.__cause__)
 
 
 def test_fetch_python_retries_incomplete_install(
@@ -460,7 +459,7 @@ def test_fetch_python_retries_incomplete_install(
     mocker.patch.object(pipx.standalone_python.platform, "machine", return_value="riscv64", autospec=True)
     (install_dir := CTX.standalone_python_cachedir / "3.98").mkdir(parents=True)
 
-    with pytest.raises(InterpreterResolutionError):
+    with pytest.raises(PipxError, match="Plan9 on riscv64"):
         find_python_interpreter("3.98", fetch_python=FetchPythonOptions.ALWAYS)
 
     assert not install_dir.exists()
@@ -501,7 +500,7 @@ def test_fetch_python_non_version_keeps_pipx_home(
     for directory in kept:
         directory.mkdir(parents=True)
 
-    with pytest.raises(InterpreterResolutionError, match="python-build-standalone"):
+    with pytest.raises(PipxError, match="expected a version"):
         find_python_interpreter(python_version, fetch_python=fetch_python)
 
     assert [directory.is_dir() for directory in kept] == [True, True]
@@ -514,7 +513,7 @@ def test_fetch_python_missing_keeps_directory_named_by_path(
     monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
     project: Final[Path] = tmp_path_factory.mktemp("project")
 
-    with pytest.raises(InterpreterResolutionError, match="python-build-standalone"):
+    with pytest.raises(PipxError, match="expected a version"):
         find_python_interpreter(str(project), fetch_python=FetchPythonOptions.MISSING)
 
     assert project.is_dir()
