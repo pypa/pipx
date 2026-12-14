@@ -500,7 +500,7 @@ def test_fetch_python_non_version_keeps_pipx_home(
     for directory in kept:
         directory.mkdir(parents=True)
 
-    with pytest.raises(PipxError, match="expected a version"):
+    with pytest.raises(PipxError, match=r"expected\s+a\s+version"):
         find_python_interpreter(python_version, fetch_python=fetch_python)
 
     assert [directory.is_dir() for directory in kept] == [True, True]
@@ -513,7 +513,7 @@ def test_fetch_python_missing_keeps_directory_named_by_path(
     monkeypatch.setattr(pipx.interpreter, "which_on_path", lambda _name: None)
     project: Final[Path] = tmp_path_factory.mktemp("project")
 
-    with pytest.raises(PipxError, match="expected a version"):
+    with pytest.raises(PipxError, match=r"expected\s+a\s+version"):
         find_python_interpreter(str(project), fetch_python=FetchPythonOptions.MISSING)
 
     assert project.is_dir()
