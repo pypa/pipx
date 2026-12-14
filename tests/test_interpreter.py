@@ -62,13 +62,18 @@ def test_get_default_python_resolves_configured_value(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.usefixtures("uncached_default_python")
-def test_get_default_python_treats_empty_value_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param("", id="empty"), pytest.param("   ", id="blank"), pytest.param("\t", id="tab")],
+)
+def test_get_default_python_treats_empty_value_as_unset(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.delenv("PIPX_DEFAULT_PYTHON", raising=False)
     unset: Final[str] = pipx.interpreter.get_default_python()
     pipx.interpreter.get_default_python.cache_clear()
-    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "")
+    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", value)
 
     assert pipx.interpreter.get_default_python() == unset
+    assert pipx.interpreter.get_default_python_spec() == sys.executable
 
 
 def test_has_venv_leaves_venv_unimported() -> None:

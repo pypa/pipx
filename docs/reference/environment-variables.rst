@@ -2,8 +2,9 @@
  Environment variables
 #######################
 
-pipx has no user configuration file. Every setting is an environment variable, all of them optional. Run ``pipx
-environment`` to print each variable as set in your environment, followed by the values pipx derives from them.
+pipx reads its settings from optional environment variables. A pipx path variable or ``PIPX_DEFAULT_PYTHON`` containing
+only whitespace counts as unset. Run ``pipx environment`` to see the original values and the settings pipx derives from
+them.
 
 With ``pipx environment --value VARIABLE`` (or ``-V``), pipx prints the value it computes for a variable that the full
 output lists under ``Derived values``: the read-only values below, and the settable paths and flags pipx resolves, such

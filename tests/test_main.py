@@ -536,7 +536,7 @@ def test_read_only_command_runs_without_writable_home(locked_home: Path, flags: 
         ),
         pytest.param(
             *_GLOBAL.values,
-            {"PIPX_GLOBAL_HOME": "/srv/pipx", "PIPX_GLOBAL_BIN_DIR": "", "PIPX_GLOBAL_MAN_DIR": "/srv/man"},
+            {"PIPX_GLOBAL_HOME": "/srv/pipx", "PIPX_GLOBAL_BIN_DIR": " ", "PIPX_GLOBAL_MAN_DIR": "/srv/man"},
             "run pipx with sudo --preserve-env=PIPX_GLOBAL_HOME,PIPX_GLOBAL_MAN_DIR, or point PIPX_GLOBAL_HOME,"
             " PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable directories",
             id="global-custom-folders",
