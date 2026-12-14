@@ -54,12 +54,10 @@ jobs:
           "$RUNNER_TEMP/old/bin/pip" install -q pipx==1.17.10
           "$RUNNER_TEMP/old/bin/pipx" install pre-commit
           "$PIPX_HOME/venvs/pre-commit/bin/python" -V
-          target=$(find "$RUNNER_TOOL_CACHE/Python" -path '*/3.14.*/x64/bin/python3.14' | sort -V | tail -1)
-          "$target" -V
-          pipx reinstall-all --python "$target" || echo "unconfirmed reinstall exited $?"
+          pipx reinstall-all --python 3.14 --fetch-python=always || echo "unconfirmed reinstall exited $?"
           "$PIPX_BIN_DIR/pre-commit" --version
           pipx install --preinstall six==1.17.0 pycowsay
-          pipx reinstall-all --python "$target" --assume-no-preinstalls
+          pipx reinstall-all --python 3.14 --fetch-python=always --assume-no-preinstalls
           pipx runpip pycowsay show six | grep -Fx "Version: 1.17.0"
           "$PIPX_HOME/venvs/pre-commit/bin/python" -V
           "$PIPX_BIN_DIR/pre-commit" --version
