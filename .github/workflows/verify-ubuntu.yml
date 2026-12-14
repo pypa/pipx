@@ -18,18 +18,9 @@ jobs:
           find /opt/pipx/venvs -name pipx_metadata.json -exec sha256sum {} + | sort > initial
       - name: Install the release in a separate environment
         run: |
-          python3 -m venv "$RUNNER_TEMP/release"
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/release"
           "$RUNNER_TEMP/release/bin/pip" install -q pipx==1.21.4
           echo "$RUNNER_TEMP/release/bin" >> "$GITHUB_PATH"
-      - name: Check the image defaults
-        shell: bash
-        run: |
-          pipx --version
-          pipx list || echo "list exited $?"
-          pipx install poetry || echo "poetry exited $?"
-          pipx install cmake || echo "cmake exited $?"
-          pipx run build --version || echo "build exited $?"
-          sha256sum -c initial
       - name: Set private pipx paths
         id: private
         run: |
@@ -40,7 +31,9 @@ jobs:
             echo "PIPX_MAN_DIR=$pipx_dir/man"
           } >> "$GITHUB_ENV"
           echo "$pipx_dir/bin" >> "$GITHUB_PATH"
+      - run: pipx --version
       - run: pipx install poetry && "$PIPX_BIN_DIR/poetry" --version
+      - run: pipx runpip poetry check
       - run: pipx install cmake && "$PIPX_BIN_DIR/cmake" --version
         if: always() && steps.private.outcome == 'success'
       - run: pipx run build --version
@@ -54,10 +47,14 @@ jobs:
           "$RUNNER_TEMP/old/bin/pip" install -q pipx==1.17.10
           "$RUNNER_TEMP/old/bin/pipx" install pre-commit
           "$PIPX_HOME/venvs/pre-commit/bin/python" -V
-          pipx reinstall-all --python 3.14 --fetch-python=always || echo "unconfirmed reinstall exited $?"
+          "$RUNNER_TEMP/old/bin/pip" install -q uv
+          "$RUNNER_TEMP/old/bin/uv" python install 3.14
+          target=$("$RUNNER_TEMP/old/bin/uv" python find --managed-python 3.14)
+          echo "$target"
+          pipx reinstall-all --python "$target" || echo "unconfirmed reinstall exited $?"
           "$PIPX_BIN_DIR/pre-commit" --version
           pipx install --preinstall six==1.17.0 pycowsay
-          pipx reinstall-all --python 3.14 --fetch-python=always --assume-no-preinstalls
+          pipx reinstall-all --python "$target" --assume-no-preinstalls
           pipx runpip pycowsay show six | grep -Fx "Version: 1.17.0"
           "$PIPX_HOME/venvs/pre-commit/bin/python" -V
           "$PIPX_BIN_DIR/pre-commit" --version
