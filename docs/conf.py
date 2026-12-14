@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 from docutils import nodes
+from sphinx_design.shared import PassthroughTextElement
+from sphinxcontrib.mermaid import mermaid
 
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
@@ -132,6 +134,7 @@ def linkcode_resolve(domain: str, info: dict[str, str]) -> str | None:
 
 def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect("html-page-context", _add_page_description)
+    app.connect("doctree-resolved", _render_markdown_nodes)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
 
 
@@ -153,6 +156,20 @@ def _add_page_description(
         tag: Final[str] = f'<meta name="description" content="{html_escape(summary, quote=True)}" />'
         context["metatags"] = f"{context.get('metatags', '')}\n    {tag}"
         return
+
+
+def _render_markdown_nodes(app: Sphinx, tree: nodes.document, _docname: str) -> None:
+    if app.builder.format != "markdown":
+        return
+    for diagram in tree.findall(mermaid):
+        diagram.replace_self(nodes.literal_block("", diagram["code"], language="mermaid"))
+    for card in tree.findall(PassthroughTextElement):
+        card.replace_self(nodes.paragraph("", "", *card.children))
+    # A credit inside the block quote runs into the next testimonial in Markdown.
+    for attribution in list(tree.findall(nodes.attribution)):
+        quote = attribution.parent
+        quote.remove(attribution)
+        quote.parent.insert(quote.parent.index(quote) + 1, nodes.paragraph("", "— ", *attribution.children))
 
 
 markdown_http_base = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
