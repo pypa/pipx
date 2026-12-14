@@ -14,6 +14,7 @@ __lazy_modules__ = [
     "pathlib",
     "pipx.commands.common",
     "pipx.commands.inject",
+    "pipx.package_specifier",
     "pipx.paths",
     "pipx.redact",
     "pipx.trash",
@@ -41,6 +42,7 @@ from pipx.commands.inject import (
     InjectionPackage,
     InjectionStatus,
 )
+from pipx.package_specifier import get_extras
 from pipx.paths import CTX
 from pipx.redact import redact_url_credentials
 from pipx.result import OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
@@ -49,11 +51,14 @@ from pipx.venv import Venv
 from pipx.venv_inspect import (
     fetch_info_in_venv,
     get_distributions_by_name,
+    get_package_dependencies,
     get_required_dependency_names,
 )
 from pipx.wrap import unwrapped
 
 if TYPE_CHECKING:
+    from importlib import metadata
+
     from pipx.options import UninjectOptions
     from pipx.pipx_metadata_file import PackageInfo
 
@@ -181,23 +186,9 @@ def _uninject_dep(
     package: Final[PackageInfo] = venv.package_metadata[package_name]
     resource_paths: Final[set[Path]] = _get_include_resource_paths(package, venv, local_bin_dir, local_man_dir)
 
-    if not leave_deps:
-        # once the package is gone, nothing records what it pulled in
-        requirements_before: Final[dict[str, set[str]]] = _requirements_by_name(venv.maintenance_python)
-
-    venv.uninstall_packages(package_name, was_injected=True)
-
-    # inspect again: the uninstall can drop search path entries, such as an editable install's .pth
-    if not leave_deps and (
-        deps_of_uninstalled := _get_orphaned_dependencies(
-            venv, canonicalize_name(package_name), requirements_before, _requirements_by_name(venv.maintenance_python)
-        )
-    ):
-        _LOGGER.info("Dependencies of uninstalled package: %s", deps_of_uninstalled)
-        venv.uninstall_packages(*sorted(deps_of_uninstalled))
+    required_by: Final[str | None] = _remove_injection(venv, package_name, package, leave_deps=leave_deps)
 
     if package.exposure.include_apps:
-        # the uninstall dropped this package's record, so what the venv still expects belongs to its other packages
         expected: Final[set[Path]] = get_expected_venv_resource_paths(venv, local_bin_dir, local_man_dir)
         for path in drop_links_taken_over(resource_paths - expected, venv.root):
             try:
@@ -207,7 +198,8 @@ def _uninject_dep(
             else:
                 _LOGGER.info("removed file %s", path)
 
-    deps_string: Final[str] = "" if leave_deps else " and its dependencies"
+    deps_string: Final[str] = "" if leave_deps or required_by else " and its dependencies"
+    kept_string: Final[str] = f", but kept it installed because {BOLD(required_by)} requires it" if required_by else ""
     return OperationResult(
         command=("uninject",),
         data=InjectionData(
@@ -224,7 +216,10 @@ def _uninject_dep(
         ),
         messages=(
             OutputMessage(
-                text=f"Uninjected package {BOLD(package_name)}{deps_string} from venv {BOLD(venv.root.name)} {STARS}"
+                text=(
+                    f"Uninjected package {BOLD(package_name)}{deps_string} from venv {BOLD(venv.root.name)}"
+                    f"{kept_string} {STARS}"
+                )
             ),
         ),
     )
@@ -257,12 +252,79 @@ def _get_include_resource_paths(
     )
 
 
-def _requirements_by_name(venv_python: Path) -> dict[str, set[str]]:
+def _remove_injection(venv: Venv, package_name: str, package: PackageInfo, *, leave_deps: bool) -> str | None:
+    distributions, env = _installed_distributions(venv.maintenance_python)
+    target: Final[str] = canonicalize_name(package_name)
+    roots: Final[dict[str, PackageInfo]] = venv.package_metadata
+    del roots[package_name]
+    required: Final[dict[str, str]] = _requested_packages(roots, distributions, env)
+    orphaned: set[str] = set()
+    if target in required:
+        if not leave_deps and package.package_or_url and get_extras(package.package_or_url):
+            injected: Final[dict[str, str]] = _requested_packages({target: package}, distributions, env)
+            # For packages outside pipx's dependency trees we don't know which extras were requested.
+            unmanaged: Final[set[str]] = set()
+            requirements: Final[dict[str, set[str]]] = _requirements_by_name(distributions, env)
+            for root in distributions.keys() - required.keys() - injected.keys():
+                _collect_transitive_deps(root, requirements, unmanaged)
+            orphaned = injected.keys() - required.keys() - unmanaged
+        venv.pipx_metadata.injected_packages.pop(package_name)
+        venv.pipx_metadata.write()
+    else:
+        # Once the package is gone, nothing records what it pulled in.
+        if not leave_deps:
+            before: Final[dict[str, set[str]]] = _requirements_by_name(distributions, env)
+        venv.uninstall_packages(package_name, was_injected=True)
+        if not leave_deps:
+            # An uninstall can drop search path entries such as an editable install's .pth.
+            after: Final[dict[str, set[str]]] = _requirements_by_name(
+                *_installed_distributions(venv.maintenance_python)
+            )
+            orphaned = _get_orphaned_dependencies(venv, target, before, after)
+    if orphaned:
+        _LOGGER.info("Unused dependencies: %s", orphaned)
+        venv.uninstall_packages(*sorted(orphaned))
+    return required.get(target)
+
+
+def _installed_distributions(venv_python: Path) -> tuple[dict[str, metadata.Distribution], dict[str, str]]:
     venv_sys_path, venv_env, _ = fetch_info_in_venv(venv_python)
-    return {
-        name: get_required_dependency_names(distribution, venv_env)
-        for name, distribution in get_distributions_by_name(venv_sys_path).items()
-    }
+    return get_distributions_by_name(venv_sys_path), venv_env
+
+
+def _requested_packages(
+    roots: dict[str, PackageInfo], distributions: dict[str, metadata.Distribution], env: dict[str, str]
+) -> dict[str, str]:
+    required_by: Final[dict[str, str]] = {}
+    visited: Final[set[tuple[str, frozenset[str]]]] = set()
+    for name, info in roots.items():
+        root: Final[str] = canonicalize_name(name)
+        extras: Final[set[str]] = get_extras(info.package_or_url) if info.package_or_url else set()
+        pending: Final[list[tuple[str, frozenset[str]]]] = [(root, frozenset(extras))]
+        while pending:
+            current, requested = pending.pop()
+            # A dependency can be reached again with different extras.
+            if (current, requested) in visited or (distribution := distributions.get(current)) is None:
+                continue
+            visited.add((current, requested))
+            required_by.setdefault(current, root)
+            for requirement in get_package_dependencies(distribution, set(requested), env):
+                pending.append((canonicalize_name(requirement.name), frozenset(requirement.extras)))
+    return required_by
+
+
+def _requirements_by_name(
+    distributions: dict[str, metadata.Distribution], venv_env: dict[str, str]
+) -> dict[str, set[str]]:
+    return {name: get_required_dependency_names(distribution, venv_env) for name, distribution in distributions.items()}
+
+
+def _collect_transitive_deps(package_name: str, requirements: dict[str, set[str]], visited: set[str]) -> None:
+    if package_name in visited:
+        return
+    visited.add(package_name)
+    for dependency_name in requirements.get(package_name, set()):
+        _collect_transitive_deps(dependency_name, requirements, visited)
 
 
 def _get_orphaned_dependencies(
@@ -282,14 +344,6 @@ def _get_orphaned_dependencies(
         _collect_transitive_deps(root, requirements_after, kept)
     # walking reachability rather than counting dependents also frees dependencies that require each other
     return (pulled_in & requirements_after.keys()) - kept
-
-
-def _collect_transitive_deps(package_name: str, requirements: dict[str, set[str]], visited: set[str]) -> None:
-    if package_name in visited:
-        return
-    visited.add(package_name)
-    for dependency_name in requirements.get(package_name, set()):
-        _collect_transitive_deps(dependency_name, requirements, visited)
 
 
 __all__ = [

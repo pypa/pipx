@@ -32,6 +32,10 @@ Scripts can request the versioned result envelope from either command:
     $ pipx inject ipython matplotlib --output json
     $ pipx uninject ipython matplotlib --output json
 
+``pipx uninject`` removes the injection and any links it added. If the main app or another injected package still needs
+the package, pipx keeps it installed and tells you which package requires it.
+Unless you pass ``--leave-deps``, pipx also removes dependencies used only by the injected extras.
+
 When forcing an injection from a source URL, use ``name @ URL`` if the environment's recorded index lacks the plugin's
 build dependencies. The installer checks the declared name and uses the index configured for the injection.
 
