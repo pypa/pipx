@@ -70,6 +70,11 @@ cache, including any moved to the trash. If both deletion and the move fail, ``e
 for an environment or ``interpreter_prune_failed`` for an interpreter. The status is ``"partial"`` if pipx removed at
 least one item and ``"error"`` otherwise.
 
+For ``reset`` (without ``--dry-run``), a failed cleanup is recorded in ``errors`` as ``reset_removal_failed``. Only
+successfully cleaned paths appear in ``data.removed``; the log directory counts as cleaned when only the current log
+remains. Uninstallation errors are also included. When a failure occurs, the status is ``"partial"`` if any operation
+succeeded or ``"error"`` otherwise.
+
 ``--output json`` is unavailable on ``install-all``, ``run``, ``exec``, ``runpip``, ``ensurepath``, ``environment``,
 ``completions``, or ``help``.
 

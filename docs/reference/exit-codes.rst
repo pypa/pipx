@@ -13,6 +13,8 @@ successfully reinstalled environments appear in ``data.environments``.
 ``cache purge`` and ``interpreter prune`` exit with ``1`` if any removal fails, even when others succeed. See
 :doc:`json-output` for the result format.
 
+``reset`` exits with ``1`` if any uninstallation or cleanup fails, even when other removals succeed.
+
 .. list-table::
     :header-rows: 1
     :widths: 12 48 40

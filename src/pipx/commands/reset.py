@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS
+from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS, ExitCode
 
 __lazy_modules__ = [
     "contextlib",
@@ -20,7 +20,7 @@ from pipx.commands.common import drop_links_taken_over, get_venv_package_infos, 
 from pipx.commands.transaction import missing_reinstall_venvs, reinstall_metadata
 from pipx.commands.uninstall import UninstallData, uninstall_all
 from pipx.paths import CTX
-from pipx.result import OperationData, OperationResult, OutputMessage, OutputStream
+from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import rmdir
 from pipx.venv import Venv
 
@@ -86,18 +86,28 @@ def reset(
     uninstalled: Final[OperationResult[UninstallData]] = uninstall_all(
         venv_container, local_bin_dir, local_man_dir, verbose=verbose
     )
-    removed: Final[tuple[str, ...]] = tuple(str(target) for target in targets if _remove(target))
+    removed: Final[list[str]] = []
+    errors: Final[list[OperationError]] = list(uninstalled.errors)
+    messages: Final[list[OutputMessage]] = list(uninstalled.messages)
+    for target in targets:
+        if _remove(target):
+            removed.append(str(target))
+        else:
+            error = OperationError(code="reset_removal_failed", message=f"Failed to remove {target} during reset.")
+            errors.append(error)
+            messages.append(OutputMessage(text=error.message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+    if not errors:
+        messages.append(OutputMessage(text=f"pipx is back to a fresh install under {CTX.home}."))
     return OperationResult(
         command=("reset",),
         data=ResetData(
             packages=tuple(package.environment for package in uninstalled.data.packages),
-            removed=removed,
+            removed=tuple(removed),
         ),
-        messages=(
-            *uninstalled.messages,
-            OutputMessage(text=f"pipx is back to a fresh install under {CTX.home}.", stream=OutputStream.STDOUT),
-        ),
-        exit_code=uninstalled.exit_code,
+        messages=tuple(messages),
+        exit_code=ExitCode(1) if errors else uninstalled.exit_code,
+        errors=tuple(errors),
+        succeeded=bool(removed or uninstalled.data.packages),
     )
 
 
@@ -152,7 +162,7 @@ def _remove(target: Path) -> bool:
             else:
                 with suppress(OSError):
                     entry.unlink()
-        return True
+        return all(entry == CTX.log_file for entry in target.iterdir())
     rmdir(target, safe_rm=False)
     return not target.is_dir()
 
