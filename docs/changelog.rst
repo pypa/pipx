@@ -14,6 +14,19 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-5:
+
+`1.21.5 <https://github.com/pypa/pipx/tree/1.21.5>`_ - 2026-12-15
+=================================================================
+
+.. _release-1-21-5-packaging:
+
+Packaging
+---------
+
+- Distribution packagers can set ``PYTHON_SBOM_DISABLE=1`` to build wheels without installing ``python-sbom``
+  (:pr:`2766`) by :user:`gaborbernat`.
+
 .. _release-1-21-4:
 
 `1.21.4 <https://github.com/pypa/pipx/tree/1.21.4>`_ - 2026-12-14
