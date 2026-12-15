@@ -36,7 +36,7 @@ from pipx.commands.common import (
 )
 from pipx.commands.transaction import missing_reinstall_venvs, recover_reinstall
 from pipx.paths import CTX
-from pipx.result import OperationData, OperationError, OperationResult, OutputMessage
+from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import rmdir_via_trash, safe_unlink
 from pipx.venv import Venv, VenvContainer
 
@@ -149,6 +149,19 @@ def uninstall(
     # a removal killed halfway could drop the record but keep the package, which reinstall reads as a venv from pipx
     # before 0.15
     rmdir_via_trash(venv_dir)
+    if venv_dir.is_dir():
+        error: Final[OperationError] = OperationError(
+            code="environment_uninstall_failed",
+            message=f"Failed to remove environment {venv_dir}.",
+            environment=venv.name,
+        )
+        return OperationResult(
+            command=("uninstall",),
+            data=UninstallData(packages=()),
+            messages=(OutputMessage(text=error.message, stream=OutputStream.STDERR, level=OutputLevel.ERROR),),
+            exit_code=EXIT_CODE_UNINSTALL_ERROR,
+            errors=(error,),
+        )
     return OperationResult(
         command=("uninstall",),
         data=UninstallData(
