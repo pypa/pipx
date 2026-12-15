@@ -39,7 +39,7 @@ successfully reinstalled environments appear in ``data.environments``.
       - ``uninstall`` targeted an environment that does not exist.
     - - ``1``
       - ``EXIT_CODE_UNINSTALL_ERROR``
-      - ``uninstall`` failed to remove the environment.
+      - ``uninstall`` or ``uninstall-all`` failed to remove an environment.
     - - ``1``
       - ``EXIT_CODE_REINSTALL_VENV_NONEXISTENT``
       - ``reinstall`` targeted an environment that does not exist.

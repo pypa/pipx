@@ -42,7 +42,7 @@ def find_python_interpreter(python_version: str, fetch_python: FetchPythonOption
     :param fetch_python: when to fetch a standalone Python.
     :returns: the path of the interpreter.
     :raises InterpreterResolutionError: when no interpreter is found.
-    :raises PipxError: when fetching is always on and the version is not a bare Python version.
+    :raises PipxError: when pipx cannot fetch the requested standalone build.
     """
     if fetch_python == FetchPythonOptions.ALWAYS:
         if _has_path_separator(python_version) or Path(python_version).drive:
@@ -81,7 +81,7 @@ def _fetch_standalone_interpreter(python_version: str) -> str:
 
     try:
         return standalone_python.download_python_build_standalone(python_version)
-    except PipxError as error:
+    except standalone_python.NoMatchingPythonError as error:
         raise InterpreterResolutionError(
             source="the python-build-standalone project", version=python_version
         ) from error

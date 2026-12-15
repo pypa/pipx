@@ -74,6 +74,10 @@ For ``reset`` (without ``--dry-run``), a failed cleanup is recorded in ``errors`
 successfully cleaned paths appear in ``data.removed``; the log directory counts as cleaned when only the current log
 remains. Uninstallation errors are also included. When a failure occurs, the status is ``"partial"`` if any operation
 succeeded or ``"error"`` otherwise.
+For ``uninstall`` and ``uninstall-all``, ``data.packages`` lists only the environments that were successfully removed.
+An environment whose directory remains on disk is reported in ``errors`` as ``environment_uninstall_failed``, and
+``uninstall-all`` continues with the remaining environments. On failure, the status is ``"partial"`` if pipx removed
+at least one environment and ``"error"`` otherwise.
 
 ``--output json`` is unavailable on ``install-all``, ``run``, ``exec``, ``runpip``, ``ensurepath``, ``environment``,
 ``completions``, or ``help``.
