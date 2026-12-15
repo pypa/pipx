@@ -14,6 +14,7 @@ __lazy_modules__ = [
     "pipx.subprocess_runner",
     "pipx.trash",
     "pipx.util",
+    f"{__spec__.parent}._base",
 ]
 
 import logging
