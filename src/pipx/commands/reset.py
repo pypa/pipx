@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS, ExitCode
+from pipx.constants import COMPLETION_SECTIONS, EXIT_CODE_OK, MAN_SECTIONS, ExitCode
 
 __lazy_modules__ = [
     "contextlib",
@@ -25,6 +25,7 @@ from pipx.trash import rmdir
 from pipx.venv import Venv
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from pipx.pipx_metadata_file import PipxMetadata
@@ -48,7 +49,8 @@ def reset(
     :param dry_run: list what would be removed without removing it.
     :returns: the result listing the packages and the paths removed.
     """
-    targets: Final[tuple[Path, ...]] = tuple(
+    # Uninstall can create the trash directory, so check each path when cleanup reaches it.
+    targets: Final[Iterator[Path]] = (
         target
         for target in (
             CTX.venvs,
@@ -105,7 +107,7 @@ def reset(
             removed=tuple(removed),
         ),
         messages=tuple(messages),
-        exit_code=ExitCode(1) if errors else uninstalled.exit_code,
+        exit_code=ExitCode(1) if errors else EXIT_CODE_OK,
         errors=tuple(errors),
         succeeded=bool(removed or uninstalled.data.packages),
     )
@@ -152,19 +154,26 @@ class ResetData(OperationData):
 
 
 def _remove(target: Path) -> bool:
-    if target == CTX.logs:
-        # this command logs into one of these files, and Windows refuses to unlink a file it holds open
-        for entry in target.iterdir():
-            if entry == CTX.log_file:
-                continue
-            if entry.is_dir():
-                rmdir(entry, safe_rm=False)
-            else:
-                with suppress(OSError):
-                    entry.unlink()
+    if target != CTX.logs:
+        rmdir(target, safe_rm=False)
+        return not target.is_dir()
+    try:
+        _clear_old_logs(target)
         return all(entry == CTX.log_file for entry in target.iterdir())
-    rmdir(target, safe_rm=False)
-    return not target.is_dir()
+    except OSError:
+        return False
+
+
+def _clear_old_logs(directory: Path) -> None:
+    # Windows refuses to unlink the log file this command holds open.
+    for entry in directory.iterdir():
+        if entry == CTX.log_file:
+            continue
+        if entry.is_dir():
+            rmdir(entry, safe_rm=False)
+        else:
+            with suppress(OSError):
+                entry.unlink()
 
 
 __all__ = [

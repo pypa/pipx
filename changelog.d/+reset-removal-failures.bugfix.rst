@@ -1,2 +1,1 @@
-``pipx reset`` now reports failed uninstallations and cleanup in its result, exits with code 1 if a removal fails,
-and no longer claims a fresh install after incomplete cleanup.
+``pipx reset`` now reports failed removals and exits with code ``1`` instead of announcing a fresh install.

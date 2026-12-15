@@ -9,15 +9,14 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import SKIP_IF_WINDOWS, app_name, run_pipx_cli
+from harness import SKIP_IF_WINDOWS, app_name, current_log_file, run_pipx_cli
 from pipx import paths
-from pipx.commands.uninstall import UninstallData
-from pipx.constants import EXIT_CODE_UNINSTALL_ERROR
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PipxMetadata
-from pipx.result import OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from pytest_mock import MockerFixture
 
 
@@ -133,6 +132,7 @@ def test_reset_json_reports_what_it_removed(
                 str(CTX.venv_cache),
                 str(CTX.standalone_python_cachedir),
                 str(CTX.logs),
+                str(CTX.trash),
             ],
         },
         "pipx_result_version": "1",
@@ -142,29 +142,11 @@ def test_reset_json_reports_what_it_removed(
     }
 
 
-@pytest.fixture(params=["venv_cache", "standalone_python_cachedir"])
-def blocked_reset_target(
-    request: pytest.FixtureRequest,
-    pipx_ultra_temp_env: None,  # ruff:ignore[unused-function-argument]  # usefixtures marks do not apply to fixtures
-    mocker: MockerFixture,
-) -> Path:
-    target: Final[Path] = getattr(CTX, request.param)
-    target.mkdir(parents=True, exist_ok=True)
-    _block_removal(target, mocker)
-    return target
-
-
-def _block_removal(target: Path, mocker: MockerFixture) -> None:
-    rmtree = shutil.rmtree
-
-    def remove_if_allowed(path: Path, *, ignore_errors: bool) -> None:
-        if path != target:
-            rmtree(path, ignore_errors=ignore_errors)
-
-    mocker.patch.object(shutil, "rmtree", side_effect=remove_if_allowed, autospec=True)
-
-
-def test_reset_reports_failed_removal_json(blocked_reset_target: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_reports_failed_removal_json(
+    block_directory: Callable[[Path], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocked = block_directory(CTX.venv_cache)
     assert run_pipx_cli(["reset", "--yes", "--output", "json"]) == 1
 
     captured = capsys.readouterr()
@@ -175,100 +157,130 @@ def test_reset_reports_failed_removal_json(blocked_reset_target: Path, capsys: p
         [
             {
                 "code": "reset_removal_failed",
-                "message": f"Failed to remove {blocked_reset_target} during reset.",
+                "message": f"Failed to remove {blocked} during reset.",
                 "environment": None,
                 "package": None,
             }
         ],
         "",
     )
-    assert str(blocked_reset_target) not in result["data"]["removed"]
-    assert str(CTX.logs) in result["data"]["removed"]
-    assert blocked_reset_target.is_dir()
+    assert result["data"] == {
+        "packages": ["pycowsay"],
+        "removed": [
+            str(CTX.venvs),
+            str(CTX.shared_libs),
+            str(CTX.standalone_python_cachedir),
+            str(CTX.logs),
+            str(CTX.trash),
+        ],
+    }
+    assert blocked.is_dir()
 
 
+@pytest.mark.usefixtures("installed_pycowsay")
 @pytest.mark.parametrize("quiet_args", [pytest.param([], id="normal"), pytest.param(["--quiet"], id="quiet")])
 def test_reset_reports_failed_removal_text(
-    blocked_reset_target: Path, capsys: pytest.CaptureFixture[str], quiet_args: list[str]
+    block_directory: Callable[[Path], Path], capsys: pytest.CaptureFixture[str], quiet_args: list[str]
 ) -> None:
+    blocked = block_directory(CTX.standalone_python_cachedir)
     assert run_pipx_cli(["reset", "--yes", *quiet_args]) == 1
 
     captured = capsys.readouterr()
     assert "pipx is back to a fresh install" not in captured.out
-    assert f"Failed to remove {blocked_reset_target} during reset." in captured.err
-    assert blocked_reset_target.is_dir()
+    assert f"Failed to remove {blocked} during reset." in captured.err
+    assert blocked.is_dir()
 
 
-@pytest.fixture(params=[pytest.param(False, id="file"), pytest.param(True, id="directory")])
-def blocked_log(
-    request: pytest.FixtureRequest,
-    pipx_ultra_temp_env: None,  # ruff:ignore[unused-function-argument]  # usefixtures marks do not apply to fixtures
-    mocker: MockerFixture,
-) -> Path:
-    stale: Final[Path] = CTX.logs / "stale"
-    stale.parent.mkdir(parents=True, exist_ok=True)
-    if request.param:
-        stale.mkdir()
-        _block_removal(stale, mocker)
-    else:
-        stale.touch()
-        unlink = Path.unlink
-
-        def unlink_if_allowed(path: Path, missing_ok: bool = False) -> None:
-            if path == stale:
-                msg = "locked log"
-                raise PermissionError(msg)
-            unlink(path, missing_ok=missing_ok)
-
-        mocker.patch.object(Path, "unlink", side_effect=unlink_if_allowed, autospec=True)
-    return stale
-
-
-def test_reset_reports_failed_log_cleanup(blocked_log: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_reports_failed_log_cleanup(
+    block_directory: Callable[[Path], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocked = block_directory(CTX.logs / "stale")
     assert run_pipx_cli(["reset", "--yes", "--output", "json"]) == 1
 
     result = json.loads(capsys.readouterr().out)
-    assert (result["status"], result["errors"][0]["code"]) == ("partial", "reset_removal_failed")
+    assert (result["status"], result["errors"][0]["message"]) == (
+        "partial",
+        f"Failed to remove {CTX.logs} during reset.",
+    )
     assert str(CTX.logs) not in result["data"]["removed"]
-    log_file: Final[Path | None] = CTX.log_file
-    assert log_file is not None
-    assert (blocked_log.exists(), log_file.exists()) == (True, True)
+    assert (blocked.is_dir(), current_log_file().exists()) == (True, True)
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_reports_trash_created_during_uninstall(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rmtree = shutil.rmtree
+
+    def remove_outside_trash(path: Path, *, ignore_errors: bool) -> None:
+        if not path.is_relative_to(CTX.trash):
+            rmtree(path, ignore_errors=ignore_errors)
+
+    assert not CTX.trash.exists()
+    mocker.patch.object(shutil, "rmtree", side_effect=remove_outside_trash, autospec=True)
+    assert run_pipx_cli(["reset", "--yes", "--output", "json"]) == 1
+
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["data"]["packages"]) == ("partial", ["pycowsay"])
+    assert [error["message"] for error in result["errors"]] == [f"Failed to remove {CTX.trash} during reset."]
+    assert any(CTX.trash.iterdir())
 
 
 @pytest.mark.usefixtures("pipx_ultra_temp_env")
 def test_reset_reports_total_removal_failure(mocker: MockerFixture, capsys: pytest.CaptureFixture[str]) -> None:
-    mocker.patch("pipx.commands.reset._remove", return_value=False, autospec=True)
+    CTX.logs.mkdir(parents=True, exist_ok=True)
+    (stale := CTX.logs / "stale").touch()
+    mocker.patch.object(Path, "unlink", side_effect=PermissionError("locked log"), autospec=True)
+    mocker.patch.object(shutil, "rmtree", autospec=True)
 
     assert run_pipx_cli(["reset", "--yes", "--output", "json"]) == 1
 
     result = json.loads(capsys.readouterr().out)
     assert (result["status"], result["data"]["removed"]) == ("error", [])
-    assert result["errors"]
+    assert [error["message"] for error in result["errors"]] == [
+        f"Failed to remove {path} during reset."
+        for path in (CTX.venvs, CTX.venv_cache, CTX.standalone_python_cachedir, CTX.logs)
+    ]
+    assert (stale.exists(), current_log_file().exists()) == (True, True)
 
 
 @pytest.mark.usefixtures("pipx_ultra_temp_env")
-def test_reset_preserves_uninstall_errors(mocker: MockerFixture, capsys: pytest.CaptureFixture[str]) -> None:
-    error: Final[OperationError] = OperationError(
-        code="environment_uninstall_failed", message="Uninstall failed.", environment="blocked"
-    )
-    mocker.patch(
-        "pipx.commands.reset.uninstall_all",
-        return_value=OperationResult(
-            command=("uninstall-all",),
-            data=UninstallData(packages=()),
-            messages=(OutputMessage(text=error.message, stream=OutputStream.STDERR, level=OutputLevel.ERROR),),
-            exit_code=EXIT_CODE_UNINSTALL_ERROR,
-            errors=(error,),
-        ),
-        autospec=True,
-    )
+def test_reset_reports_unreadable_logs(mocker: MockerFixture, capsys: pytest.CaptureFixture[str]) -> None:
+    iterdir = Path.iterdir
 
+    def list_directory(path: Path) -> Iterator[Path]:
+        if path == CTX.logs:
+            msg = "unreadable logs"
+            raise PermissionError(msg)
+        return iterdir(path)
+
+    mocker.patch.object(Path, "iterdir", side_effect=list_directory, autospec=True)
     assert run_pipx_cli(["reset", "--yes", "--output", "json"]) == 1
 
     result = json.loads(capsys.readouterr().out)
-    assert (result["status"], result["errors"]) == (
+    assert (result["status"], result["errors"][0]["code"]) == ("partial", "reset_removal_failed")
+    assert str(CTX.logs) not in result["data"]["removed"]
+
+
+def test_reset_preserves_uninstall_errors(
+    installed_pycowsay: Path, block_directory: Callable[[Path], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocked = block_directory(installed_pycowsay)
+    assert run_pipx_cli(["reset", "--yes", "--output", "json"]) == 1
+
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["data"]["packages"], result["errors"]) == (
         "partial",
-        [{"code": error.code, "message": error.message, "environment": error.environment, "package": None}],
+        [],
+        [
+            {
+                "code": "environment_uninstall_failed",
+                "message": f"Failed to remove environment {blocked}.",
+                "environment": "pycowsay",
+                "package": None,
+            }
+        ],
     )
 
 

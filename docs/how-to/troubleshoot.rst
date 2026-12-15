@@ -102,7 +102,8 @@ what it would remove without touching anything:
 
     $ pipx reset --dry-run
 
-Record what you have with ``pipx list --short`` before the reset, then reinstall afterward.
+Record what you have with ``pipx list --short`` before the reset. If pipx cannot remove a package or clean a directory,
+it reports the failure and exits with code ``1``. Check the reported paths before reinstalling.
 
 **************************************
  Specify options that take an argument
