@@ -70,6 +70,10 @@ cache, including any moved to the trash. If both deletion and the move fail, ``e
 for an environment or ``interpreter_prune_failed`` for an interpreter. The status is ``"partial"`` if pipx removed at
 least one item and ``"error"`` otherwise.
 
+For ``uninstall`` and ``uninstall-all``, ``data.packages`` lists only environments removed from the store, including
+any moved to the trash. If an environment remains after removal, ``errors`` records ``environment_uninstall_failed``.
+When a removal fails, the status is ``"partial"`` if another environment was removed and ``"error"`` otherwise.
+
 ``--output json`` is unavailable on ``install-all``, ``run``, ``exec``, ``runpip``, ``ensurepath``, ``environment``,
 ``completions``, or ``help``.
 

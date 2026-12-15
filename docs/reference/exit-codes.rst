@@ -13,6 +13,9 @@ successfully reinstalled environments appear in ``data.environments``.
 ``cache purge`` and ``interpreter prune`` exit with ``1`` if any removal fails, even when others succeed. See
 :doc:`json-output` for the result format.
 
+``uninstall`` and ``uninstall-all`` exit with ``1`` if an environment remains after pipx attempts to remove it.
+``uninstall-all`` continues removing the remaining environments.
+
 .. list-table::
     :header-rows: 1
     :widths: 12 48 40
