@@ -1784,11 +1784,10 @@ sha256 = "a69460fe821973cbe7586c6ddb6ccf2261debf2c05691b82c5c31a847615c309"
 
 [[packages]]
 name = "python-sbom"
-version = "0.5.0"
+version = "0.6.0"
 marker = "\"build\" in dependency_groups"
 requires-python = ">=3.11"
 dependencies = [
-    { name = "hatchling" },
     { name = "installer" },
     { name = "packageurl-python" },
     { name = "packaging" },
@@ -1797,22 +1796,47 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "python_sbom-0.5.0.tar.gz"
-upload-time = 2026-11-19T16:43:53.105008+00:00
-url = "https://files.pythonhosted.org/packages/eb/2a/c65b33d002f4cb910afbe3a9cae6fb12cdf348fe62fe48c2b746401b079f/python_sbom-0.5.0.tar.gz"
-size = 296004
+name = "python_sbom-0.6.0.tar.gz"
+upload-time = 2026-12-14T23:04:05.792011+00:00
+url = "https://files.pythonhosted.org/packages/d0/c2/50ded9494732353e12beb1a7ad8d6118f489fb4dc2d2c54d1fcad6ca6a30/python_sbom-0.6.0.tar.gz"
+size = 302536
 
 [packages.sdist.hashes]
-sha256 = "fc7b2c46fa40f52e587ac59cada775e83dcac231fafa90b7a71c3554527ddfb6"
+sha256 = "421c17401046b3eeafb5b46cdac1ff3b5d56664ea63fb2b0155977fe11c54898"
 
 [[packages.wheels]]
-name = "python_sbom-0.5.0-py3-none-any.whl"
-upload-time = 2026-11-19T16:43:51.593001+00:00
-url = "https://files.pythonhosted.org/packages/76/14/fe9bb28561fdf76f3385446814e28683be7dce32ae1d2fe525a2d370a75d/python_sbom-0.5.0-py3-none-any.whl"
-size = 211221
+name = "python_sbom-0.6.0-py3-none-any.whl"
+upload-time = 2026-12-14T23:04:04.359748+00:00
+url = "https://files.pythonhosted.org/packages/0b/4a/60df1a61f6ceb6b320a292034464282ec0ba998c3e9d1a8f6bce6d9f9479/python_sbom-0.6.0-py3-none-any.whl"
+size = 212123
 
 [packages.wheels.hashes]
-sha256 = "9d9e2075dd8d4ddcc60b52cd58551ec44239a939520bdee5be9f8f715cbae282"
+sha256 = "db79ba585768e1b996b43d15b7fcd635b570a44cc811a53089535f31a46facd7"
+
+[[packages]]
+name = "python-sbom-backend"
+version = "0.1.0"
+marker = "\"build\" in dependency_groups"
+requires-python = ">=3.9"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "python_sbom_backend-0.1.0.tar.gz"
+upload-time = 2026-12-14T23:46:03.424489+00:00
+url = "https://files.pythonhosted.org/packages/8f/43/75dcfa5ad0b78a048fa78708966cc71a7496f856ea4c625b87b6aab776a4/python_sbom_backend-0.1.0.tar.gz"
+size = 4083
+
+[packages.sdist.hashes]
+sha256 = "b58650e8fb0a74c886238e2118da60fde4019612f0ee59ea89ee9509addc721f"
+
+[[packages.wheels]]
+name = "python_sbom_backend-0.1.0-py3-none-any.whl"
+upload-time = 2026-12-14T23:46:02.139523+00:00
+url = "https://files.pythonhosted.org/packages/26/72/50a8d7b514298625b39b2c927cb74609289bcf526ed3af6aa7e6db392c57/python_sbom_backend-0.1.0-py3-none-any.whl"
+size = 4764
+
+[packages.wheels.hashes]
+sha256 = "87b9cf025112a49be83e18a4d3358dbfec07de0001000b2268b58055a2badbb7"
 
 [[packages]]
 name = "pyyaml"
@@ -3454,6 +3478,7 @@ command-line = [
     "--all-groups",
     "--all-extras",
     "--no-cache",
+    "--no-upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -3467,6 +3492,6 @@ platforms = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "bfd4092cc7cd73c552d6923ac857c69794a7ea2cb755afe243bc56b0a4ba21e2"
-selection-inputs-sha256 = "5f94b9c882c8c9befffd5b7934eb0cc78f13d19b69f5613c5e348b2daef3dbd5"
-contents-sha256 = "c3eb132c3e88102e902b45dcb23be2577d124c06c7f7b0d06d03523ea5e2a3a8"
+all-inputs-sha256 = "77a7d396d18da4f949f08c5e930dc883f1028323cd42193722e77c030162107a"
+selection-inputs-sha256 = "5aea695a1d5ecdb8dace9c793bf5073746b5e4a5625be397a37a95ed3550fa3d"
+contents-sha256 = "4ecafdf43f84ac7da4732de6012c9e324e9d1ff39efa26771a3c694f1b68d06c"
