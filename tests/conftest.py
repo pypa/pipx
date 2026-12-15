@@ -620,7 +620,7 @@ def block_directory(request: pytest.FixtureRequest, mocker: MockerFixture) -> Ca
     request.getfixturevalue("pipx_temp_env")
 
     def block(directory: Path) -> Path:
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True, exist_ok=True)
         rmtree = shutil.rmtree
 
         def remove_if_allowed(path: Path, *, ignore_errors: bool) -> None:

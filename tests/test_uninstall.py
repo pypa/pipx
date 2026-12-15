@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib
 import json
 import os
-import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -24,6 +23,7 @@ from package_info import PKG
 from pipx import paths, venv_inspect
 from pipx.paths import CTX
 from pipx.util import get_venv_paths
+from pipx.venv import VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -150,32 +150,12 @@ def test_uninstall_json_reports_missing(
     )
 
 
-@pytest.fixture
-def block_uninstall_path(mocker: MockerFixture, pipx_temp_env: None) -> Callable[[Path], Path]:
-    del pipx_temp_env
-
-    def block(directory: Path) -> Path:
-        rmtree = shutil.rmtree
-
-        def remove_if_allowed(path: Path, *, ignore_errors: bool) -> None:
-            if path != directory:
-                rmtree(path, ignore_errors=ignore_errors)
-
-        mocker.patch.object(shutil, "rmtree", side_effect=remove_if_allowed, autospec=True)
-        mocker.patch.object(Path, "rename", side_effect=PermissionError("locked directory"), autospec=True)
-        return directory
-
-    return block
-
-
-@pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_json_reports_failed_removal(
     capsys: pytest.CaptureFixture[str],
-    block_uninstall_path: Callable[[Path], Path],
+    installed_pycowsay: Path,
+    block_directory: Callable[[Path], Path],
 ) -> None:
-    assert not run_pipx_cli(["install", "pycowsay"])
-    blocked: Final[Path] = block_uninstall_path(CTX.venvs / "pycowsay")
-    capsys.readouterr()
+    blocked: Final[Path] = block_directory(installed_pycowsay)
 
     assert run_pipx_cli(["uninstall", "pycowsay", "--output", "json"]) == 1
 
@@ -201,14 +181,12 @@ def test_uninstall_json_reports_failed_removal(
     assert blocked.is_dir()
 
 
-@pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_reports_failed_removal_in_text(
     capsys: pytest.CaptureFixture[str],
-    block_uninstall_path: Callable[[Path], Path],
+    installed_pycowsay: Path,
+    block_directory: Callable[[Path], Path],
 ) -> None:
-    assert not run_pipx_cli(["install", "pycowsay"])
-    blocked: Final[Path] = block_uninstall_path(CTX.venvs / "pycowsay")
-    capsys.readouterr()
+    blocked: Final[Path] = block_directory(installed_pycowsay)
 
     assert run_pipx_cli(["uninstall", "pycowsay"]) == 1
 
@@ -217,15 +195,17 @@ def test_uninstall_reports_failed_removal_in_text(
     assert blocked.is_dir()
 
 
-@pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_all_reports_failed_removal_and_continues(
     capsys: pytest.CaptureFixture[str],
-    block_uninstall_path: Callable[[Path], Path],
+    installed_pycowsay: Path,
+    block_directory: Callable[[Path], Path],
     tmp_path: Path,
+    mocker: MockerFixture,
 ) -> None:
-    assert not run_pipx_cli(["install", "pycowsay"])
     assert not run_pipx_cli(["install", str(write_wheel(tmp_path / "wheels", "other", "1"))])
-    blocked: Final[Path] = block_uninstall_path(CTX.venvs / "pycowsay")
+    blocked: Final[Path] = block_directory(installed_pycowsay)
+    other: Final[Path] = CTX.venvs / "other"
+    mocker.patch.object(VenvContainer, "iter_venv_dirs", autospec=True, return_value=iter((blocked, other)))
     capsys.readouterr()
 
     assert run_pipx_cli(["uninstall-all", "--output", "json"]) == 1
@@ -236,7 +216,7 @@ def test_uninstall_all_reports_failed_removal_and_continues(
             "packages": [
                 {
                     "environment": "other",
-                    "location": str(CTX.venvs / "other"),
+                    "location": str(other),
                     "package": "other",
                     "version": "1",
                 }
@@ -254,7 +234,7 @@ def test_uninstall_all_reports_failed_removal_and_continues(
         "pipx_result_version": "1",
         "status": "partial",
     }
-    assert (blocked.is_dir(), (CTX.venvs / "other").exists()) == (True, False)
+    assert (blocked.is_dir(), other.exists()) == (True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
