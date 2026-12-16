@@ -63,10 +63,12 @@ instead:
     - - ``PIPX_FETCH_MISSING_PYTHON``
       - Deprecated alias for ``PIPX_FETCH_PYTHON=missing``. Default: unset.
     - - ``PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE``
-      - Set to a truthy value to skip automatic shared library upgrades. Default: unset.
+      - Set to a truthy value to skip automatic shared library upgrades. Leading and trailing whitespace is ignored.
+        Default: unset.
     - - ``PIPX_USE_EMOJI``
       - Set to ``1``, ``y``, ``yes``, ``t``, ``true``, or ``on`` (case-insensitive) to force emoji output; any other
-        value disables it. Default: enabled when the stderr encoding supports the emoji glyphs.
+        value disables it. Leading and trailing whitespace is ignored. Default: enabled when the stderr encoding
+        supports the emoji glyphs.
     - - ``PIPX_MAX_LOGS``
       - Number of command logs to keep in the log directory, counting the current command's; `pip
         <https://pip.pypa.io>`_ and ``uv`` error logs share a separate limit of the same size. ``0`` acts like ``1``.

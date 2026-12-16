@@ -20,7 +20,12 @@ from pipx.backends.pip import PipBackend
 from pipx.commands.outdated import inspect_outdated
 from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.options import OutdatedOptions
-from pipx.shared_libs import DISABLE_SHARED_LIBS_AUTO_UPGRADE, SHARED_LIBS_MAX_AGE_SEC, shared_pip_cooldown
+from pipx.shared_libs import (
+    DISABLE_SHARED_LIBS_AUTO_UPGRADE,
+    SHARED_LIBS_MAX_AGE_SEC,
+    shared_libs_auto_upgrade_disabled,
+    shared_pip_cooldown,
+)
 from pipx.subprocess_runner import get_site_packages, run_subprocess
 from pipx.util import PipxError
 from pipx.venv import Venv, VenvContainer
@@ -303,6 +308,12 @@ def test_shared_libs_create_without_index_when_auto_upgrade_disabled(monkeypatch
     shared_libs.SHARED_LIBS.create(pip_args=["--no-index"], verbose=False)
 
     assert shared_libs.SHARED_LIBS.is_valid
+
+
+def test_shared_libs_auto_upgrade_disabled_ignores_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(DISABLE_SHARED_LIBS_AUTO_UPGRADE, "1 ")
+
+    assert shared_libs_auto_upgrade_disabled()
 
 
 @SKIP_IF_WINDOWS

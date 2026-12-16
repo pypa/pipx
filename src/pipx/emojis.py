@@ -8,12 +8,12 @@ from typing import Final
 
 
 def strtobool(value: str) -> bool:
-    """Return whether a text reads as a true value, such as ``yes`` or ``1``.
+    """Return whether a text reads as a true value, such as ``yes`` or ``1``, ignoring surrounding whitespace.
 
     :param value: the text to read.
     :returns: whether the text is a true value.
     """
-    return value.lower() in {"y", "yes", "t", "true", "on", "1"}
+    return value.strip().lower() in {"y", "yes", "t", "true", "on", "1"}
 
 
 def use_emojis() -> bool:

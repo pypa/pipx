@@ -87,6 +87,9 @@ def test_use_emojis_follows_stderr_encoding(mocker: MockerFixture, encoding: str
         pytest.param("true", True, id="true"),
         pytest.param("tru", False, id="misspelled"),  # codespell:ignore tru
         pytest.param("True", True, id="capitalized"),
+        pytest.param("1 ", True, id="trailing-space"),
+        pytest.param(" true ", True, id="whitespace-padded"),
+        pytest.param("   ", False, id="whitespace-only"),
         pytest.param("false", False, id="false"),
     ],
 )
