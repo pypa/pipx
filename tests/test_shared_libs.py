@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -527,6 +528,48 @@ def test_shared_libs_will_not_use_an_outdated_pip_to_repair_itself(action: str, 
         ["-c", "from pip._internal.cli.main import main"],
         ["-I", "-m", "ensurepip", "--version"],
     ]
+
+
+@pytest.mark.usefixtures("shared_pip_layout")
+def test_shared_pip_floor_error_reports_version_and_bundled_repair(mocker: MockerFixture) -> None:
+    (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-24.0.dist-info").mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n", encoding="utf-8")
+    mocker.patch(
+        "pipx.shared_libs.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="pip 27.0\n", stderr=""),
+    )
+
+    with pytest.raises(PipxError) as error:
+        shared_libs.SHARED_LIBS._require_pip_floor()  # ruff:ignore[private-member-access]  # direct error check
+
+    message: Final[str] = " ".join(error.value.raw_message.split())
+    assert (
+        "24.0" in message,
+        "must be at least version 26.2.2." in message,
+        f"{shlex.quote(str(shared_libs.SHARED_LIBS.python_path))} -m ensurepip --upgrade --default-pip" in message,
+    ) == (True, True, True)
+
+
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_upgrade_all_reports_shared_pip_floor_error_once(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay", "--suffix=_a"])
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay", "--suffix=_b"])
+    (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-24.0.dist-info").mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n", encoding="utf-8")
+    mocker.patch(
+        "pipx.shared_libs.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="pip 25.1.1\n", stderr=""),
+    )
+    capsys.readouterr()
+
+    assert run_pipx_cli(["upgrade-all", "--include-injected", "--quiet"]) == 1
+
+    stderr: Final[str] = capsys.readouterr().err
+    assert (stderr.count("Shared pip at"), "24.0" in stderr) == (1, True)
 
 
 @pytest.fixture

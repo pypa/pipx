@@ -13,6 +13,7 @@ __lazy_modules__ = [
     "pipx.requires_python",
     "pipx.subprocess_runner",
     "pipx.util",
+    "shlex",
     "tempfile",
     "threading",
     "urllib.parse",
@@ -22,6 +23,7 @@ import datetime as dt
 import locale
 import logging
 import os
+import shlex
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
@@ -107,6 +109,7 @@ def shared_pip_cooldown(days: int | None) -> Generator[None]:
 class _SharedLibs:
     def __init__(self) -> None:
         self._site_packages: dict[Path, list[Path]] = {}
+        self._ensurepip_versions: dict[Path, Version | None] = {}
         self._is_valid: bool | None = None
         self._rebuilds = 0
         # fan-out tasks check the validity from several threads while one of them may rebuild the shared venv
@@ -142,18 +145,19 @@ class _SharedLibs:
     def root(self) -> Path:
         return CTX.shared_libs
 
-    def _pip_below_floor(self, site_packages: list[Path] | None = None) -> bool:
+    def _installed_pip_versions(self, site_packages: list[Path] | None = None) -> list[Version]:
         from importlib.metadata import distributions  # ruff:ignore[import-outside-top-level]  # slows startup
 
         try:
             locations: Final[list[str]] = [
                 str(path) for path in (self.site_packages if site_packages is None else site_packages)
             ]
-            versions: Final[list[Version]] = [
-                Version(dist.version) for dist in distributions(name="pip", path=locations)
-            ]
+            return [Version(dist.version) for dist in distributions(name="pip", path=locations)]
         except (InvalidVersion, KeyError, OSError, PipxError, TypeError, UnicodeError):
-            return True
+            return []
+
+    def _pip_below_floor(self, site_packages: list[Path] | None = None) -> bool:
+        versions: Final[list[Version]] = self._installed_pip_versions(site_packages)
         return not versions or min(versions) < Version(_PIP_FLOOR)
 
     @property
@@ -232,14 +236,34 @@ class _SharedLibs:
                 return
             if not self._install_floor_wheel(pip_args):
                 # Only use ensurepip's offline upgrade when the bundled version can repair the shared environment.
-                probe = run_subprocess([self.python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
-                with suppress(InvalidVersion, PipxError):
-                    if not probe.returncode and Version(probe.stdout.removeprefix("pip ").strip()) >= Version(
-                        _PIP_FLOOR
-                    ):
-                        self._bootstrap_pip()
-                        self._remove_setuptools()
+                bundled_pip: Final[Version | None] = self._bundled_ensurepip_version(self.python_path)
+                if bundled_pip is not None and bundled_pip >= Version(_PIP_FLOOR):
+                    self._bootstrap_pip()
+                    self._remove_setuptools()
             self._require_pip_floor()
+
+    def _bundled_ensurepip_version(self, python_path: Path) -> Version | None:
+        if python_path not in self._ensurepip_versions:
+            if not python_path.is_file():
+                return None
+            version: Version | None = None
+            with suppress(InvalidVersion, PipxError):
+                probe = run_subprocess([python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
+                if not probe.returncode:
+                    version = Version(probe.stdout.removeprefix("pip ").strip())
+            self._ensurepip_versions[python_path] = version
+        return self._ensurepip_versions[python_path]
+
+    @staticmethod
+    def _python_path_for_site_packages(site_packages: list[Path] | None, python_path: Path) -> Path | None:
+        if site_packages is None:
+            return python_path
+        try:
+            purelib: Final[Path] = site_packages[0]
+            root: Final[Path] = purelib.parents[1] if WINDOWS else purelib.parents[2]
+        except IndexError:
+            return None
+        return get_venv_paths(root)[1]
 
     def _pip_imports(self) -> bool:
         return (
@@ -286,13 +310,26 @@ class _SharedLibs:
             run_subprocess([self.python_path, "-m", "pip", "--no-input", "uninstall", "-y", "setuptools"])
 
     def _require_pip_floor(self, site_packages: list[Path] | None = None) -> None:
-        if self._pip_below_floor(site_packages):
-            msg = (
-                f"Shared pip at {self.root if site_packages is None else site_packages[0]} "
-                f"must be at least version {_PIP_FLOOR}. "
-                "Install an updated pip from a trusted local wheel, or select the uv backend."
+        versions: Final[list[Version]] = self._installed_pip_versions(site_packages)
+        if versions and min(versions) >= Version(_PIP_FLOOR):
+            return
+        location: Final[Path] = self.root if site_packages is None else site_packages[0]
+        if versions:
+            requirement: Final[str] = (
+                f"Shared pip at {location} is version {min(versions)} and must be at least version {_PIP_FLOOR}."
             )
-            raise PipxError(msg)
+        else:
+            requirement = f"Shared pip at {location} must be at least version {_PIP_FLOOR}."
+        msg: str = f"{requirement} Install an updated pip from a trusted local wheel, or select the uv backend."
+        python_path: Final[Path | None] = self._python_path_for_site_packages(site_packages, self.python_path)
+        bundled_pip: Final[Version | None] = (
+            self._bundled_ensurepip_version(python_path) if python_path is not None else None
+        )
+        if bundled_pip is not None and bundled_pip >= Version(_PIP_FLOOR):
+            command: Final[str] = f"{shlex.quote(str(python_path))} -m ensurepip --upgrade --default-pip"
+            msg = f"{msg}\nTo repair it with the bundled pip, run:\n  {command}"
+            raise PipxError(msg, keep_newlines=True)
+        raise PipxError(msg)
 
     def _create(self, pip_args: list[str], *, verbose: bool, reinstall_pip: bool | None = None) -> None:
         if not self.is_valid:

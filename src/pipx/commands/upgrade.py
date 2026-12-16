@@ -638,6 +638,23 @@ class UpgradeData(OperationData):
     skipped: tuple[_SkippedUpgrade, ...]
 
 
+def _prepare_shared_pip_for_upgrade_all(venv_dirs: list[Path], options: UpgradeOptions) -> None:
+    # The outdated check reads through each environment's installer_python, which enforces the shared pip floor
+    # before upgrade-all gets a chance to repair it. Repair once up front, before any environment reports the error.
+    if not SHARED_LIBS.needs_upgrade:
+        return
+    for venv_dir in venv_dirs:
+        if not venv_dir.is_dir():
+            continue
+        try:
+            venv: Final[Venv] = Venv(venv_dir, verbose=options.verbose, backend=options.backend)
+        except PipxError:
+            continue
+        if venv.uses_shared_libs:
+            venv.check_upgrade_shared_libs(verbose=options.verbose, pip_args=options.pip_args)
+            return
+
+
 def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> OperationResult[UpgradeData]:
     """Upgrade every environment that has a newer version of its package.
 
@@ -645,6 +662,8 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     :param options: the options of the upgrade.
     :returns: the result listing the upgraded packages and the skipped ones.
     """
+    venv_dirs: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
+    _prepare_shared_pip_for_upgrade_all(venv_dirs, options)
     with animate("checking for updates", do_animation=not options.verbose):
         outdated: Final[OutdatedData] = inspect_outdated(
             venv_container,
@@ -667,7 +686,6 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     for failure in outdated.failures:
         check_failures.setdefault(failure.environment, []).append(failure.error)
 
-    venv_dirs: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
     with expose_shared_resources_in_order(
         (reinstall_metadata(venv_dir) for venv_dir in venv_dirs), CTX.bin_dir, CTX.man_dir
     ):
@@ -691,9 +709,15 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     messages: Final[list[OutputMessage]] = []
     results: Final[list[_PackageUpgradeResult]] = []
     skipped: Final[list[_SkippedUpgrade]] = []
+    reported_errors: Final[set[str]] = set()
     for venv_upgrade in venv_upgrades:
         interrupted.extend(venv_upgrade.interrupted)
-        messages.extend(venv_upgrade.messages)
+        for message in venv_upgrade.messages:
+            if message.level is OutputLevel.ERROR:
+                if message.text in reported_errors:
+                    continue
+                reported_errors.add(message.text)
+            messages.append(message)
         results.extend(venv_upgrade.results)
         skipped.extend(venv_upgrade.skipped)
         failures.extend(venv_upgrade.failures)
