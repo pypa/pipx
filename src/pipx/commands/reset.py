@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS
+from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS, ExitCode
 
 __lazy_modules__ = [
     "contextlib",
@@ -20,7 +20,14 @@ from pipx.commands.common import drop_links_taken_over, get_venv_package_infos, 
 from pipx.commands.transaction import missing_reinstall_venvs, reinstall_metadata
 from pipx.commands.uninstall import UninstallData, uninstall_all
 from pipx.paths import CTX
-from pipx.result import OperationData, OperationResult, OutputMessage, OutputStream
+from pipx.result import (
+    OperationData,
+    OperationError,
+    OperationResult,
+    OutputLevel,
+    OutputMessage,
+    OutputStream,
+)
 from pipx.trash import rmdir
 from pipx.venv import Venv
 
@@ -86,18 +93,37 @@ def reset(
     uninstalled: Final[OperationResult[UninstallData]] = uninstall_all(
         venv_container, local_bin_dir, local_man_dir, verbose=verbose
     )
-    removed: Final[tuple[str, ...]] = tuple(str(target) for target in targets if _remove(target))
+    removed: Final[list[str]] = []
+    errors: Final[list[OperationError]] = []
+    for target in targets:
+        if _remove(target):
+            removed.append(str(target))
+        else:
+            # the directory is still on disk, so counting it as removed would let a failed reset look like a clean one
+            errors.append(OperationError(code="reset_removal_failed", message=f"Failed to remove {target}."))
     return OperationResult(
         command=("reset",),
         data=ResetData(
             packages=tuple(package.environment for package in uninstalled.data.packages),
-            removed=removed,
+            removed=tuple(removed),
         ),
         messages=(
             *uninstalled.messages,
-            OutputMessage(text=f"pipx is back to a fresh install under {CTX.home}.", stream=OutputStream.STDOUT),
+            *(
+                OutputMessage(text=error.message, stream=OutputStream.STDERR, level=OutputLevel.ERROR)
+                for error in errors
+            ),
+            OutputMessage(
+                text=f"pipx is back to a fresh install under {CTX.home}."
+                if not errors
+                else f"pipx could not remove every path it manages under {CTX.home}.",
+                stream=OutputStream.STDOUT if not errors else OutputStream.STDERR,
+                level=OutputLevel.NORMAL if not errors else OutputLevel.ERROR,
+            ),
         ),
-        exit_code=uninstalled.exit_code,
+        exit_code=ExitCode(1) if errors else uninstalled.exit_code,
+        errors=tuple(errors),
+        succeeded=bool(removed) or uninstalled.succeeded,
     )
 
 
@@ -142,6 +168,11 @@ class ResetData(OperationData):
 
 
 def _remove(target: Path) -> bool:
+    """Remove a directory that the reset manages.
+
+    :param target: the directory to remove.
+    :returns: whether the directory, or everything in it but the log this command writes, is gone.
+    """
     if target == CTX.logs:
         # this command logs into one of these files, and Windows refuses to unlink a file it holds open
         for entry in target.iterdir():
@@ -152,7 +183,8 @@ def _remove(target: Path) -> bool:
             else:
                 with suppress(OSError):
                     entry.unlink()
-        return True
+        # the log of the running command stays open, so the other entries show whether the removal worked
+        return all(entry == CTX.log_file for entry in target.iterdir())
     rmdir(target, safe_rm=False)
     return not target.is_dir()
 

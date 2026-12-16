@@ -281,3 +281,41 @@ def test_reset_unlinks_the_apps_a_dry_run_lists_for_an_interrupted_reinstall(
     run_pipx_cli(["reset", "--yes"])
 
     assert (listed, app.exists(), app.is_symlink()) == (True, False, False)
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_reports_a_directory_it_cannot_remove(
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+) -> None:
+    # the directory survives the removal, which is what a locked file or a read-only parent leaves behind
+    CTX.venv_cache.mkdir(parents=True, exist_ok=True)
+    mocker.patch("pipx.commands.reset.rmdir", autospec=True)
+
+    assert run_pipx_cli(["reset", "--yes"]) == 1
+
+    captured: Final = capsys.readouterr()
+    assert (
+        f"Failed to remove {CTX.venv_cache}." in captured.err,
+        "back to a fresh install" in captured.out,
+    ) == (True, False)
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_reset_json_marks_a_failed_removal_as_partial(
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+) -> None:
+    CTX.venv_cache.mkdir(parents=True, exist_ok=True)
+    mocker.patch("pipx.commands.reset.rmdir", autospec=True)
+
+    assert run_pipx_cli(["reset", "--yes", "--output", "json"]) == 1
+
+    document: Final[dict] = json.loads(capsys.readouterr().out)
+    assert (
+        document["status"],
+        document["exit_code"],
+        {error["code"] for error in document["errors"]},
+        any(str(CTX.venv_cache) in error["message"] for error in document["errors"]),
+        str(CTX.venv_cache) in document["data"]["removed"],
+    ) == ("partial", 1, {"reset_removal_failed"}, True, False)
