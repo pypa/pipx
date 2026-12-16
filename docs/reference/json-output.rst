@@ -75,6 +75,11 @@ An environment whose directory remains on disk is reported in ``errors`` as ``en
 ``uninstall-all`` continues with the remaining environments. On failure, the status is ``"partial"`` if pipx removed
 at least one environment and ``"error"`` otherwise.
 
+For ``reset --yes``, ``data.packages`` lists the environments pipx uninstalled and ``data.removed`` the directories it
+cleared. The log directory counts as cleared if only the current log remains. The ``errors`` list includes uninstall
+errors and a ``reset_removal_failed`` entry for each directory pipx could not clear. On failure, the status is
+``"partial"`` if pipx uninstalled an environment or cleared a directory and ``"error"`` otherwise.
+
 ``--output json`` is unavailable on ``install-all``, ``run``, ``exec``, ``runpip``, ``ensurepath``, ``environment``,
 ``completions``, or ``help``.
 

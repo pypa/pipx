@@ -1,2 +1,2 @@
-``pipx reset`` now exits with code ``1`` and reports the directories it could not remove, instead of announcing a fresh
-install while they are still on disk.
+``pipx reset`` now reports failed uninstalls and directories it could not clear, and exits with code ``1`` if any
+removal fails.
