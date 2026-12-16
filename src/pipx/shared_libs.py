@@ -145,6 +145,10 @@ class _SharedLibs:
     def root(self) -> Path:
         return CTX.shared_libs
 
+    def _pip_below_floor(self, site_packages: list[Path] | None = None) -> bool:
+        versions: Final[list[Version]] = self._installed_pip_versions(site_packages)
+        return not versions or min(versions) < Version(_PIP_FLOOR)
+
     def _installed_pip_versions(self, site_packages: list[Path] | None = None) -> list[Version]:
         from importlib.metadata import distributions  # ruff:ignore[import-outside-top-level]  # slows startup
 
@@ -155,10 +159,6 @@ class _SharedLibs:
             return [Version(dist.version) for dist in distributions(name="pip", path=locations)]
         except (InvalidVersion, KeyError, OSError, PipxError, TypeError, UnicodeError):
             return []
-
-    def _pip_below_floor(self, site_packages: list[Path] | None = None) -> bool:
-        versions: Final[list[Version]] = self._installed_pip_versions(site_packages)
-        return not versions or min(versions) < Version(_PIP_FLOOR)
 
     @property
     def site_packages(self) -> list[Path]:
@@ -242,29 +242,6 @@ class _SharedLibs:
                     self._remove_setuptools()
             self._require_pip_floor()
 
-    def _bundled_ensurepip_version(self, python_path: Path) -> Version | None:
-        if python_path not in self._ensurepip_versions:
-            if not python_path.is_file():
-                return None
-            version: Version | None = None
-            with suppress(InvalidVersion, PipxError):
-                probe = run_subprocess([python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
-                if not probe.returncode:
-                    version = Version(probe.stdout.removeprefix("pip ").strip())
-            self._ensurepip_versions[python_path] = version
-        return self._ensurepip_versions[python_path]
-
-    @staticmethod
-    def _python_path_for_site_packages(site_packages: list[Path] | None, python_path: Path) -> Path | None:
-        if site_packages is None:
-            return python_path
-        try:
-            purelib: Final[Path] = site_packages[0]
-            root: Final[Path] = purelib.parents[1] if WINDOWS else purelib.parents[2]
-        except IndexError:
-            return None
-        return get_venv_paths(root)[1]
-
     def _pip_imports(self) -> bool:
         return (
             self.python_path.is_file()
@@ -300,6 +277,18 @@ class _SharedLibs:
         )
         return True
 
+    def _bundled_ensurepip_version(self, python_path: Path) -> Version | None:
+        if python_path not in self._ensurepip_versions:
+            if not python_path.is_file():
+                return None
+            version: Version | None = None
+            with suppress(InvalidVersion, PipxError):
+                probe = run_subprocess([python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
+                if not probe.returncode:
+                    version = Version(probe.stdout.removeprefix("pip ").strip())
+            self._ensurepip_versions[python_path] = version
+        return self._ensurepip_versions[python_path]
+
     def _bootstrap_pip(self) -> None:
         subprocess_post_check(
             run_subprocess([self.python_path, "-m", "ensurepip", "--upgrade", "--default-pip"], managed_venv_write=True)
@@ -330,6 +319,17 @@ class _SharedLibs:
             msg = f"{msg}\nTo repair it with the bundled pip, run:\n  {command}"
             raise PipxError(msg, keep_newlines=True)
         raise PipxError(msg)
+
+    @staticmethod
+    def _python_path_for_site_packages(site_packages: list[Path] | None, python_path: Path) -> Path | None:
+        if site_packages is None:
+            return python_path
+        try:
+            purelib: Final[Path] = site_packages[0]
+            root: Final[Path] = purelib.parents[1] if WINDOWS else purelib.parents[2]
+        except IndexError:
+            return None
+        return get_venv_paths(root)[1]
 
     def _create(self, pip_args: list[str], *, verbose: bool, reinstall_pip: bool | None = None) -> None:
         if not self.is_valid:
