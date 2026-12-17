@@ -195,6 +195,90 @@ def test_repair_skips_healthy_interpreter(capsys: pytest.CaptureFixture[str]) ->
     assert capsys.readouterr().out == "pycowsay: healthy\n"
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_repair_restores_shared_completions(local_completion_wheel: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", str(local_completion_wheel)])
+    assert not run_pipx_cli(["install", str(local_completion_wheel), "--suffix=2"])
+    assert not run_pipx_cli(["uninstall", "local-completion"])
+    assert "pipx repair local-completion2" in capsys.readouterr().err
+
+    assert not run_pipx_cli(["repair"])
+    assert capsys.readouterr().out == "local-completion2: repaired\n"
+    assert not run_pipx_cli(["list"])
+    assert "      - bash-completion/completions/local-completion\n" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_repair_restores_missing_completions_despite_conflict(
+    local_completion_wheel: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", str(local_completion_wheel)])
+    missing = CTX.completion_dir / "bash-completion/completions/local-completion"
+    missing.unlink()
+    occupied = CTX.completion_dir / "zsh/site-functions/_local-completion"
+    occupied.unlink()
+    occupied.write_text("custom", encoding="utf-8")
+    capsys.readouterr()
+
+    assert run_pipx_cli(["repair", "--output", "json"]) == 1
+
+    message = json.loads(capsys.readouterr().out)["errors"][0]["message"]
+    assert (missing.is_file(), occupied.read_text(encoding="utf-8"), message) == (
+        True,
+        "custom",
+        f"Could not expose {occupied}",
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_repair_leaves_manual_page_unexposed(local_manpage_wheel: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", str(local_manpage_wheel)])
+    assert not run_pipx_cli(["unexpose", "local-manpage"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["repair"])
+
+    assert capsys.readouterr().out == "local-manpage: healthy\n"
+    assert not (CTX.man_dir / "man1/local-manpage.1").exists()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_repair_restores_missing_manual_page(local_manpage_wheel: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", str(local_manpage_wheel)])
+    page = CTX.man_dir / "man1/local-manpage.1"
+    page.unlink()
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["repair"])
+    assert (capsys.readouterr().out, page.is_file()) == ("local-manpage: repaired\n", True)
+    assert not run_pipx_cli(["repair"])
+    assert capsys.readouterr().out == "local-manpage: healthy\n"
+
+
+@pytest.mark.parametrize(
+    ("prepare", "error"),
+    [
+        pytest.param(lambda _: None, "already exists and does not belong to local-manpage2", id="before-reinstall"),
+        pytest.param(remove_venv_interpreter, "Could not expose", id="after-reinstall"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_repair_keeps_another_environments_manual_page(
+    local_manpage_wheel: Path, capsys: pytest.CaptureFixture[str], prepare: Callable[[str], None], error: str
+) -> None:
+    assert not run_pipx_cli(["install", str(local_manpage_wheel)])
+    assert not run_pipx_cli(["install", str(local_manpage_wheel), "--suffix=2"])
+    prepare("local-manpage2")
+    capsys.readouterr()
+
+    assert run_pipx_cli(["repair", "local-manpage2", "--output", "json"]) == 1
+
+    message = json.loads(capsys.readouterr().out)["errors"][0]["message"]
+    assert (error in message, str(CTX.man_dir / "man1/local-manpage.1") in message) == (True, True)
+    assert not run_pipx_cli(["repair", "local-manpage"])
+    assert capsys.readouterr().out == "local-manpage: healthy\n"
+
+
 @pytest.mark.usefixtures("installed_pycowsay")
 def test_repair_continues_when_a_saved_record_is_unreadable(capsys: pytest.CaptureFixture[str]) -> None:
     (CTX.venvs / "broken").mkdir()

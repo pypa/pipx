@@ -13,8 +13,10 @@ __lazy_modules__ = [
     "pipx.commands.common",
     "pipx.commands.transaction",
     "pipx.paths",
+    "pipx.pipx_metadata_file",
     "pipx.trash",
     "pipx.venv",
+    "pipx.wrap",
     "shutil",
 ]
 
@@ -33,12 +35,15 @@ from pipx.commands.common import (
     get_venv_package_infos,
     get_venv_resource_paths,
     reuse_resource_dir_scans,
+    shareable_paths,
 )
 from pipx.commands.transaction import missing_reinstall_venvs, recover_reinstall
 from pipx.paths import CTX
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import rmdir_via_trash, safe_unlink
 from pipx.venv import Venv, VenvContainer
+from pipx.wrap import escape_control_chars
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -70,7 +75,7 @@ def uninstall_all(
         for venv_dir in venv_dirs:
             with venv_container.venv_lock(venv_dir):
                 result: Final[OperationResult[UninstallData]] = uninstall(
-                    venv_dir, local_bin_dir, local_man_dir, verbose=verbose
+                    venv_dir, local_bin_dir, local_man_dir, verbose=verbose, warn_shared=False
                 )
             errors.extend(result.errors)
             messages.extend(result.messages)
@@ -94,6 +99,7 @@ def uninstall(
     local_man_dir: Path,
     *,
     verbose: bool,
+    warn_shared: bool = True,
 ) -> OperationResult[UninstallData]:
     """Uninstall an environment, with the apps and man pages it exposes.
 
@@ -101,6 +107,7 @@ def uninstall(
     :param local_bin_dir: the directory the apps are exposed in.
     :param local_man_dir: the directory the man pages are exposed in.
     :param verbose: show the progress of the uninstall.
+    :param warn_shared: warn when another environment expects a removed manual page or completion.
     :returns: the result of the uninstall.
     """
     venv_dir = recover_reinstall(venv_dir)
@@ -126,7 +133,7 @@ def uninstall(
 
     venv: Final[Venv] = Venv(venv_dir, verbose=verbose)
     package_infos: Final[tuple[PackageInfo, ...] | None] = get_venv_package_infos(venv)
-    resource_paths = get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
+    resource_paths: set[Path] = set()
     for man_section in MAN_SECTIONS:
         resource_paths |= get_venv_resource_paths(
             "man", venv.man_path / man_section, local_man_dir / man_section, package_infos
@@ -139,7 +146,9 @@ def uninstall(
             package_infos,
         )
 
-    for path in drop_links_taken_over(resource_paths, venv_dir):
+    app_paths = get_venv_resource_paths("app", venv.bin_path, local_bin_dir, package_infos)
+    removed = drop_links_taken_over(resource_paths | app_paths, venv_dir)
+    for path in removed:
         _remove_resource(path)
 
     package_info: Final[PackageInfo | None] = next(
@@ -162,6 +171,7 @@ def uninstall(
             exit_code=EXIT_CODE_UNINSTALL_ERROR,
             errors=(error,),
         )
+    warnings = _shared_resource_warnings(venv_dir, local_man_dir, removed & resource_paths) if warn_shared else []
     return OperationResult(
         command=("uninstall",),
         data=UninstallData(
@@ -174,7 +184,7 @@ def uninstall(
                 ),
             )
         ),
-        messages=(OutputMessage(text=f"uninstalled {venv.name}! {STARS}"),),
+        messages=(*warnings, OutputMessage(text=f"uninstalled {venv.name}! {STARS}")),
     )
 
 
@@ -185,6 +195,19 @@ def _remove_resource(path: Path) -> None:
         _LOGGER.info("pipx did not find resource %s", path)
     else:
         _LOGGER.info("pipx removed resource %s", path)
+
+
+def _shared_resource_warnings(venv_dir: Path, local_man_dir: Path, removed: set[Path]) -> list[OutputMessage]:
+    warnings: Final[list[OutputMessage]] = []
+    if not removed:
+        return warnings
+    for other in sorted(VenvContainer(venv_dir.parent).iter_venv_dirs()):
+        if shared := removed & shareable_paths(PipxMetadata(other), CTX.bin_dir, local_man_dir):
+            names = ", ".join(sorted(path.name for path in shared))
+            scope = "--global " if CTX.is_global else ""
+            text = f"{other.name} also provides {names}. To restore access, run `pipx repair {scope}{other.name}`."
+            warnings.append(OutputMessage(text=escape_control_chars(text), stream=OutputStream.STDERR))
+    return warnings
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

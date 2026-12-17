@@ -1364,7 +1364,7 @@ def _add_repair(
     parser: Final[argparse.ArgumentParser] = subparsers.add_parser(
         "repair",
         help="Repair broken package environments",
-        description="Reinstall packages whose environments cannot run their Python interpreter.",
+        description="Reinstall packages with a broken Python interpreter, missing manual pages or missing completions.",
         parents=[shared_parser],
     )
     _complete_with(parser.add_argument("packages", nargs="*", help="Installed packages to repair"), venv_completer)
