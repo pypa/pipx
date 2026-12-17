@@ -90,6 +90,9 @@ Verify:
     $ pipx uninstall black
 
 pipx deletes the environment and unlinks its apps, manual pages, and shell completions.
+If you installed the same package twice with different suffixes, both installations can provide the same manual page or
+completion. When removing one takes a link away from the other, pipx names the remaining environment and prints the
+:ref:`repair command <repair-environments>` to restore the link.
 
 Verify:
 

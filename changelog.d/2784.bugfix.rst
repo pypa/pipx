@@ -1,0 +1,2 @@
+``pipx uninstall`` warns when another environment needs a manual page or shell completion it removes. ``pipx repair``
+restores missing pages and completions and reports names another environment owns.

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pipx.constants import ExitCode
 
 __lazy_modules__ = [
+    "pipx.commands.common",
     "pipx.commands.reinstall",
     "pipx.commands.transaction",
     "pipx.pipx_metadata_file",
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
+from pipx.commands.common import unavailable_shared_resources
 from pipx.commands.reinstall import reinstall
 from pipx.commands.transaction import recover_reinstall
 from pipx.pipx_metadata_file import PipxMetadata
@@ -202,8 +204,15 @@ def _repair_environment(
     venv_dir: Path, venv_lock: BaseFileLock, options: ReinstallOptions
 ) -> _SkippedRepair | _RepairedEnvironment:
     environment = _check_health(venv_dir)
-    if environment.status is _HealthStatus.HEALTHY and PipxMetadata(venv_dir).read_metadata_version is not None:
-        return _SkippedRepair(environment=venv_dir.name, reason="healthy")
+    if (
+        environment.status is _HealthStatus.HEALTHY
+        and (metadata := PipxMetadata(venv_dir)).read_metadata_version is not None
+    ):
+        if not (missing := unavailable_shared_resources(metadata, options.local_man_dir)):
+            return _SkippedRepair(environment=venv_dir.name, reason="healthy")
+        if all(path.exists() for path in missing):
+            msg = f"{min(missing)} already exists and does not belong to {venv_dir.name}"
+            raise PipxError(msg)
     if environment.status is _HealthStatus.MISSING:
         msg = environment.error or "environment is missing"
         raise PipxError(msg)
@@ -211,6 +220,9 @@ def _repair_environment(
     environment = _check_health(venv_dir)
     if environment.status is not _HealthStatus.HEALTHY:
         msg = environment.error or "interpreter remains broken"
+        raise PipxError(msg)
+    if unavailable := unavailable_shared_resources(PipxMetadata(venv_dir), options.local_man_dir):
+        msg = f"Could not expose {min(unavailable)}"
         raise PipxError(msg)
     return _RepairedEnvironment(environment=venv_dir.name, interpreter=environment.interpreter)
 

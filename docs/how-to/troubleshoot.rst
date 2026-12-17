@@ -54,6 +54,10 @@ The command exits with status 1 when an environment cannot run its Python interp
 subset, or ``--output json`` to read the result from a script; each unhealthy environment then appears in ``errors``
 with the code ``environment_unhealthy``.
 
+``pipx repair`` checks the manual pages and shell completions that ``pipx list`` shows. It reinstalls the package if
+one is missing and reports a conflict if another file occupies the destination. It skips resources you hid with
+``pipx unexpose``.
+
 Repair failed environments with the default Python:
 
 .. code-block:: console

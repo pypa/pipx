@@ -50,6 +50,37 @@ def test_uninstall() -> None:
     assert not run_pipx_cli(["uninstall", "pycowsay"])
 
 
+@pytest.mark.parametrize(
+    "scope", [pytest.param([], id="user"), pytest.param(["--global"], id="global", marks=SKIP_IF_WINDOWS)]
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninstall_warns_about_shared_page(
+    local_manpage_wheel: Path, capsys: pytest.CaptureFixture[str], scope: list[str]
+) -> None:
+    assert not run_pipx_cli(["install", *scope, str(local_manpage_wheel)])
+    assert not run_pipx_cli(["install", *scope, str(local_manpage_wheel), "--suffix=2"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["uninstall", *scope, "local-manpage"])
+
+    command = " ".join(["pipx", "repair", *scope, "local-manpage2"])
+    assert capsys.readouterr().err == (
+        f"local-manpage2 also provides local-manpage.1. To restore access, run `{command}`.\n"
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_uninstall_skips_unexposed_files(local_completion_wheel: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", str(local_completion_wheel)])
+    assert not run_pipx_cli(["install", str(local_completion_wheel), "--suffix=2"])
+    assert not run_pipx_cli(["unexpose", "local-completion2"])
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["uninstall", "local-completion"])
+
+    assert (capsys.readouterr().err, list(CTX.completion_dir.rglob("*local-completion*"))) == ("", [])
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_uninstall_empty_name_keeps_every_environment() -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
