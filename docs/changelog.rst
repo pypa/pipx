@@ -14,6 +14,19 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-7:
+
+`1.21.7 <https://github.com/pypa/pipx/tree/1.21.7>`_ - 2026-12-17
+=================================================================
+
+.. _release-1-21-7-fixed:
+
+Fixed
+-----
+
+- ``pipx reset`` now reports failed uninstalls and directories it could not clear, and exits with code ``1`` if any
+  removal fails (:pr:`2779`) by :user:`Eruditi` and :user:`gaborbernat`.
+
 .. _release-1-21-6:
 
 `1.21.6 <https://github.com/pypa/pipx/tree/1.21.6>`_ - 2026-12-17
