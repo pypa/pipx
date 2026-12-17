@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from filelock import BaseFileLock
 
     from pipx.commands.install import InstallData
+    from pipx.commands.uninstall import UninstallData
     from pipx.options import SyncOptions
     from pipx.venv import VenvContainer
 
@@ -127,27 +128,30 @@ def sync_manifest(
                 if state.existed and tool.expose:
                     expose(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
 
-    if options.prune and not failures:
-        messages.extend(
-            _prune_environments(
-                manifest, venv_container, options.local_bin_dir, options.local_man_dir, verbose=options.verbose
-            )
+    errors: Final[list[OperationError]] = [
+        OperationError(
+            code="manifest_sync_failed",
+            message=failure.error,
+            environment=failure.environment,
+            backend_output=failure.backend_output,
         )
+        for failure in failures
+    ]
+    succeeded = bool(synced)
+    if options.prune and not errors:
+        for result in _prune_environments(
+            manifest, venv_container, options.local_bin_dir, options.local_man_dir, verbose=options.verbose
+        ):
+            messages.extend(result.messages)
+            errors.extend(result.errors)
+            succeeded |= bool(result.data.packages)
     return OperationResult(
         command=("manifest", "sync"),
         data=ManifestData(environments=tuple(synced), locks=()),
         messages=tuple(messages),
-        exit_code=ExitCode(1) if failures else EXIT_CODE_OK,
-        errors=tuple(
-            OperationError(
-                code="manifest_sync_failed",
-                message=failure.error,
-                environment=failure.environment,
-                backend_output=failure.backend_output,
-            )
-            for failure in failures
-        ),
-        succeeded=bool(synced),
+        exit_code=ExitCode(1) if errors else EXIT_CODE_OK,
+        errors=tuple(errors),
+        succeeded=succeeded,
     )
 
 
@@ -471,15 +475,15 @@ def _prune_environments(
     local_man_dir: Path,
     *,
     verbose: bool,
-) -> list[OutputMessage]:
+) -> list[OperationResult[UninstallData]]:
+    results: Final[list[OperationResult[UninstallData]]] = []
     declared: Final[set[str]] = {tool.environment for tool in manifest.tools}
-    messages: Final[list[OutputMessage]] = []
     for venv_dir in sorted(set(venv_container.iter_venv_dirs()) | missing_reinstall_venvs()):
         if canonicalize_name(venv_dir.name) in declared:
             continue
         with venv_container.venv_lock(venv_dir):
-            messages.extend(uninstall(venv_dir, local_bin_dir, local_man_dir, verbose=verbose).messages)
-    return messages
+            results.append(uninstall(venv_dir, local_bin_dir, local_man_dir, verbose=verbose))
+    return results
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

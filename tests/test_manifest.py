@@ -234,6 +234,32 @@ def test_sync_manifest_prunes_undeclared_tool(write_manifest: Callable[[str], Pa
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_reports_failed_prune(
+    write_manifest: Callable[[str], Path],
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    blocked: Final[Path] = CTX.venvs / "stale"
+    blocked.mkdir(parents=True)
+    mocker.patch("pipx.commands.uninstall.rmdir_via_trash", autospec=True)
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+
+    assert run_pipx_cli(["manifest", "sync", "--prune", str(manifest), "--output", "json"]) == 1
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "partial"
+    assert result["data"]["environments"] == ["pycowsay"]
+    assert result["errors"] == [
+        {
+            "code": "environment_uninstall_failed",
+            "environment": "stale",
+            "message": f"Failed to remove environment {blocked}.",
+            "package": None,
+        }
+    ]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_sync_manifest_prunes_undeclared_tool_with_pending_reinstall(write_manifest: Callable[[str], Path]) -> None:
     assert not run_pipx_cli(["install", "black"])
     venv_dir: Final[Path] = CTX.venvs / "black"
