@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pipx.constants import COMPLETION_SECTIONS, MAN_SECTIONS
+from pipx.constants import COMPLETION_SECTIONS, EXIT_CODE_OK, MAN_SECTIONS, ExitCode
 
 __lazy_modules__ = [
     "contextlib",
@@ -12,6 +12,7 @@ __lazy_modules__ = [
     "pipx.venv",
 ]
 
+import stat
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
@@ -20,7 +21,7 @@ from pipx.commands.common import drop_links_taken_over, get_venv_package_infos, 
 from pipx.commands.transaction import missing_reinstall_venvs, reinstall_metadata
 from pipx.commands.uninstall import UninstallData, uninstall_all
 from pipx.paths import CTX
-from pipx.result import OperationData, OperationResult, OutputMessage, OutputStream
+from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import rmdir
 from pipx.venv import Venv
 
@@ -48,18 +49,7 @@ def reset(
     :param dry_run: list what would be removed without removing it.
     :returns: the result listing the packages and the paths removed.
     """
-    targets: Final[tuple[Path, ...]] = tuple(
-        target
-        for target in (
-            CTX.venvs,
-            CTX.shared_libs,
-            CTX.venv_cache,
-            CTX.standalone_python_cachedir,
-            CTX.logs,
-            CTX.trash,
-        )
-        if target.is_dir()
-    )
+    targets = (CTX.venvs, CTX.shared_libs, CTX.venv_cache, CTX.standalone_python_cachedir, CTX.logs, CTX.trash)
     if dry_run:
         # the exposed apps, manual pages, and completions live outside the pipx home, so list them too or the dry run
         # understates what a real reset unlinks
@@ -69,7 +59,7 @@ def reset(
         )
         would_remove: Final[tuple[Path, ...]] = (
             *_exposed_resource_paths(environments, local_bin_dir, local_man_dir),
-            *targets,
+            *(target for target in targets if target.is_dir()),
         )
         return OperationResult(
             command=("reset",),
@@ -86,18 +76,35 @@ def reset(
     uninstalled: Final[OperationResult[UninstallData]] = uninstall_all(
         venv_container, local_bin_dir, local_man_dir, verbose=verbose
     )
-    removed: Final[tuple[str, ...]] = tuple(str(target) for target in targets if _remove(target))
+    removed: Final[list[str]] = []
+    errors = list(uninstalled.errors)
+    messages = list(uninstalled.messages)
+    # Uninstalling can create the trash, so check which directories exist after it finishes.
+    for target in targets:
+        try:
+            if not _is_directory(target):
+                continue
+            cleared = _remove(target)
+        except OSError:
+            cleared = False
+        if cleared:
+            removed.append(str(target))
+        else:
+            error = OperationError(code="reset_removal_failed", message=f"Failed to remove {target}.")
+            errors.append(error)
+            messages.append(OutputMessage(text=error.message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+    if not errors:
+        messages.append(OutputMessage(text=f"pipx is back to a fresh install under {CTX.home}."))
     return OperationResult(
         command=("reset",),
         data=ResetData(
             packages=tuple(package.environment for package in uninstalled.data.packages),
-            removed=removed,
+            removed=tuple(removed),
         ),
-        messages=(
-            *uninstalled.messages,
-            OutputMessage(text=f"pipx is back to a fresh install under {CTX.home}.", stream=OutputStream.STDOUT),
-        ),
-        exit_code=uninstalled.exit_code,
+        messages=tuple(messages),
+        exit_code=ExitCode(1) if errors else EXIT_CODE_OK,
+        errors=tuple(errors),
+        succeeded=bool(removed) or uninstalled.succeeded,
     )
 
 
@@ -141,20 +148,29 @@ class ResetData(OperationData):
     removed: tuple[str, ...]
 
 
+def _is_directory(target: Path) -> bool:
+    # On Python 3.14 and later, is_dir() also returns False for permission errors.
+    try:
+        return stat.S_ISDIR(target.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
 def _remove(target: Path) -> bool:
-    if target == CTX.logs:
-        # this command logs into one of these files, and Windows refuses to unlink a file it holds open
-        for entry in target.iterdir():
-            if entry == CTX.log_file:
-                continue
-            if entry.is_dir():
-                rmdir(entry, safe_rm=False)
-            else:
-                with suppress(OSError):
-                    entry.unlink()
-        return True
-    rmdir(target, safe_rm=False)
-    return not target.is_dir()
+    if target != CTX.logs:
+        rmdir(target, safe_rm=False)
+        return not _is_directory(target)
+
+    # Windows refuses to unlink the log this command holds open.
+    for entry in target.iterdir():
+        if entry == CTX.log_file:
+            continue
+        if entry.is_dir():
+            rmdir(entry, safe_rm=False)
+        else:
+            with suppress(OSError):
+                entry.unlink()
+    return all(entry == CTX.log_file for entry in target.iterdir())
 
 
 __all__ = [

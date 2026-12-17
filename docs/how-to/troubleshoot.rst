@@ -104,6 +104,9 @@ what it would remove without touching anything:
 
 Record what you have with ``pipx list --short`` before the reset, then reinstall afterward.
 
+If pipx cannot remove a package or clear a directory, it reports it and exits with code ``1``. On Windows, close
+any apps using those files and run ``pipx reset`` again.
+
 **************************************
  Specify options that take an argument
 **************************************
