@@ -503,6 +503,7 @@ def test_get_pip_args_keeps_non_empty_index_in_pip_args(pip_args: str) -> None:
 
 _LOCAL: Final[pytest.ParameterSet] = pytest.param("OVERRIDE_PIPX_HOME", [], id="local")
 _GLOBAL: Final[pytest.ParameterSet] = pytest.param("OVERRIDE_PIPX_GLOBAL_HOME", ["--global"], id="global")
+_LOCKED_USER_LOG_DIR: Final[pytest.ParameterSet] = pytest.param("locked/logs", id="locked-logs")
 # an empty value counts as unset, which also hides whatever the shell running the tests exports
 _GLOBAL_FOLDER_VARIABLES: Final[tuple[str, ...]] = (
     "PIPX_GLOBAL_HOME",
@@ -518,6 +519,59 @@ _GLOBAL_FOLDER_VARIABLES: Final[tuple[str, ...]] = (
 def test_read_only_command_runs_without_writable_home(locked_home: Path, flags: list[str], command: str) -> None:
     del locked_home
     assert run_pipx_cli([command, *flags]) == 0
+
+
+@_SKIP_WITHOUT_PERMISSIONS
+@pytest.mark.parametrize("user_log_dir", [_LOCKED_USER_LOG_DIR], indirect=True)
+@pytest.mark.parametrize(("locked_home", "flags"), [_LOCAL, _GLOBAL], indirect=["locked_home"])
+def test_environment_without_log(locked_home: Path, flags: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_pipx_cli([*_ENVIRONMENT_VALUE, *flags]) == 0
+    assert (capsys.readouterr().out, CTX.log_file) == (f"{locked_home}\n", None)
+
+
+@_SKIP_WITHOUT_PERMISSIONS
+@pytest.mark.parametrize("user_log_dir", [_LOCKED_USER_LOG_DIR], indirect=True)
+@pytest.mark.parametrize(("locked_home", "flags"), [_LOCAL, _GLOBAL], indirect=["locked_home"])
+def test_list_without_log(locked_home: Path, flags: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    del locked_home
+    assert run_pipx_cli(["list", *flags]) == 0
+    assert "nothing has been installed with pipx" in capsys.readouterr().err
+    assert CTX.log_file is None
+
+
+@_SKIP_WITHOUT_PERMISSIONS
+@pytest.mark.parametrize("user_log_dir", [_LOCKED_USER_LOG_DIR], indirect=True)
+@pytest.mark.parametrize(
+    ("locked_home", "flags", "fix"),
+    [
+        pytest.param(
+            *_LOCAL.values, "point PIPX_HOME, PIPX_BIN_DIR and PIPX_MAN_DIR at writable directories", id="local"
+        ),
+        pytest.param(
+            *_GLOBAL.values,
+            "run pipx with sudo, or point PIPX_GLOBAL_HOME, PIPX_GLOBAL_BIN_DIR and PIPX_GLOBAL_MAN_DIR at writable"
+            " directories",
+            id="global",
+        ),
+    ],
+    indirect=["locked_home"],
+)
+def test_unwritable_log_directory_reports_error(
+    locked_home: Path,
+    user_log_dir: Path,
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+    *,
+    flags: list[str],
+    fix: str,
+) -> None:
+    del locked_home
+    mocker.patch.dict(os.environ, dict.fromkeys(_GLOBAL_FOLDER_VARIABLES, ""))
+
+    assert (run_pipx_cli(["install", *flags, "pycowsay"]), capsys.readouterr().err) == (
+        1,
+        f"Cannot open the pipx log at {user_log_dir}: Permission denied; {fix}.\n",
+    )
 
 
 @_SKIP_WITHOUT_PERMISSIONS
@@ -636,16 +690,23 @@ def test_file_blocks_fallback_log(tmp_path: Path, capsys: pytest.CaptureFixture[
 
 
 @pytest.fixture
+def user_log_dir(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    return tmp_path / getattr(request, "param", "logs")
+
+
+@pytest.fixture
 def locked_home(
     request: pytest.FixtureRequest,
     pipx_temp_env: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     mocker: MockerFixture,
+    *,
+    user_log_dir: Path,
 ) -> Iterator[Path]:
     del pipx_temp_env
     # the log file falls back to the user log directory, keep it inside the test
-    mocker.patch("platformdirs.user_log_path", autospec=True, return_value=tmp_path / "logs")
+    mocker.patch("platformdirs.user_log_path", autospec=True, return_value=user_log_dir)
     (locked := tmp_path / "locked").mkdir(mode=0o500)
     monkeypatch.setattr(paths, request.param, home := locked / "pipx")
     CTX.make_local()

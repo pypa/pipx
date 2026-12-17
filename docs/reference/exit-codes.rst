@@ -10,8 +10,8 @@ exits non-zero. The named codes below come from ``pipx.constants``; each maps to
 interpreter belongs to that environment. With ``--output json``, failed environments appear in ``errors`` and only
 successfully reinstalled environments appear in ``data.environments``.
 
-``cache purge``, ``interpreter prune``, and ``reset`` exit with ``1`` if any removal fails, even when others succeed.
-See :doc:`json-output` for the result format.
+``cache purge``, ``interpreter prune``, ``manifest sync --prune``, and ``reset`` exit with ``1`` if any removal fails,
+even when others succeed. See :doc:`json-output` for the result format.
 
 .. list-table::
     :header-rows: 1

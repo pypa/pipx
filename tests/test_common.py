@@ -5,7 +5,7 @@ import stat
 import subprocess
 import sys
 import zipfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -1220,6 +1220,92 @@ def _write_summary_venv(venv_dir: Path, source_interpreter: Path | None) -> Path
     metadata.source_interpreter = source_interpreter
     metadata.write()
     return venv_dir
+
+
+@pytest.mark.parametrize(
+    "link_to_shared_page", [pytest.param(Path.hardlink_to, id="hardlink"), pytest.param(Path.symlink_to, id="symlink")]
+)
+def test_new_install_summary_reports_shared_man_page_owned_by_another_venv(
+    man_page_exposure: ManPageExposure, shared_man_page: Path, link_to_shared_page: Callable[[Path, Path], None]
+) -> None:
+    link_to_shared_page(man_page_exposure.page, shared_man_page)
+    (other_page := CTX.venvs / "other" / "share" / "man" / "man6" / "tool.6").parent.mkdir(parents=True)
+    link_to_shared_page(other_page, shared_man_page)
+    man_page_exposure.destination.symlink_to(other_page)
+
+    summary, _ = get_venv_summary(man_page_exposure.venv_dir, new_install=True)
+
+    assert summary.splitlines()[-1] == (
+        f"    - {Path('man6/tool.6')} (symlink missing or pointing to unexpected location)"
+    )
+
+
+@pytest.mark.parametrize(
+    "link_to_shared_page", [pytest.param(Path.hardlink_to, id="hardlink"), pytest.param(Path.symlink_to, id="symlink")]
+)
+def test_new_install_summary_reports_own_man_page(
+    man_page_exposure: ManPageExposure, shared_man_page: Path, link_to_shared_page: Callable[[Path, Path], None]
+) -> None:
+    link_to_shared_page(man_page_exposure.page, shared_man_page)
+    man_page_exposure.destination.symlink_to(man_page_exposure.page)
+
+    summary, _ = get_venv_summary(man_page_exposure.venv_dir, new_install=True)
+
+    assert summary.splitlines()[-1] == f"    - {Path('man6/tool.6')}"
+
+
+def test_new_install_summary_reports_dangling_man_page(man_page_exposure: ManPageExposure) -> None:
+    man_page_exposure.destination.symlink_to(man_page_exposure.page)
+
+    summary, _ = get_venv_summary(man_page_exposure.venv_dir, new_install=True)
+
+    assert summary.splitlines()[-1] == (
+        f"    - {Path('man6/tool.6')} (symlink missing or pointing to unexpected location)"
+    )
+
+
+def test_new_install_summary_reports_man_page_when_readlink_fails(
+    man_page_exposure: ManPageExposure, mocker: MockerFixture
+) -> None:
+    man_page_exposure.page.touch()
+    man_page_exposure.destination.symlink_to(man_page_exposure.page)
+    mocker.patch.object(Path, "readlink", autospec=True, side_effect=FileNotFoundError)
+
+    summary, _ = get_venv_summary(man_page_exposure.venv_dir, new_install=True)
+
+    assert summary.splitlines()[-1] == (
+        f"    - {Path('man6/tool.6')} (symlink missing or pointing to unexpected location)"
+    )
+
+
+@pytest.fixture
+def shared_man_page(tmp_path: Path) -> Path:
+    (page := tmp_path / "cache" / "man6" / "tool.6").parent.mkdir(parents=True)
+    page.touch()
+    return page
+
+
+@pytest.fixture
+def man_page_exposure() -> ManPageExposure:
+    (exposed_dir := CTX.man_dir / "man6").mkdir(parents=True, exist_ok=True)
+    if not common.can_symlink(exposed_dir):
+        pytest.skip("this directory does not allow symlinks")
+    venv_dir = _write_summary_venv(CTX.venvs / "demo", None)
+    (page := venv_dir / "share" / "man" / "man6" / "tool.6").parent.mkdir(parents=True)
+    metadata = PipxMetadata(venv_dir)
+    metadata.main_package = replace(
+        metadata.main_package,
+        resources=replace(metadata.main_package.resources, man_pages=[str(Path("man6/tool.6"))], man_paths=[page]),
+    )
+    metadata.write()
+    return ManPageExposure(venv_dir=venv_dir, page=page, destination=exposed_dir / "tool.6")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ManPageExposure:
+    venv_dir: Path
+    page: Path
+    destination: Path
 
 
 @SKIP_IF_WINDOWS

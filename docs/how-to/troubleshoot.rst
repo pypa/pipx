@@ -156,6 +156,11 @@ See `pip's environment variables <https://pip.pypa.io/en/stable/user_guide/#envi
  Recover shared pip after a Python upgrade
 ******************************************
 
+If pipx reports that shared pip is too old, look for a repair command in the error. Run it in your shell (PowerShell on
+Windows) to install the copy of pip bundled with the shared interpreter. pipx suggests this command only when the
+bundled version meets the minimum. For an offline upgrade, ``pipx upgrade-all`` also looks for a suitable pip wheel in
+the app's recorded ``--find-links`` directory unless you override the source on the command line.
+
 The shared environment can retain an older Python after you upgrade the interpreter running pipx. If upgrading shared
 pip reports ``No matching distribution found for pip>=26.2.2`` and rejects releases requiring Python 3.10, rebuild it
 with a compatible default interpreter:
@@ -198,11 +203,15 @@ the binary pipx uses (``pipx environment --value PIPX_UV_BINARY``):
  Log files
 **********
 
-pipx writes a verbose log for every command to ``pipx environment --value PIPX_LOG_DIR``. By default that is
+pipx normally writes a verbose log to ``pipx environment --value PIPX_LOG_DIR``. By default that is
 ``~/.local/state/pipx/log`` on Linux (``$XDG_STATE_HOME/pipx/log``), ``~/Library/Logs/pipx`` on macOS, and
 ``%LOCALAPPDATA%\pipx\pipx\Logs`` on Windows, or ``$PIPX_HOME/logs`` when ``PIPX_HOME`` is set. When that directory is
-not writable or a file blocks the path, pipx falls back to the platform user log directory. A command that fails while
-pip or uv runs also writes the backend output beside its log, as ``cmd_<timestamp>_pip_errors.log`` or
+not writable or a file blocks the path, pipx falls back to the platform user log directory.
+
+If pipx lacks permission to write the fallback log, ``pipx list`` and ``pipx environment`` run without a log.
+Other commands stop and name the path pipx could not write. If a file blocks the fallback directory, move it and retry.
+
+When pip or uv fails, pipx also writes the backend output beside its log, as ``cmd_<timestamp>_pip_errors.log`` or
 ``cmd_<timestamp>_uv_errors.log``.
 
 On POSIX systems the log directory is readable by its owner only (``0700``) and every log file is ``0600``, because the

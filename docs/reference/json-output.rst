@@ -70,6 +70,10 @@ cache, including any moved to the trash. If both deletion and the move fail, ``e
 for an environment or ``interpreter_prune_failed`` for an interpreter. The status is ``"partial"`` if pipx removed at
 least one item and ``"error"`` otherwise.
 
+For ``manifest sync --prune``, ``data.environments`` lists the tools that synced. If a removal fails, ``errors``
+identifies the environment with ``environment_uninstall_failed``. The status is ``"partial"`` if pipx synced a tool or
+removed another environment, even when every declared tool was pinned. Otherwise the status is ``"error"``.
+
 For ``uninstall`` and ``uninstall-all``, ``data.packages`` lists only the environments that were successfully removed.
 An environment whose directory remains on disk is reported in ``errors`` as ``environment_uninstall_failed``, and
 ``uninstall-all`` continues with the remaining environments. On failure, the status is ``"partial"`` if pipx removed
