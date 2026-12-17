@@ -2052,7 +2052,10 @@ def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) ->
         -2 if _output_format(args) is OutputFormat.JSON else getattr(args, "verbose", 0) - getattr(args, "quiet", 0)
     )
 
-    _setup_logging(verbose)
+    # these only read paths, so they also work for users who cannot write the (global) home or any log directory
+    read_only: Final[bool] = args.command in {"environment", "list"}
+
+    _setup_logging(verbose, read_only=read_only, is_global=is_global)
     CTX.log_warnings()
 
     _LOGGER.debug("%s", time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -2060,8 +2063,7 @@ def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) ->
     _LOGGER.info("pipx version is %s", __version__)
     _LOGGER.info("Default python interpreter is '%s'", get_default_python())
 
-    # these only read paths, so they also work for users who cannot write the (global) home
-    if args.command not in {"environment", "list"}:
+    if not read_only:
         try:
             mkdir(CTX.venvs)
             mkdir(CTX.bin_dir)
@@ -2141,10 +2143,11 @@ def _validate_environment_variables() -> None:
         raise PipxError(msg)
 
 
-def _setup_logging(verbose: int) -> None:
+def _setup_logging(verbose: int, *, read_only: bool, is_global: bool) -> None:
     pipx_str: Final[str] = BOLD(GREEN("pipx >")) if sys.stdout and sys.stdout.isatty() else "pipx >"
+    log_stream: TextIOWrapper | None
     try:
-        log_stream: TextIOWrapper = _open_log_file(CTX.logs)
+        log_stream = _open_log_file(CTX.logs)
     except (FileExistsError, NotADirectoryError, PermissionError) as error:
         if CTX.using_actions_home:
             msg = f"Cannot open the pipx log at {error.filename}: {error.strerror}. Set PIPX_HOME explicitly."
@@ -2156,18 +2159,20 @@ def _setup_logging(verbose: int) -> None:
                 f"Cannot open the pipx log at {error.filename}: {error.strerror}; move the file blocking the directory."
             )
             raise PipxError(msg, wrap_message=False) from error
-    CTX.log_file = Path(log_stream.name)
+        except PermissionError as error:
+            if not read_only:
+                fix: Final[str] = _unwritable_home_fix(error, is_global=is_global)
+                msg = f"Cannot open the pipx log at {error.filename}: {error.strerror}; {fix}."
+                raise PipxError(msg, wrap_message=False) from error
+            # with nowhere to write a log, a read-only command still reports what it reads
+            log_stream = None
+    CTX.log_file = None if log_stream is None else Path(log_stream.name)
 
     # configured by hand because importing logging.config pulls socket and pickle into every startup
     stream_handler: Final[logging.StreamHandler[TextIO]] = logging.StreamHandler()
     stream_handler.setLevel(min(max(0, logging.WARNING - 10 * verbose), 50))
     stream_handler.setFormatter(
         logging.Formatter(f"{pipx_str}({{funcName}}:{{lineno}}): {{message}}" if verbose else "{message}", style="{")
-    )
-    file_handler: Final[logging.FileHandler] = logging.FileHandler(CTX.log_file, encoding="utf-8", delay=True)
-    file_handler.stream = log_stream
-    file_handler.setFormatter(
-        logging.Formatter("{relativeCreated: >8.1f}ms ({funcName}:{lineno}): {message}", style="{")
     )
     pipx_logger: Final[logging.Logger] = logging.getLogger("pipx")
     # a test can run several commands in one process; without this each one stacks another pair of handlers
@@ -2176,7 +2181,13 @@ def _setup_logging(verbose: int) -> None:
         handler.close()
     pipx_logger.setLevel(logging.DEBUG)
     pipx_logger.addHandler(stream_handler)
-    pipx_logger.addHandler(file_handler)
+    if log_stream is not None:
+        file_handler: Final[logging.FileHandler] = logging.FileHandler(log_stream.name, encoding="utf-8", delay=True)
+        file_handler.stream = log_stream
+        file_handler.setFormatter(
+            logging.Formatter("{relativeCreated: >8.1f}ms ({funcName}:{lineno}): {message}", style="{")
+        )
+        pipx_logger.addHandler(file_handler)
 
 
 def _open_log_file(pipx_log_dir: Path) -> TextIOWrapper:
