@@ -246,17 +246,39 @@ def test_sync_manifest_reports_failed_prune(
 
     assert run_pipx_cli(["manifest", "sync", "--prune", str(manifest), "--output", "json"]) == 1
 
+    assert json.loads(capsys.readouterr().out) == {
+        "pipx_result_version": "1",
+        "command": ["manifest", "sync"],
+        "status": "partial",
+        "exit_code": 1,
+        "data": {"environments": ["pycowsay"], "locks": []},
+        "errors": [
+            {
+                "code": "environment_uninstall_failed",
+                "environment": "stale",
+                "message": f"Failed to remove environment {blocked}.",
+                "package": None,
+            },
+        ],
+    }
+
+
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_sync_manifest_counts_successful_prune_when_all_tools_are_pinned(
+    write_manifest: Callable[[str], Path],
+    block_directory: Callable[[Path], Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert not run_pipx_cli(["pin", "pycowsay"])
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+    block_directory(CTX.venvs / "blocked")
+    (removable := CTX.venvs / "stale").mkdir()
+    capsys.readouterr()
+
+    assert run_pipx_cli(["manifest", "sync", "--prune", str(manifest), "--output", "json"]) == 1
+
     result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "partial"
-    assert result["data"]["environments"] == ["pycowsay"]
-    assert result["errors"] == [
-        {
-            "code": "environment_uninstall_failed",
-            "environment": "stale",
-            "message": f"Failed to remove environment {blocked}.",
-            "package": None,
-        }
-    ]
+    assert (result["status"], result["data"]["environments"], removable.exists()) == ("partial", [], False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

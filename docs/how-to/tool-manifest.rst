@@ -100,6 +100,9 @@ to sync:
 
     $ pipx manifest sync ./pipx.toml --prune
 
+If pipx cannot remove an environment, it tries the remaining environments and exits with code ``1``. Use
+``--output json`` to find the failed removals in :doc:`the error list <../reference/json-output>`.
+
 Without ``--prune``, sync leaves your other pipx environments alone. Pass ``--global`` (not available on Windows) or
 ``--backend`` after ``sync`` to select the pipx store or the installation backend. pipx reads only the manifest path you
 supply on the command line.
