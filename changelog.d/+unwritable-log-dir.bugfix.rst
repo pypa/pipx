@@ -1,2 +1,2 @@
-When pipx cannot write any log directory, ``pipx list`` and ``pipx environment`` now run without a log instead of
-crashing with a traceback, and other commands report the directory and how to pick a writable one.
+If pipx lacks permission to write the fallback log, ``pipx list`` and ``pipx environment`` run without a log.
+Other commands name the path and suggest writable directories.

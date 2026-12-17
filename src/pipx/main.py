@@ -2052,9 +2052,8 @@ def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) ->
         -2 if _output_format(args) is OutputFormat.JSON else getattr(args, "verbose", 0) - getattr(args, "quiet", 0)
     )
 
-    # these only read paths, so they also work for users who cannot write the (global) home or any log directory
+    # A user inspecting a shared installation may lack permission to write both the home and the log.
     read_only: Final[bool] = args.command in {"environment", "list"}
-
     _setup_logging(verbose, read_only=read_only, is_global=is_global)
     CTX.log_warnings()
 
@@ -2164,7 +2163,6 @@ def _setup_logging(verbose: int, *, read_only: bool, is_global: bool) -> None:
                 fix: Final[str] = _unwritable_home_fix(error, is_global=is_global)
                 msg = f"Cannot open the pipx log at {error.filename}: {error.strerror}; {fix}."
                 raise PipxError(msg, wrap_message=False) from error
-            # with nowhere to write a log, a read-only command still reports what it reads
             log_stream = None
     CTX.log_file = None if log_stream is None else Path(log_stream.name)
 

@@ -503,7 +503,6 @@ def test_get_pip_args_keeps_non_empty_index_in_pip_args(pip_args: str) -> None:
 
 _LOCAL: Final[pytest.ParameterSet] = pytest.param("OVERRIDE_PIPX_HOME", [], id="local")
 _GLOBAL: Final[pytest.ParameterSet] = pytest.param("OVERRIDE_PIPX_GLOBAL_HOME", ["--global"], id="global")
-# a user log directory inside the folder locked_home locks, so pipx cannot write a log anywhere
 _LOCKED_USER_LOG_DIR: Final[pytest.ParameterSet] = pytest.param("locked/logs", id="locked-logs")
 # an empty value counts as unset, which also hides whatever the shell running the tests exports
 _GLOBAL_FOLDER_VARIABLES: Final[tuple[str, ...]] = (
@@ -524,13 +523,19 @@ def test_read_only_command_runs_without_writable_home(locked_home: Path, flags: 
 
 @_SKIP_WITHOUT_PERMISSIONS
 @pytest.mark.parametrize("user_log_dir", [_LOCKED_USER_LOG_DIR], indirect=True)
-@pytest.mark.parametrize("command", [pytest.param("environment", id="environment"), pytest.param("list", id="list")])
 @pytest.mark.parametrize(("locked_home", "flags"), [_LOCAL, _GLOBAL], indirect=["locked_home"])
-def test_read_only_command_runs_without_writable_log_directory(
-    locked_home: Path, flags: list[str], command: str
-) -> None:
+def test_environment_without_log(locked_home: Path, flags: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_pipx_cli([*_ENVIRONMENT_VALUE, *flags]) == 0
+    assert (capsys.readouterr().out, CTX.log_file) == (f"{locked_home}\n", None)
+
+
+@_SKIP_WITHOUT_PERMISSIONS
+@pytest.mark.parametrize("user_log_dir", [_LOCKED_USER_LOG_DIR], indirect=True)
+@pytest.mark.parametrize(("locked_home", "flags"), [_LOCAL, _GLOBAL], indirect=["locked_home"])
+def test_list_without_log(locked_home: Path, flags: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     del locked_home
-    assert run_pipx_cli([command, *flags]) == 0
+    assert run_pipx_cli(["list", *flags]) == 0
+    assert "nothing has been installed with pipx" in capsys.readouterr().err
     assert CTX.log_file is None
 
 
