@@ -8,6 +8,7 @@ __lazy_modules__ = [
     "functools",
     "packaging.utils",
     "pathlib",
+    "pipx",
     "pipx.commands.transaction",
     "pipx.options",
     "pipx.package_specifier",
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
+from pipx import shared_libs
 from pipx.commands.transaction import find_reinstall_backup
 from pipx.options import OutdatedOptions
 from pipx.package_specifier import (
@@ -121,9 +123,12 @@ def inspect_outdated(
             if venv_dir.name not in options.skip
         )
     )
-    checks: Final[tuple[_EnvironmentOutdated, ...]] = _list_environments_outdated(
-        venv_container, selected_venv_dirs, options
-    )
+    checks = list(_list_environments_outdated(venv_container, selected_venv_dirs, options))
+    # A later index or another app may have supplied the wheel that repaired shared pip.
+    retry = [index for index, check in enumerate(checks) if any(error.repair_failed for error in check.failures)]
+    if retry and not shared_libs.SHARED_LIBS.pip_below_floor():
+        for index in retry:
+            checks[index] = _list_environment_outdated(venv_container, selected_venv_dirs[index], options)
     packages: Final[tuple[_OutdatedPackage, ...]] = tuple(
         sorted(
             (package for check in checks for package in check.packages),
@@ -196,6 +201,8 @@ class _FailedEnvironment:
     environment: str
     error: str
     backend_error: bool = False
+    repair_failed: bool = False
+    backend_output: str = ""
 
     def display_message(self) -> str:
         error = (
@@ -254,7 +261,7 @@ def _list_venv_outdated(
                 failures.append(_FailedEnvironment(environment=venv.name, error=str(error)))
 
     for index_args, package_infos in packages_by_index.items():
-        index_packages, index_failures = _collect_outdated(venv, index_args, package_infos)
+        index_packages, index_failures = _collect_outdated(venv, index_args, package_infos, upgrading=upgradable_only)
         packages.extend(index_packages)
         failures.extend(index_failures)
     return _EnvironmentOutdated(
@@ -289,10 +296,24 @@ def _collect_outdated(
     venv: Venv,
     index_args: tuple[str, ...],
     package_infos: dict[str, PackageInfo],
+    *,
+    upgrading: bool,
 ) -> tuple[list[_OutdatedPackage], list[_FailedEnvironment]]:
+    arguments = list(index_args)
     try:
-        arguments = list(index_args)
         reject_empty_path_options(arguments)
+    except PipxError as error:
+        return [], [_FailedEnvironment(environment=venv.name, error=str(error), backend_error=True)]
+    if upgrading and venv.uses_shared_libs:
+        try:
+            shared_libs.SHARED_LIBS.repair_for_upgrade(arguments)
+        except PipxError as error:
+            return [], [
+                _FailedEnvironment(
+                    environment=venv.name, error=str(error), repair_failed=True, backend_output=error.backend_output
+                )
+            ]
+    try:
         outdated: Final[list[OutdatedPackage]] = list(venv.list_outdated_packages(arguments, package_infos))
     except PipxError as error:
         return [], [_FailedEnvironment(environment=venv.name, error=str(error), backend_error=True)]

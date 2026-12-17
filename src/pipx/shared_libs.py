@@ -13,6 +13,7 @@ __lazy_modules__ = [
     "pipx.requires_python",
     "pipx.subprocess_runner",
     "pipx.util",
+    "shlex",
     "tempfile",
     "threading",
     "urllib.parse",
@@ -22,6 +23,7 @@ import datetime as dt
 import locale
 import logging
 import os
+import shlex
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
@@ -107,6 +109,7 @@ def shared_pip_cooldown(days: int | None) -> Generator[None]:
 class _SharedLibs:
     def __init__(self) -> None:
         self._site_packages: dict[Path, list[Path]] = {}
+        self._bundled_pip: dict[Path, bool] = {}
         self._is_valid: bool | None = None
         self._rebuilds = 0
         # fan-out tasks check the validity from several threads while one of them may rebuild the shared venv
@@ -119,7 +122,7 @@ class _SharedLibs:
         if self.has_been_updated_this_run:
             return False
 
-        if not self.pip_path.is_file() or self._pip_below_floor():
+        if not self.pip_path.is_file() or self.pip_below_floor():
             return True
 
         time_since_last_update_sec: Final[float] = time() - self.pip_path.stat().st_mtime
@@ -142,19 +145,20 @@ class _SharedLibs:
     def root(self) -> Path:
         return CTX.shared_libs
 
-    def _pip_below_floor(self, site_packages: list[Path] | None = None) -> bool:
+    def pip_below_floor(self) -> bool:
+        version = self._installed_pip_version(None)
+        return version is None or version < Version(_PIP_FLOOR)
+
+    def _installed_pip_version(self, site_packages: list[Path] | None) -> Version | None:
         from importlib.metadata import distributions  # ruff:ignore[import-outside-top-level]  # slows startup
 
         try:
             locations: Final[list[str]] = [
                 str(path) for path in (self.site_packages if site_packages is None else site_packages)
             ]
-            versions: Final[list[Version]] = [
-                Version(dist.version) for dist in distributions(name="pip", path=locations)
-            ]
+            return min((Version(dist.version) for dist in distributions(name="pip", path=locations)), default=None)
         except (InvalidVersion, KeyError, OSError, PipxError, TypeError, UnicodeError):
-            return True
-        return not versions or min(versions) < Version(_PIP_FLOOR)
+            return None
 
     @property
     def site_packages(self) -> list[Path]:
@@ -226,19 +230,14 @@ class _SharedLibs:
         return True
 
     def _repair_pip_floor(self, pip_args: list[str]) -> None:
-        if self._pip_below_floor():
+        if self.pip_below_floor():
             if not self._pip_imports():
                 self._is_valid = False
                 return
-            if not self._install_floor_wheel(pip_args):
-                # Only use ensurepip's offline upgrade when the bundled version can repair the shared environment.
-                probe = run_subprocess([self.python_path, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
-                with suppress(InvalidVersion, PipxError):
-                    if not probe.returncode and Version(probe.stdout.removeprefix("pip ").strip()) >= Version(
-                        _PIP_FLOOR
-                    ):
-                        self._bootstrap_pip()
-                        self._remove_setuptools()
+            if not self._install_floor_wheel(pip_args) and self._can_bootstrap_pip():
+                with suppress(PipxError):
+                    self._bootstrap_pip()
+                    self._remove_setuptools()
             self._require_pip_floor()
 
     def _pip_imports(self) -> bool:
@@ -276,6 +275,17 @@ class _SharedLibs:
         )
         return True
 
+    def _can_bootstrap_pip(self) -> bool:
+        python = self.python_path
+        if python not in self._bundled_pip:
+            self._bundled_pip[python] = False
+            with suppress(InvalidVersion, PipxError):
+                probe = run_subprocess([python, "-I", "-m", "ensurepip", "--version"], log_stderr=False)
+                if not probe.returncode:
+                    version = Version(probe.stdout.removeprefix("pip ").strip())
+                    self._bundled_pip[python] = version >= Version(_PIP_FLOOR)
+        return self._bundled_pip[python]
+
     def _bootstrap_pip(self) -> None:
         subprocess_post_check(
             run_subprocess([self.python_path, "-m", "ensurepip", "--upgrade", "--default-pip"], managed_venv_write=True)
@@ -286,13 +296,25 @@ class _SharedLibs:
             run_subprocess([self.python_path, "-m", "pip", "--no-input", "uninstall", "-y", "setuptools"])
 
     def _require_pip_floor(self, site_packages: list[Path] | None = None) -> None:
-        if self._pip_below_floor(site_packages):
-            msg = (
-                f"Shared pip at {self.root if site_packages is None else site_packages[0]} "
-                f"must be at least version {_PIP_FLOOR}. "
-                "Install an updated pip from a trusted local wheel, or select the uv backend."
-            )
-            raise PipxError(msg)
+        version = self._installed_pip_version(site_packages)
+        if version is not None and version >= Version(_PIP_FLOOR):
+            return
+        location = self.root if site_packages is None else site_packages[0]
+        installed = f" is version {version} and" if version is not None else ""
+        msg = (
+            f"Shared pip at {location}{installed} must be at least version {_PIP_FLOOR}. "
+            "Install an updated pip from a trusted local wheel, or select the uv backend."
+        )
+        # An app's .pth file can point outside the managed shared environment.
+        if site_packages is None and self._can_bootstrap_pip():
+            python = str(self.python_path)
+            if WINDOWS:
+                escaped = python.replace("'", "''")
+                command = f"& '{escaped}'"
+            else:
+                command = shlex.quote(python)
+            msg += f"\nTo repair it with the bundled pip, run:\n  {command} -I -m ensurepip --upgrade --default-pip"
+        raise PipxError(msg, keep_newlines=True)
 
     def _create(self, pip_args: list[str], *, verbose: bool, reinstall_pip: bool | None = None) -> None:
         if not self.is_valid:
@@ -323,6 +345,7 @@ class _SharedLibs:
                 )
             subprocess_post_check(create_process)
             self._site_packages.clear()
+            self._bundled_pip.clear()
             self._is_valid = None
 
             should_reinstall_pip: Final[bool] = (
@@ -348,7 +371,7 @@ class _SharedLibs:
                     self._install_pip(pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True)
                 else:
                     _LOGGER.info("Skipping the shared pip reinstall because maintenance is disabled")
-                    if self._pip_below_floor():
+                    if self.pip_below_floor():
                         self._install_floor_wheel(pip_args)
 
             # Remove setuptools before the .pth file exposes shared libraries to apps. Python <3.12 ensurepip installs
@@ -362,10 +385,10 @@ class _SharedLibs:
         # pip before 26.1 rejects --uploaded-prior-to, and a reinstall under a cooldown fails when no release is old
         # enough, so first lay down the oldest pip pipx accepts; the cooldown upgrade then keeps it as a candidate
         if cooldown_days:
-            floor_first = pythonpath is not None or "--force-reinstall" in pip_args or self._pip_below_floor()
+            floor_first = pythonpath is not None or "--force-reinstall" in pip_args or self.pip_below_floor()
         else:
             floor_first = has_cutoff and (
-                _bundled_pip_lacks_cutoff(pythonpath) if pythonpath is not None else self._pip_below_floor()
+                _bundled_pip_lacks_cutoff(pythonpath) if pythonpath is not None else self.pip_below_floor()
             )
         if floor_first:
             self._run_pip_install(
@@ -421,6 +444,18 @@ class _SharedLibs:
             _LOGGER.exception("Failed to upgrade shared libraries", exc_info=not raises)
             if raises:
                 raise
+
+    def repair_for_upgrade(self, pip_args: list[str]) -> None:
+        # The update check knows the app's trusted wheel sources. A regular refresh could contact an index.
+        if shared_libs_auto_upgrade_disabled():
+            return
+        with self._lock, self._maintenance_lock():
+            if self.is_valid and self.pip_below_floor():
+                # Avoid launching a Python process for every app when neither source can repair pip.
+                if _local_floor_wheel(pip_args) is None and not self._can_bootstrap_pip():
+                    self._require_pip_floor()
+                else:
+                    self._repair_pip_floor(pip_args)
 
     def run_repairing_pip(
         self, run: Callable[[], CompletedProcess[str]], *, pip_args: list[str], verbose: bool

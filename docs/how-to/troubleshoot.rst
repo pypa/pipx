@@ -153,6 +153,11 @@ See `pip's environment variables <https://pip.pypa.io/en/stable/user_guide/#envi
  Recover shared pip after a Python upgrade
 ******************************************
 
+If pipx reports that shared pip is too old, look for a repair command in the error. Run it in your shell (PowerShell on
+Windows) to install the copy of pip bundled with the shared interpreter. pipx suggests this command only when the
+bundled version meets the minimum. For an offline upgrade, ``pipx upgrade-all`` also looks for a suitable pip wheel in
+the app's recorded ``--find-links`` directory unless you override the source on the command line.
+
 The shared environment can retain an older Python after you upgrade the interpreter running pipx. If upgrading shared
 pip reports ``No matching distribution found for pip>=26.2.2`` and rejects releases requiring Python 3.10, rebuild it
 with a compatible default interpreter:

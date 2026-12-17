@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from dataclasses import replace
 from threading import Event
 from typing import TYPE_CHECKING, Final
 
@@ -20,6 +22,7 @@ from pipx.backends.pip import PipBackend
 from pipx.commands.outdated import inspect_outdated
 from pipx.constants import PIPX_SHARED_PTH, WINDOWS
 from pipx.options import OutdatedOptions
+from pipx.pipx_metadata_file import PipxMetadata
 from pipx.shared_libs import DISABLE_SHARED_LIBS_AUTO_UPGRADE, SHARED_LIBS_MAX_AGE_SEC, shared_pip_cooldown
 from pipx.subprocess_runner import get_site_packages, run_subprocess
 from pipx.util import PipxError
@@ -32,6 +35,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
+    from pytest_subprocess import FakeProcess
 
 
 @pytest.mark.usefixtures("pipx_ultra_temp_env")
@@ -527,6 +531,119 @@ def test_shared_libs_will_not_use_an_outdated_pip_to_repair_itself(action: str, 
         ["-c", "from pip._internal.cli.main import main"],
         ["-I", "-m", "ensurepip", "--version"],
     ]
+
+
+@pytest.mark.parametrize(
+    ("command", "attempts"),
+    [
+        pytest.param(["runpip", "pycowsay", "list"], 0, id="runpip"),
+        pytest.param(["upgrade-all", "--skip-maintenance"], 0, id="maintenance-disabled"),
+        pytest.param(["upgrade-all"], 1, id="repair-incomplete"),
+    ],
+)
+@pytest.mark.usefixtures("app_with_outdated_shared_pip")
+def test_shared_pip_floor_error_reports_version_and_bundled_repair(
+    command: list[str],
+    attempts: int,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+    shared_python_command: str,
+) -> None:
+    runner = mocker.patch(
+        "pipx.shared_libs.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="pip 27.0\n", stderr=""),
+    )
+    capsys.readouterr()
+
+    assert run_pipx_cli(command) == 1
+
+    commands = [call.args[0][1:] for call in runner.call_args_list]
+    assert commands.count(["-m", "ensurepip", "--upgrade", "--default-pip"]) == attempts
+    assert (
+        f"Shared pip at {shared_libs.SHARED_LIBS.root} is version 24.0 and must be at least version 26.2.2. "
+        "Install an updated pip from a trusted local wheel, or select the uv backend. "
+        f"To repair it with the bundled pip, run: {shared_python_command} -I -m ensurepip --upgrade --default-pip"
+    ) in " ".join(capsys.readouterr().err.split())
+
+
+@pytest.fixture
+def shared_python_command(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("COLUMNS", "1000")
+    python = str(shared_libs.SHARED_LIBS.python_path)
+    if WINDOWS:
+        escaped = python.replace("'", "''")
+        return f"& '{escaped}'"
+    return shlex.quote(python)
+
+
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_upgrade_all_repairs_shared_pip_from_recorded_wheels(
+    tmp_path: Path, package_cache_dir: Path, fake_process: FakeProcess
+) -> None:
+    fake_process.allow_unregistered(True)
+    shutil.copy(next(package_cache_dir.glob("pycowsay-*.whl")), tmp_path)
+    shutil.copy(next(package_cache_dir.glob("pip-26.2.2-*.whl")), tmp_path)
+    args = f"--pip-args=--no-index --find-links='{tmp_path}'"
+    assert not run_pipx_cli(["install", "--backend", "pip", args, "pycowsay"])
+    assert not run_pipx_cli(["inject", "pycowsay", "colorama"])
+    old_pip = next(package_cache_dir.glob("pip-26.1.2-*.whl"))
+    subprocess.run([shared_libs.SHARED_LIBS.python_path, "-m", "pip", "install", "--no-index", old_pip], check=True)
+
+    fake_process.register(
+        [str(shared_libs.SHARED_LIBS.python_path), "-I", "-m", "ensurepip", "--version"], stdout="pip 26.1.2\n"
+    )
+    assert not run_pipx_cli(["upgrade-all", "--include-injected"])
+
+    assert [path.name for path in shared_libs.SHARED_LIBS.site_packages[0].glob("pip-*.dist-info")] == [
+        "pip-26.2.2.dist-info"
+    ]
+
+
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_upgrade_all_reports_shared_pip_floor_error_once(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
+    assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay", "--suffix=_b"])
+    assert not run_pipx_cli(["inject", "pycowsay", "colorama"])
+    app = PipxMetadata(paths.CTX.venvs / "pycowsay")
+    app.injected_packages["colorama"] = replace(app.injected_packages["colorama"], package_or_url=None)
+    app.write()
+    (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-24.0.dist-info").mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n", encoding="utf-8")
+    probe = mocker.patch(
+        "pipx.shared_libs.run_subprocess",
+        autospec=True,
+        return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="pip 25.1.1\n", stderr=""),
+    )
+    capsys.readouterr()
+
+    assert run_pipx_cli(["upgrade-all", "--include-injected", "--quiet"]) == 1
+
+    stderr: Final[str] = capsys.readouterr().err
+    assert (stderr.count("Shared pip at"), "24.0" in stderr, "colorama has corrupt" in stderr) == (1, True, True)
+    assert [call.args[0][1:] for call in probe.call_args_list] == [["-I", "-m", "ensurepip", "--version"]]
+
+
+@pytest.mark.usefixtures("app_with_outdated_shared_pip")
+def test_upgrade_all_keeps_pip_repair_output(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str], package_cache_dir: Path
+) -> None:
+    mocker.patch(
+        "pipx.shared_libs.run_subprocess",
+        autospec=True,
+        side_effect=[
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+            subprocess.CompletedProcess(args=["pip", "install"], returncode=1, stdout="", stderr="broken wheel"),
+        ],
+    )
+    capsys.readouterr()
+
+    args = f"--pip-args=--no-index --find-links='{package_cache_dir}'"
+    assert run_pipx_cli(["upgrade-all", "--output", "json", args]) == 1
+
+    assert json.loads(capsys.readouterr().out)["errors"][0]["message"].splitlines()[-1] == "broken wheel"
 
 
 @pytest.fixture
