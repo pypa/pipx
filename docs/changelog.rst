@@ -14,6 +14,31 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-6:
+
+`1.21.6 <https://github.com/pypa/pipx/tree/1.21.6>`_ - 2026-12-17
+=================================================================
+
+.. _release-1-21-6-fixed:
+
+Fixed
+-----
+
+- If pipx lacks permission to write the fallback log, ``pipx list`` and ``pipx environment`` run without a log. Other
+  commands name the path and suggest writable directories (:pr:`2783`) by :user:`2004lryan`, 2004lryan and
+  :user:`gaborbernat`.
+- Report the installed shared pip version when available and suggest a repair command when Python bundles a suitable
+  pip. ``pipx upgrade-all`` tries to repair shared pip before checking for updates and prints repeated errors once
+  (:pr:`2778`) by :user:`xixi-box` and :user:`gaborbernat`.
+- Report why ``--fetch-python`` failed instead of saying the requested version is missing when pipx cannot fetch the
+  release list or download the build (:pr:`2762`) by :user:`gaborbernat`.
+- ``pipx install`` now reports a manual page as unavailable when another environment owns the exposed link, even if both
+  environments share the same cached file (:pr:`2765`) by :user:`muradpasha2003` and :user:`gaborbernat`.
+- ``pipx manifest sync --prune`` now exits with code ``1`` and reports failed removals in JSON (:pr:`2781`) by
+  :user:`searchformyusername` and :user:`gaborbernat`.
+- ``pipx uninstall`` and ``pipx uninstall-all`` now exit with code ``1`` and report the failure when an environment
+  cannot be removed, instead of reporting it as successfully uninstalled (:pr:`2769`) by :user:`xixi-box`.
+
 .. _release-1-21-5:
 
 `1.21.5 <https://github.com/pypa/pipx/tree/1.21.5>`_ - 2026-12-15
