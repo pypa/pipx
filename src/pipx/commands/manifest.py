@@ -68,7 +68,6 @@ if TYPE_CHECKING:
     from filelock import BaseFileLock
 
     from pipx.commands.install import InstallData
-    from pipx.commands.uninstall import UninstallData
     from pipx.options import SyncOptions
     from pipx.venv import VenvContainer
 
@@ -139,12 +138,7 @@ def sync_manifest(
     ]
     succeeded = bool(synced)
     if options.prune and not errors:
-        for result in _prune_environments(
-            manifest, venv_container, options.local_bin_dir, options.local_man_dir, verbose=options.verbose
-        ):
-            messages.extend(result.messages)
-            errors.extend(result.errors)
-            succeeded |= bool(result.data.packages)
+        succeeded |= _prune_environments(manifest, venv_container, options, messages, errors)
     return OperationResult(
         command=("manifest", "sync"),
         data=ManifestData(environments=tuple(synced), locks=()),
@@ -471,19 +465,30 @@ def _install_tool(
 def _prune_environments(
     manifest: _Manifest,
     venv_container: VenvContainer,
-    local_bin_dir: Path,
-    local_man_dir: Path,
-    *,
-    verbose: bool,
-) -> list[OperationResult[UninstallData]]:
-    results: Final[list[OperationResult[UninstallData]]] = []
+    options: SyncOptions,
+    messages: list[OutputMessage],
+    errors: list[OperationError],
+) -> bool:
+    removed = False
     declared: Final[set[str]] = {tool.environment for tool in manifest.tools}
     for venv_dir in sorted(set(venv_container.iter_venv_dirs()) | missing_reinstall_venvs()):
         if canonicalize_name(venv_dir.name) in declared:
             continue
-        with venv_container.venv_lock(venv_dir):
-            results.append(uninstall(venv_dir, local_bin_dir, local_man_dir, verbose=verbose))
-    return results
+        try:
+            with venv_container.venv_lock(venv_dir):
+                result = uninstall(venv_dir, options.local_bin_dir, options.local_man_dir, verbose=options.verbose)
+        except (OSError, PipxError) as error:
+            reason = error.raw_message if isinstance(error, PipxError) else str(error)
+            message = f"Failed to remove environment {venv_dir}: {reason}"
+            errors.append(
+                OperationError(code="environment_uninstall_failed", message=message, environment=venv_dir.name)
+            )
+            messages.append(OutputMessage(text=message, stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+        else:
+            messages.extend(result.messages)
+            errors.extend(result.errors)
+            removed |= bool(result.data.packages)
+    return removed
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
