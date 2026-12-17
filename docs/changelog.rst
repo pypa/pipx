@@ -14,6 +14,20 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-21-8:
+
+`1.21.8 <https://github.com/pypa/pipx/tree/1.21.8>`_ - 2026-12-17
+=================================================================
+
+.. _release-1-21-8-fixed:
+
+Fixed
+-----
+
+- ``pipx uninstall`` warns when another environment needs a manual page or shell completion it removes. ``pipx repair``
+  restores missing pages and completions and reports names another environment owns (:pr:`2785`) by :user:`gaborbernat`.
+  (:issue:`2784`)
+
 .. _release-1-21-7:
 
 `1.21.7 <https://github.com/pypa/pipx/tree/1.21.7>`_ - 2026-12-17
