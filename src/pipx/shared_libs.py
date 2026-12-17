@@ -149,7 +149,7 @@ class _SharedLibs:
         versions: Final[list[Version]] = self._installed_pip_versions(site_packages)
         return not versions or min(versions) < Version(_PIP_FLOOR)
 
-    def _installed_pip_versions(self, site_packages: list[Path] | None = None) -> list[Version]:
+    def _installed_pip_versions(self, site_packages: list[Path] | None) -> list[Version]:
         from importlib.metadata import distributions  # ruff:ignore[import-outside-top-level]  # slows startup
 
         try:
