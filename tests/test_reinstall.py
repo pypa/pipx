@@ -1474,22 +1474,18 @@ def test_reinstall_restores_after_an_interrupt_while_the_old_venv_moves(mocker: 
         pytest.param("backup", ("install", "pycowsay"), id="install-recovers-missing"),
     ],
 )
-@pytest.mark.usefixtures("pipx_temp_env")
 def test_reinstall_recovers_injected_packages_after_killed_reinstall(
+    venv_with_pinned_injection: Path,
     pipx_session_shared_dir: Path,
     root: Path,
     tmp_path: Path,
+    *,
     phase: str,
     recovery_command: tuple[str, ...],
 ) -> None:
-    assert not run_pipx_cli(["install", "pycowsay"])
-    index_url: Final[str] = os.environ["PIP_INDEX_URL"]
-    assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"], f"--pip-args=--index-url={index_url}"])
-    assert not run_pipx_cli(["pin", "--injected-only", "pycowsay"])
-    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
     recorded: Final[dict[str, tuple[str | None, list[str], bool]]] = {
         name: (package.package_or_url, package.pip_args, package.pinned)
-        for name, package in PipxMetadata(venv_dir).injected_packages.items()
+        for name, package in PipxMetadata(venv_with_pinned_injection).injected_packages.items()
     }
 
     child_script: Final[str] = (
@@ -1542,9 +1538,18 @@ def test_reinstall_recovers_injected_packages_after_killed_reinstall(
 
     recovered: Final[dict[str, tuple[str | None, list[str], bool]]] = {
         name: (package.package_or_url, package.pip_args, package.pinned)
-        for name, package in PipxMetadata(venv_dir).injected_packages.items()
+        for name, package in PipxMetadata(venv_with_pinned_injection).injected_packages.items()
     }
     assert (recovered, list(CTX.trash.iterdir())) == (recorded, [])
+
+
+@pytest.fixture
+def venv_with_pinned_injection(installed_pycowsay: Path) -> Path:
+    # Keep the initial installs outside the recovery timeout on slow Windows runners.
+    pip_args: Final[str] = f"--pip-args=--index-url={os.environ['PIP_INDEX_URL']}"
+    assert not run_pipx_cli(["inject", installed_pycowsay.name, PKG["black"]["spec"], pip_args])
+    assert not run_pipx_cli(["pin", "--injected-only", installed_pycowsay.name])
+    return installed_pycowsay
 
 
 @pytest.fixture(
