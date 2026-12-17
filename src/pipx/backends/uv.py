@@ -19,7 +19,6 @@ __lazy_modules__ = [
     "subprocess",
     "tomllib",
     "uuid",
-    f"{__spec__.parent}._base",
 ]
 
 import logging

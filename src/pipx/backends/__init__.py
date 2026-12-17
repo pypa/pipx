@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = [f"{__spec__.parent}._base"]
-
 from ._base import KNOWN_BACKENDS, PIP, UV, Backend, OutdatedPackage
 
 __all__ = [
