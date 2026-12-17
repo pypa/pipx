@@ -645,8 +645,6 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     :param options: the options of the upgrade.
     :returns: the result listing the upgraded packages and the skipped ones.
     """
-    venv_dirs: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
-    _prepare_shared_pip_for_upgrade_all(venv_dirs, options)
     with animate("checking for updates", do_animation=not options.verbose):
         outdated: Final[OutdatedData] = inspect_outdated(
             venv_container,
@@ -665,10 +663,13 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
         for package in outdated.skipped
         if package.reason in {"editable", "non-index"}
     }
-    check_failures: Final[dict[str, list[str]]] = {}
+    check_failures: Final[dict[str, list[_FailedUpgrade]]] = {}
     for failure in outdated.failures:
-        check_failures.setdefault(failure.environment, []).append(failure.error)
+        check_failures.setdefault(failure.environment, []).append(
+            _FailedUpgrade(environment=failure.environment, error=failure.error, backend_output=failure.backend_output)
+        )
 
+    venv_dirs: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
     with expose_shared_resources_in_order(
         (reinstall_metadata(venv_dir) for venv_dir in venv_dirs), CTX.bin_dir, CTX.man_dir
     ):
@@ -741,21 +742,11 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     )
 
 
-def _prepare_shared_pip_for_upgrade_all(venv_dirs: list[Path], options: UpgradeOptions) -> None:
-    # The outdated check reads through each environment's installer_python, which enforces the shared pip floor
-    # before upgrade-all gets a chance to repair it. Repair once up front, before any environment reports the error.
-    if not SHARED_LIBS.needs_upgrade:
-        return
-    for venv_dir in venv_dirs:
-        if not venv_dir.is_dir():
-            continue
-        try:
-            venv: Final[Venv] = Venv(venv_dir, verbose=options.verbose, backend=options.backend)
-        except PipxError:
-            continue
-        if venv.uses_shared_libs:
-            venv.check_upgrade_shared_libs(verbose=options.verbose, pip_args=options.pip_args)
-            return
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedUpgrade:
+    environment: str
+    error: str
+    backend_output: str = ""
 
 
 def _upgrade_listed_venv(
@@ -764,7 +755,7 @@ def _upgrade_listed_venv(
     options: UpgradeOptions,
     *,
     candidates: set[tuple[str, str]],
-    check_failures: dict[str, list[str]],
+    check_failures: dict[str, list[_FailedUpgrade]],
 ) -> _VenvUpgrade:
     if venv_dir.name in options.skip:
         return _VenvUpgrade(skipped=(_SkippedUpgrade(environment=venv_dir.name, reason="requested"),))
@@ -786,7 +777,12 @@ def _upgrade_listed_venv(
                     skipped=(_SkippedUpgrade(environment=venv_dir.name, reason="editable"),),
                 )
             _validate_venv_for_upgrade(venv_dir, venv)
-            _raise_check_failures(venv, check_failures if checked else {})
+            if (
+                checked
+                and venv.pipx_metadata.main_package.lock_file is None
+                and (errors := check_failures.get(venv.name))
+            ):
+                return _failed_checks(venv.name, errors, messages)
             package_results: Final[tuple[_PackageUpgradeResult, ...]] = _upgrade_venv_packages(
                 venv,
                 options,
@@ -833,17 +829,20 @@ class _SkippedUpgrade:
     reason: str
 
 
-def _raise_check_failures(venv: Venv, check_failures: dict[str, list[str]]) -> None:
-    # index-check failures block an unlocked upgrade; raise so the enclosing handler records the environment
-    if venv.pipx_metadata.main_package.lock_file is None and (errors := check_failures.get(venv.name)):
-        raise PipxError("\n".join(errors), wrap_message=False)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedUpgrade:
-    environment: str
-    error: str
-    backend_output: str = ""
+def _failed_checks(name: str, errors: list[_FailedUpgrade], messages: list[OutputMessage]) -> _VenvUpgrade:
+    messages.extend(
+        OutputMessage(text=error.error, stream=OutputStream.STDERR, level=OutputLevel.ERROR) for error in errors
+    )
+    return _VenvUpgrade(
+        messages=tuple(messages),
+        failures=(
+            _FailedUpgrade(
+                environment=name,
+                error="\n".join(error.error for error in errors),
+                backend_output="\n".join(error.backend_output for error in errors if error.backend_output),
+            ),
+        ),
+    )
 
 
 def _interrupted_upgrade(venv_dir: Path) -> _VenvUpgrade:
