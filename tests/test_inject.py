@@ -1280,6 +1280,22 @@ def test_inject_leaves_a_shared_dependency_compatible(tmp_path: Path, capsys: py
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_inject_keeps_a_package_linked_into_another_environment(
+    tmp_path: Path, before_venv_subprocess: Callable[[Path, Callable[[], None]], None]
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "uv", "pycowsay"])
+    metadata: Final[Path] = next((CTX.venvs / "pycowsay").rglob("pycowsay-*.dist-info/METADATA"))
+    plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0")
+    linked: Final[Path] = tmp_path / "METADATA"
+    before_venv_subprocess(plugin, lambda: linked.hardlink_to(metadata))
+
+    assert not run_pipx_cli(["inject", "pycowsay", str(plugin)])
+
+    assert linked.samefile(metadata)
+    assert Venv(CTX.venvs / "pycowsay").has_package("plugin")
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_inject_rolls_back_a_dependency_wide_reinstall(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     tool: Final[Path] = write_wheel(tmp_path, "tool", "1.0")
     plugin: Final[Path] = write_wheel(tmp_path, "plugin", "1.0", requires=("tool",))
