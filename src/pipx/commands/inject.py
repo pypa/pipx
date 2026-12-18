@@ -7,6 +7,7 @@ from pipx.emojis import HAZARD, STARS
 __lazy_modules__ = [
     "contextlib",
     "functools",
+    "io",
     "itertools",
     "packaging.requirements",
     "packaging.utils",
@@ -34,6 +35,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
+from io import TextIOWrapper
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -191,12 +193,15 @@ def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay con
 
 def _parse_requirements(filename: str) -> Iterator[str]:
     try:
-        # The utf-8-sig decoder can discard a truncated byte order mark without reporting invalid UTF-8.
-        with Path(filename).open(encoding="utf-8") as requirements:
-            for line in chain((requirements.readline().removeprefix("\ufeff"),), requirements):
-                if spec := _REQUIREMENT_COMMENT.sub("", line).strip():
-                    yield spec
-    except (OSError, UnicodeDecodeError) as error:
+        with Path(filename).open("rb") as stream:
+            # A pipe may return just one byte. Neither UTF-16 marker can start a valid UTF-8 sequence.
+            encoding = "utf-16" if stream.peek(1).startswith((b"\xff", b"\xfe")) else "utf-8"
+            # The utf-8-sig decoder can discard a truncated byte order mark without reporting invalid UTF-8.
+            with TextIOWrapper(stream, encoding=encoding) as requirements:
+                for line in chain((requirements.readline().removeprefix("\ufeff"),), requirements):
+                    if spec := _REQUIREMENT_COMMENT.sub("", line).strip():
+                        yield spec
+    except (OSError, UnicodeError) as error:
         msg = f"Cannot read requirements file {filename}: {error}"
         # Keep the full path intact in the JSON error.
         raise PipxError(msg, wrap_message=False) from error

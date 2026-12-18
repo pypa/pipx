@@ -778,8 +778,11 @@ def test_inject_with_req_file(
 
 
 @pytest.mark.usefixtures("installed_pycowsay")
-def test_inject_req_file_with_byte_order_mark(tmp_path: Path) -> None:
-    (req_file := tmp_path / "inject-requirements.txt").write_text(f"{PKG['black']['spec']}\n", encoding="utf-8-sig")
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+def test_inject_req_file_with_byte_order_mark(tmp_path: Path, encoding: str) -> None:
+    (req_file := tmp_path / "inject-requirements.txt").write_text(
+        f"\ufeff{PKG['black']['spec']} # comment\u2028isort\r\n", encoding=encoding, newline=""
+    )
 
     assert not run_pipx_cli(["inject", "pycowsay", "--requirement", str(req_file)])
 
@@ -792,6 +795,8 @@ def test_inject_req_file_with_byte_order_mark(tmp_path: Path) -> None:
         pytest.param(lambda _: None, id="missing"),
         pytest.param(Path.mkdir, id="directory"),
         pytest.param(lambda path: path.write_bytes(b"\xe9\n"), id="not-utf-8"),
+        pytest.param(lambda path: path.write_bytes(b"\xff\xfea"), id="truncated-utf-16"),
+        pytest.param(lambda path: path.write_bytes(b"\xfea"), id="invalid-byte-order-mark"),
     ],
 )
 @pytest.mark.usefixtures("installed_pycowsay")
