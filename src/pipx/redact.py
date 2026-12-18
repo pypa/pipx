@@ -72,7 +72,7 @@ def redact_url_credentials(text: str) -> str:
     """Mask the credentials in the URLs of a text.
 
     :param text: the text that may hold URLs.
-    :returns: the text with URL credentials and sensitive query values masked.
+    :returns: the text with URL credentials and sensitive query and fragment values masked.
     """
     fragments: Final[list[str]] = []
     start = 0
@@ -120,31 +120,19 @@ def _redact_query_urls(match: re.Match[str]) -> str:
 def _redact_query_word(word: str) -> str:
     if (scheme := _URL_START.search(word)) is None:
         return word
-    url, fragment_separator, fragment = word[scheme.end() :].partition("#")
-    before_query, query_separator, query = url.partition("?")
-    if not query_separator and not fragment_separator:
-        return word
-    # A trailing comma or closing quote belongs to the surrounding text, not to
-    # the last field of the query or fragment.
-    tail: Final[str] = fragment if fragment_separator else query
-    trailing_comma: Final[str] = "," if tail.endswith(",") else ""
+    trailing_comma: Final[str] = "," if word.endswith(",") else ""
     opening: Final[str] = word[scheme.start() - 1 : scheme.start()]
     closing_quote: Final[str] = (
-        opening if opening in {"'", '"'} and tail.removesuffix(trailing_comma).endswith(opening) else ""
+        opening if opening in {"'", '"'} and word.removesuffix(trailing_comma).endswith(opening) else ""
     )
     suffix: Final[str] = f"{closing_quote}{trailing_comma}"
+    url, fragment_separator, fragment = word[scheme.end() :].removesuffix(suffix).partition("#")
+    before_query, query_separator, query = url.partition("?")
+    if query_separator:
+        query = _redact_fields(query)
     if fragment_separator:
-        fragment = fragment.removesuffix(suffix)
-    else:
-        query = query.removesuffix(suffix)
-    masked_query: Final[str] = _redact_fields(query) if query_separator else ""
-    # Secrets also travel in the fragment, as in an OAuth access_token, while
-    # ordinary fragments such as an egg name or a hash carry no secret keys.
-    masked_fragment: Final[str] = _redact_fields(fragment) if fragment_separator else ""
-    return (
-        f"{word[: scheme.end()]}{before_query}{query_separator}{masked_query}"
-        f"{fragment_separator}{masked_fragment}{suffix}"
-    )
+        fragment = _redact_fields(fragment)
+    return f"{word[: scheme.end()]}{before_query}{query_separator}{query}{fragment_separator}{fragment}{suffix}"
 
 
 def _redact_fields(text: str) -> str:
