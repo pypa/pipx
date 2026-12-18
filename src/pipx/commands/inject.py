@@ -7,7 +7,6 @@ from pipx.emojis import HAZARD, STARS
 __lazy_modules__ = [
     "contextlib",
     "functools",
-    "itertools",
     "packaging.requirements",
     "packaging.utils",
     "pathlib",
@@ -34,7 +33,6 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
-from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 from urllib.parse import unquote, urlsplit
@@ -191,11 +189,17 @@ def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay con
 
 def _parse_requirements(filename: str) -> Iterator[str]:
     try:
-        # The utf-8-sig decoder can discard a truncated byte order mark without reporting invalid UTF-8.
-        with Path(filename).open(encoding="utf-8") as requirements:
-            for line in chain((requirements.readline().removeprefix("\ufeff"),), requirements):
-                if spec := _REQUIREMENT_COMMENT.sub("", line).strip():
-                    yield spec
+        data = Path(filename).read_bytes()
+        # pip sniffs UTF-16 byte order marks, which Windows PowerShell 5.1 writes for `>` redirection. Decoding with
+        # utf-8-sig would discard a truncated UTF-8 byte order mark without reporting invalid UTF-8, so strip it here.
+        text = (
+            data.decode("utf-16")
+            if data.startswith((b"\xff\xfe", b"\xfe\xff"))
+            else data.decode("utf-8").removeprefix("\ufeff")
+        )
+        for line in text.splitlines():
+            if spec := _REQUIREMENT_COMMENT.sub("", line).strip():
+                yield spec
     except (OSError, UnicodeDecodeError) as error:
         msg = f"Cannot read requirements file {filename}: {error}"
         # Keep the full path intact in the JSON error.

@@ -786,6 +786,25 @@ def test_inject_req_file_with_byte_order_mark(tmp_path: Path) -> None:
     assert list(PipxMetadata(CTX.venvs / "pycowsay").injected_packages) == ["black"]
 
 
+@pytest.mark.usefixtures("installed_pycowsay")
+@pytest.mark.parametrize(
+    ("encoding", "prefix"),
+    [
+        pytest.param("utf-16", "", id="utf-16"),
+        pytest.param("utf-16-le", "\ufeff", id="utf-16-le-bom"),
+        pytest.param("utf-16-be", "\ufeff", id="utf-16-be-bom"),
+    ],
+)
+def test_inject_req_file_with_utf16_byte_order_mark(tmp_path: Path, encoding: str, prefix: str) -> None:
+    (req_file := tmp_path / "inject-requirements.txt").write_text(
+        f"{prefix}{PKG['black']['spec']}\n", encoding=encoding, newline=""
+    )
+
+    assert not run_pipx_cli(["inject", "pycowsay", "--requirement", str(req_file)])
+
+    assert list(PipxMetadata(CTX.venvs / "pycowsay").injected_packages) == ["black"]
+
+
 @pytest.mark.parametrize(
     "create",
     [
