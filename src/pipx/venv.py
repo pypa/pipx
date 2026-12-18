@@ -1299,9 +1299,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 continue
             try:
                 status = (directory / "METADATA").stat()
+                # Another uv install can change METADATA's ctime by hard-linking it from the same cache.
+                directory_ctime = directory.stat().st_ctime_ns
             except OSError:
                 continue
-            records[directory] = (status.st_ino, status.st_mtime_ns, status.st_ctime_ns)
+            records[directory] = (status.st_ino, status.st_mtime_ns, directory_ctime)
         return records
 
     def _refresh_runpip_records(
