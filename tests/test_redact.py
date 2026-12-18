@@ -21,6 +21,22 @@ from pipx.redact import redact_url_credentials
         pytest.param("https://host?x=a@b", "https://host?x=a@b", id="at-in-query"),
         pytest.param("https://host#egg=x@1", "https://host#egg=x@1", id="at-in-fragment"),
         pytest.param(
+            "https://host/callback#access_token=placeholder&token_type=bearer",
+            "https://host/callback#access_token=****&token_type=bearer",
+            id="fragment-token",
+        ),
+        pytest.param("https://host/pkg#sha256=abc123", "https://host/pkg#sha256=abc123", id="fragment-hash"),
+        pytest.param(
+            "'https://host/pkg#token=one', https://host/pkg#sha256=abc123",
+            "'https://host/pkg#token=****', https://host/pkg#sha256=abc123",
+            id="quoted-fragment-before-comma",
+        ),
+        pytest.param(
+            "https://host/simple?token=one#access_token=two",
+            "https://host/simple?token=****#access_token=****",
+            id="query-and-fragment-tokens",
+        ),
+        pytest.param(
             "https://host/simple?name=example&private_token=placeholder&sort=asc#section",
             "https://host/simple?name=example&private_token=****&sort=asc#section",
             id="query-token",

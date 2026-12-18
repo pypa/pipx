@@ -72,7 +72,7 @@ def redact_url_credentials(text: str) -> str:
     """Mask the credentials in the URLs of a text.
 
     :param text: the text that may hold URLs.
-    :returns: the text with URL credentials and sensitive query values masked.
+    :returns: the text with URL credentials and sensitive query and fragment values masked.
     """
     fragments: Final[list[str]] = []
     start = 0
@@ -105,7 +105,7 @@ def _redact_userinfo(text: str) -> str:
 
 def _redact_query_urls(match: re.Match[str]) -> str:
     word: Final[str] = match[0]
-    if "?" not in word:
+    if "?" not in word and "#" not in word:
         return word
     fragments: Final[list[str]] = []
     start = 0
@@ -120,16 +120,23 @@ def _redact_query_urls(match: re.Match[str]) -> str:
 def _redact_query_word(word: str) -> str:
     if (scheme := _URL_START.search(word)) is None:
         return word
-    url, fragment_separator, fragment = word[scheme.end() :].partition("#")
-    before_query, query_separator, query = url.partition("?")
-    if not query_separator:
-        return word
-    trailing_comma: Final[str] = "," if query.endswith(",") else ""
-    query = query.removesuffix(trailing_comma)
+    trailing_comma: Final[str] = "," if word.endswith(",") else ""
     opening: Final[str] = word[scheme.start() - 1 : scheme.start()]
-    closing_quote: Final[str] = opening if opening in {"'", '"'} and query.endswith(opening) else ""
-    masked: Final[str] = "&".join(_redact_query_field(field) for field in query.removesuffix(closing_quote).split("&"))
-    return f"{word[: scheme.end()]}{before_query}?{masked}{closing_quote}{trailing_comma}{fragment_separator}{fragment}"
+    closing_quote: Final[str] = (
+        opening if opening in {"'", '"'} and word.removesuffix(trailing_comma).endswith(opening) else ""
+    )
+    suffix: Final[str] = f"{closing_quote}{trailing_comma}"
+    url, fragment_separator, fragment = word[scheme.end() :].removesuffix(suffix).partition("#")
+    before_query, query_separator, query = url.partition("?")
+    if query_separator:
+        query = _redact_fields(query)
+    if fragment_separator:
+        fragment = _redact_fields(fragment)
+    return f"{word[: scheme.end()]}{before_query}{query_separator}{query}{fragment_separator}{fragment}{suffix}"
+
+
+def _redact_fields(text: str) -> str:
+    return "&".join(_redact_query_field(field) for field in text.split("&"))
 
 
 def _redact_query_field(field: str) -> str:
