@@ -20,14 +20,19 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
 def rmdir_via_trash(path: Path) -> None:
-    """Remove a directory by moving it to the trash, or by deleting it when the move fails.
+    """Remove a directory by moving it to the trash; when the move is not possible, leave it whole.
 
     :param path: the directory to remove.
     """
     # a removal killed halfway leaves the directory whole or gone from its parent, never partly deleted in place
     try:
         path.rename(trash := _get_trash_file(path))
+    except PermissionError as error:
+        # Windows holds a handle on a running file, which blocks both the move and a complete deletion, so
+        # deleting in place would leave the environment torn down halfway; leave it whole for the caller to report
+        _LOGGER.warning("Failed to move %s to the trash; remove it by hand (%s).", path, error)
     except OSError:
+        # the move failed for another reason, such as a cross-device link, where deleting in place is safe
         rmdir(path)
     else:
         rmdir(trash)

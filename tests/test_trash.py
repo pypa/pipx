@@ -47,6 +47,26 @@ def test_rmdir_with_safe_rm_is_non_fatal_when_move_fails(
     assert f"Failed to move {path} to the trash" in caplog.text
 
 
+def test_rmdir_via_trash_leaves_the_directory_whole_when_windows_locks_a_file(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    (path := tmp_path / "venv").mkdir()
+    (path / "pipx_metadata.json").write_text("{}", encoding="utf-8")
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=PermissionError("locked directory"))
+    monkeypatch.setattr(type(CTX), "trash", property(lambda _self: tmp_path / "trash"))
+
+    with caplog.at_level(logging.WARNING, logger="pipx.trash"):
+        rmdir_via_trash(path)
+
+    assert path.is_dir()
+    assert (path / "pipx_metadata.json").exists()
+    assert f"Failed to move {path} to the trash" in caplog.text
+
+
+
 def test_rmdir_via_trash_removes_in_place_when_the_move_fails(
     monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
