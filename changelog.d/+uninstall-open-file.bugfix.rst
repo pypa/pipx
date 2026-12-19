@@ -1,1 +1,1 @@
-Keep an environment whole when its uninstall fails because a file inside it is open on Windows, instead of removing it halfway.
+Preserve the environment metadata when a locked file on Windows prevents ``pipx uninstall`` from moving the environment to the trash.

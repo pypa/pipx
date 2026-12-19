@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-__lazy_modules__ = ["pathlib", "pipx.paths", "random", "shutil", "string"]
+__lazy_modules__ = ["pathlib", "pipx.constants", "pipx.paths", "random", "shutil", "string"]
 
 import logging
 import random
@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from pipx.constants import WINDOWS
 from pipx.paths import CTX
 
 if TYPE_CHECKING:
@@ -20,19 +21,22 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
 def rmdir_via_trash(path: Path) -> None:
-    """Remove a directory by moving it to the trash; when the move is not possible, leave it whole.
+    """Move a directory to the trash before deleting it when possible.
 
     :param path: the directory to remove.
     """
-    # a removal killed halfway leaves the directory whole or gone from its parent, never partly deleted in place
     try:
-        path.rename(trash := _get_trash_file(path))
-    except PermissionError as error:
-        # Windows holds a handle on a running file, which blocks both the move and a complete deletion, so
-        # deleting in place would leave the environment torn down halfway; leave it whole for the caller to report
-        _LOGGER.warning("Failed to move %s to the trash; remove it by hand (%s).", path, error)
+        trash = _get_trash_file(path)
     except OSError:
-        # the move failed for another reason, such as a cross-device link, where deleting in place is safe
+        rmdir(path)
+        return
+    try:
+        path.rename(trash)
+    except OSError as error:
+        # Deleting in place would lose pipx_metadata.json while Windows keeps the locked file.
+        if WINDOWS and isinstance(error, PermissionError):
+            _LOGGER.warning("Failed to move %s to the trash; remove it by hand (%s).", path, error)
+            return
         rmdir(path)
     else:
         rmdir(trash)
