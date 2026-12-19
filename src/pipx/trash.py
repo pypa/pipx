@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-__lazy_modules__ = ["pathlib", "pipx.constants", "pipx.paths", "random", "shutil", "string"]
+__lazy_modules__ = ["pathlib", "pipx.paths", "random", "shutil", "string"]
 
 import logging
 import random
