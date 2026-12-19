@@ -215,7 +215,7 @@ def test_early_python_311_rejects_unsafe_archive(
     published_darwin_release: tuple[Path, Callable[[bytes], MockType]],
     unsafe: tuple[str, bytes, str],
 ) -> None:
-    monkeypatch.delattr(tarfile, "data_filter")
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
     archive: Final[io.BytesIO] = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as python_tar:
         python_tar.addfile(tarfile.TarInfo("python/bin/python3"), io.BytesIO())
@@ -1669,7 +1669,7 @@ def test_early_python_311_allows_dot_directory(
     archive: Final[io.BytesIO] = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as python_tar:
         _add_links(python_tar, [(".", tarfile.DIRTYPE, "")])
-        python_tar.addfile(tarfile.TarInfo("python/bin/python3"), io.BytesIO())
+        python_tar.addfile(tarfile.TarInfo("/".join(("python", *_STANDALONE_EXECUTABLE))), io.BytesIO())
     published_darwin_release[1](archive.getvalue())
 
     assert Path(standalone_python.download_python_build_standalone("3.99")).is_file()
