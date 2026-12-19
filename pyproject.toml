@@ -126,20 +126,20 @@ man = [
 ]
 release = [
   "prek>=0.5",
-  "release-creator>=4.4.1",
+  "release-creator>=4.4.2",
   "towncrier>=26.9",
   "uv>=0.12.22",
 ]
 release-news = [
-  "release-creator>=4.4.1",
+  "release-creator>=4.4.2",
   "towncrier>=26.9",
 ]
 release-notes = [
-  "release-creator>=4.4.1",
+  "release-creator>=4.4.2",
 ]
 release-prepare = [
   "prek>=0.5",
-  "release-creator>=4.4.1",
+  "release-creator>=4.4.2",
   "towncrier>=26.9",
 ]
 zipapp = [
@@ -303,8 +303,8 @@ uploaded-prior-to = "P7D"
 packages.python-sbom.uploaded-prior-to = 2026-12-14T23:04:06Z
 # expires 2026-12-29
 packages.python-sbom-backend.uploaded-prior-to = 2026-12-14T23:46:04Z
-# expires 2026-12-29
-packages.release-creator.uploaded-prior-to = 2026-12-14T03:33:00Z
+# expires 2026-12-26
+packages.release-creator.uploaded-prior-to = 2026-12-19T15:33:00Z
 decision-order = "stable"
 constraints = [ "pytest-timeout!=2.5.0" ]
 matrix.python = ">=3.15,<3.16"
