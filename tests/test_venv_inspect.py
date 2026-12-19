@@ -600,3 +600,48 @@ def test_inspect_venv_ignores_resources_that_name_no_file(root_package_venv: Pat
         [Path("man1/app")],
         [Path("bash-completion/completions/app")],
     )
+
+
+def test_inspect_venv_ignores_empty_and_dot_record_paths(root_package_venv: Path) -> None:
+    _write_root_metadata(root_package_venv, {"RECORD": ",,\n.,,\n../../bin/app,,\n"})
+    (root_package_venv / "bin" / "app").touch()
+
+    assert _inspect_root_package(root_package_venv).resources.apps == ["app"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [pytest.param("[]", id="list"), pytest.param("null", id="null"), pytest.param('"text"', id="string")],
+)
+def test_inspect_venv_ignores_non_object_direct_url(root_package_venv: Path, payload: str) -> None:
+    _write_root_metadata(root_package_venv, {"direct_url.json": payload})
+
+    assert _inspect_root_package(root_package_venv).resources.man_pages == []
+
+
+@pytest.mark.parametrize("host", [pytest.param("localhost", id="lowercase"), pytest.param("LOCALHOST", id="uppercase")])
+def test_inspect_venv_finds_editable_man_pages_from_localhost_file_uri(
+    root_package_venv: Path, editable_project: Path, host: str
+) -> None:
+    localhost_uri: Final[str] = editable_project.as_uri().replace("file://", f"file://{host}", 1)
+    _write_root_metadata(
+        root_package_venv, {"direct_url.json": json.dumps({"url": localhost_uri, "dir_info": {"editable": True}})}
+    )
+
+    assert _inspect_editable_man_pages(editable_project, "man/inside.1") == [str(Path("man1") / "inside.1")]
+
+
+@pytest.mark.parametrize(
+    "pyproject",
+    [
+        pytest.param("tool = true\n", id="non-table-tool"),
+        pytest.param('[tool]\nsetuptools = "none"\n', id="non-table-setuptools"),
+    ],
+)
+def test_inspect_venv_ignores_non_table_pyproject_sections(editable_project: Path, pyproject: str) -> None:
+    (editable_project / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    (editable_project / "setup.py").write_text(
+        'setup(data_files=[("share/man/man1", ["man/inside.1"])])\n', encoding="utf-8"
+    )
+
+    assert _man_pages_of_project(editable_project) == [str(Path("man1") / "inside.1")]

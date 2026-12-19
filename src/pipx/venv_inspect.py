@@ -405,7 +405,7 @@ def _get_resources_from_dist_files(dist: metadata.Distribution, bin_path: Path, 
     # setup.py "scripts" (awscli ships its commands that way) appear here
     for path in dist.files or []:
         # apps and man pages sit above the distribution root (venv/bin, venv/Scripts), and skipping the rest is fast
-        if Path(path).parts[0] != ".." or not is_file_name(path.name):
+        if not (parts := Path(path).parts) or parts[0] != ".." or not is_file_name(path.name):
             continue
 
         dist_file_path: Final[Path] = Path(str(dist.locate_file(path)))
@@ -506,11 +506,15 @@ def _get_editable_project_root(dist: metadata.Distribution) -> Path | None:
     if not (direct_url := dist.read_text("direct_url.json")):
         return None
     try:
-        data: Final[dict[str, JsonValue]] = json.loads(direct_url)
+        data: Final[JsonValue] = json.loads(direct_url)
     except json.JSONDecodeError:
         return None
 
-    if not isinstance(dir_info := data.get("dir_info", {}), dict) or not dir_info.get("editable"):
+    if (
+        not isinstance(data, dict)
+        or not isinstance(dir_info := data.get("dir_info", {}), dict)
+        or not dir_info.get("editable")
+    ):
         return None
 
     if not isinstance(url := data.get("url"), str):
@@ -520,7 +524,12 @@ def _get_editable_project_root(dist: metadata.Distribution) -> Path | None:
 
     from urllib.request import url2pathname  # ruff:ignore[import-outside-top-level]  # pulls in http.client, slows startup
 
-    return Path(url2pathname(f"//{parsed_url.netloc}{parsed_url.path}" if parsed_url.netloc else parsed_url.path))
+    file_path: Final[str] = (
+        f"//{parsed_url.netloc}{parsed_url.path}"
+        if parsed_url.netloc and parsed_url.netloc.lower() != "localhost"
+        else parsed_url.path
+    )
+    return Path(url2pathname(file_path))
 
 
 def _iter_editable_project_data_files(project_root: Path) -> Iterator[tuple[str, list[str]]]:
@@ -536,7 +545,11 @@ def _iter_pyproject_data_files(project_root: Path) -> Iterator[tuple[str, list[s
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return
 
-    yield from _iter_normalized_data_files(pyproject_data.get("tool", {}).get("setuptools", {}).get("data-files", {}))
+    if not isinstance(tool := pyproject_data.get("tool"), dict) or not isinstance(
+        setuptools := tool.get("setuptools"), dict
+    ):
+        return
+    yield from _iter_normalized_data_files(setuptools.get("data-files", {}))
 
 
 def _iter_normalized_data_files(data_files: JsonValue) -> Iterator[tuple[str, list[str]]]:
