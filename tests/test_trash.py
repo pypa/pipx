@@ -54,7 +54,7 @@ def test_rmdir_via_trash_preserves_metadata_on_permission_error(
     mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr("pipx.trash.WINDOWS", True)
+    monkeypatch.setattr("sys.platform", "win32")
     (path := tmp_path / "venv").mkdir()
     (path / "pipx_metadata.json").write_text("{}", encoding="utf-8")
     mocker.patch.object(Path, "rename", autospec=True, side_effect=PermissionError("locked directory"))
@@ -68,16 +68,16 @@ def test_rmdir_via_trash_preserves_metadata_on_permission_error(
 
 
 @pytest.mark.parametrize(
-    ("windows", "error"),
+    ("platform", "error"),
     [
-        pytest.param(False, PermissionError(), id="unix-permission"),
-        pytest.param(True, OSError("cross-device link"), id="cross-device"),
+        pytest.param("linux", PermissionError(), id="unix-permission"),
+        pytest.param("win32", OSError("cross-device link"), id="cross-device"),
     ],
 )
 def test_rmdir_via_trash_removes_in_place_when_the_move_fails(
-    windows: bool, error: OSError, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+    platform: str, error: OSError, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr("pipx.trash.WINDOWS", windows)
+    monkeypatch.setattr("sys.platform", platform)
     (path := tmp_path / "venv").mkdir()
     mocker.patch.object(Path, "rename", autospec=True, side_effect=error)
     monkeypatch.setattr(type(CTX), "trash", property(lambda _self: tmp_path / "trash"))
@@ -91,7 +91,7 @@ def test_rmdir_via_trash_removes_in_place_when_trash_creation_fails(
     monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
     (path := tmp_path / "venv").mkdir()
-    monkeypatch.setattr("pipx.trash.WINDOWS", True)
+    monkeypatch.setattr("sys.platform", "win32")
     mocker.patch.object(Path, "mkdir", autospec=True, side_effect=PermissionError("read-only trash"))
 
     rmdir_via_trash(path)

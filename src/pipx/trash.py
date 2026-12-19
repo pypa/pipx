@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from pipx.constants import WINDOWS
 from pipx.paths import CTX
 
 if TYPE_CHECKING:
@@ -34,7 +33,7 @@ def rmdir_via_trash(path: Path) -> None:
         path.rename(trash)
     except OSError as error:
         # Deleting in place would lose pipx_metadata.json while Windows keeps the locked file.
-        if WINDOWS and isinstance(error, PermissionError):
+        if sys.platform == "win32" and isinstance(error, PermissionError):
             _LOGGER.warning("Failed to move %s to the trash; remove it by hand (%s).", path, error)
             return
         rmdir(path)
