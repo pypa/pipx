@@ -49,6 +49,14 @@ if TYPE_CHECKING:
     from pipx.result import JsonValue
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
+_INDEX_URL_OPTIONS: Final[frozenset[str]] = frozenset({
+    "--index",
+    "--default-index",
+    "--index-url",
+    "--pypi-url",
+    "--extra-index-url",
+    "-i",
+})
 _INDEX_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]+")
 _NSSWITCH_ENTRY: Final[re.Pattern[str]] = re.compile(
     r"""
@@ -546,8 +554,7 @@ def _absolute_paths(  # simplint: ignore[definition-before-use]  # shared index 
         )
         if argument.name in _PIP_PATH_OPTIONS and argument.value is not None and argument.value.strip()
         else replace(argument, value=absolute_indexes(argument.name, argument.value))
-        if argument.name in {"--index", "--default-index", "--index-url", "--pypi-url", "--extra-index-url", "-i"}
-        and argument.value is not None
+        if argument.name in _INDEX_URL_OPTIONS and argument.value is not None
         else argument
         for argument in arguments
     ]
@@ -2067,6 +2074,17 @@ def _split_index_options(
     return index_args, [*other_args, *replacement_index, *operands]
 
 
+def index_url_options(pip_args: list[str]) -> Iterator[tuple[str, str]]:
+    """Yield index options with their supplied values.
+
+    :param pip_args: the installer arguments.
+    :yields: each index option and its URL, including empty strings.
+    """
+    for argument in _parse_install_args(pip_args)[0]:
+        if argument.name in _INDEX_URL_OPTIONS and argument.value is not None:
+            yield argument.name, argument.value
+
+
 def changeable_advice(location: Path) -> str:
     """Suggest how to make a path pass the pipx trust check.
 
@@ -2366,6 +2384,7 @@ __all__ = [
     "find_links_locations",
     "fix_package_name",
     "get_extras",
+    "index_url_options",
     "install_specs",
     "installer_source_environment",
     "installs_editable",

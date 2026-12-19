@@ -1,1 +1,1 @@
-Validate ``--pypi-url`` and short ``-i`` option spellings in empty index checks, and stop scanning after ``--``.
+Reject empty index URLs passed through ``--pypi-url`` or short forms like ``-qi``. Ignore index options after ``--``.

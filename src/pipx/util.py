@@ -17,7 +17,7 @@ from pipx.redact import redact_url_credentials
 from pipx.wrap import pipx_wrap, unwrapped
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Sequence
 
     from filelock import BaseFileLock
 
@@ -263,44 +263,17 @@ def reject_empty_index(pip_args: Sequence[str]) -> None:
     :param pip_args: the arguments to check.
     :raises PipxError: when an index option has an empty value.
     """
-    # an empty value usually comes from an unset variable, as in --index-url "$INDEX_URL", and uv reads it as the
-    # default index
-    long_options: Final[frozenset[str]] = frozenset({
-        "--default-index",
-        "--extra-index-url",
-        "--index",
-        "--index-url",
-        "--pypi-url",
-    })
-    arguments: Final[Iterator[str]] = iter(pip_args)
-    for argument in arguments:
-        if argument == "--":
-            break
-        if argument.startswith("--"):
-            option, separator, value = argument.partition("=")
-            if option not in long_options:
-                continue
-            resolved: str | None = value if separator else next(arguments, None)
-        elif argument.startswith("-") and argument != "-":
-            option = "-i"
-            resolved = _short_index_value(argument, arguments)
-        else:
-            continue
-        if resolved is not None and not resolved.strip():
+    if not pip_args:
+        return
+    from pipx.package_specifier import (  # ruff:ignore[import-outside-top-level]  # imports PipxError from here
+        index_url_options,
+    )
+
+    # uv treats an empty index as the default, which can send a private package request to PyPI.
+    for option, value in index_url_options(list(pip_args)):
+        if not value.strip():
             msg = f"{option} is empty; pass the index URL or leave the option out"
             raise PipxError(msg)
-
-
-def _short_index_value(argument: str, arguments: Iterator[str]) -> str | None:
-    for index, letter in enumerate(argument[1:], start=1):
-        if letter in "hnqvIUV":
-            continue
-        if letter != "i":
-            break
-        if attached := argument[index + 1 :]:
-            return attached.removeprefix("=")
-        return next(arguments, None)
-    return None
 
 
 def cli_operand_path(path: Path) -> str:

@@ -469,6 +469,13 @@ def test_get_pip_args_rejects_empty_index_url(index_url: str) -> None:
         pytest.param("--default-index=", "--default-index", id="default-index"),
         pytest.param("--index=", "--index", id="index"),
         pytest.param("--pre --extra-index-url=", "--extra-index-url", id="extra-index-url"),
+        pytest.param("--log -- --index-url=", "--index-url", id="separator-as-log-name"),
+        pytest.param("--pypi-url ''", "--pypi-url", id="pypi-url-separate"),
+        pytest.param("--pypi-url='   '", "--pypi-url", id="pypi-url-equals"),
+        pytest.param("-i'   '", "-i", id="short-attached-whitespace"),
+        pytest.param("-qi ''", "-i", id="clustered-short-separate"),
+        pytest.param("-qi=", "-i", id="clustered-short-equals"),
+        pytest.param("-qi'   '", "-i", id="clustered-short-whitespace"),
     ],
 )
 def test_get_pip_args_rejects_empty_index_in_pip_args(pip_args: str, option: str) -> None:
@@ -494,6 +501,11 @@ def test_get_pip_args_rejects_empty_path(pip_args: str, option: str) -> None:
     [
         pytest.param("--index-url", id="missing-value"),
         pytest.param("-ihttps://example.com/simple", id="short-joined"),
+        pytest.param("--config-settings --pypi-url=", id="config-setting"),
+        pytest.param("-- --index-url= -i=", id="after-separator"),
+        pytest.param("-f/tmp/index", id="other-short-option-containing-i"),
+        pytest.param("-qi https://example.com/simple", id="clustered-short-valid"),
+        pytest.param("--pypi-url https://example.com/simple", id="pypi-url-valid"),
         pytest.param("--index-url https://example.com/simple", id="separate"),
     ],
 )

@@ -57,10 +57,12 @@ Under the `uv <https://github.com/astral-sh/uv>`__ backend, pipx passes ``--inde
 set through ``UV_DEFAULT_INDEX`` or a ``default = true`` ``[[index]]`` entry. uv still searches indexes added through
 ``UV_INDEX`` or other ``[[index]]`` entries before it, as it does for its own ``--default-index``.
 
-pipx refuses an empty or whitespace-only index URL before it creates an environment, whether it comes from
-``--index-url`` (``-i``) or from ``--index-url``, ``-i``, ``--extra-index-url``, ``--default-index`` or ``--index``
-inside ``--pip-args``. An empty value usually means an unset variable, as in ``--index-url "$INDEX_URL"``, and uv reads
-it as the default index, so the package would come from `PyPI <https://pypi.org/>`__ instead of your index. Under the uv backend pipx also
+pipx refuses an empty or whitespace-only index URL before it creates an environment. This applies to
+``--index-url`` (``-i``) and to index options inside ``--pip-args`` before the ``--`` separator, including
+``--index-url``, ``--pypi-url``, ``-i`` (including ``-qi``), ``--extra-index-url``, ``--default-index`` and ``--index``.
+
+An empty value usually means an unset variable, as in ``--index-url "$INDEX_URL"``. uv reads it as the default index,
+so the package would come from `PyPI <https://pypi.org/>`__ instead of your index. With uv, pipx also
 refuses an empty index recorded by an earlier install when ``upgrade``, ``reinstall`` or ``install-all`` replays it:
 
 .. code-block:: console
