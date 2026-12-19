@@ -148,7 +148,7 @@ def _uv_requirement(spec: str, *, tool: bool = False) -> str:
         normalized: Final[str] = f"{name.strip()} @ {url.scheme}{reference[len(url.scheme) :]}"
         if url.scheme in {"file", "git+file", "hg+file", "bzr+file", "svn+file"}:
             if (
-                url.netloc in {"", "localhost"}
+                url.netloc.lower() in {"", "localhost"}
                 and url.path.startswith("/")
                 and (os.name != "nt" or Path(urllib.parse.unquote(url.path).removeprefix("/")).is_absolute())
             ):
@@ -256,9 +256,14 @@ def _next_pip_arg(flag: str, iterator: Iterator[str]) -> str:
 
 
 def _update_format_control(flag: str, value: str, target: set[str], other: set[str]) -> None:
-    if value.startswith("-") or not all(packages := value.split(",")):
+    try:
+        packages = [
+            package if package in {":all:", ":none:"} else canonicalize_name(package, validate=True)
+            for package in value.split(",")
+        ]
+    except InvalidName as error:
         msg = f"Invalid value for {flag!r} in --pip-args: {redact_url_credentials(value)!r}."
-        raise PipxError(msg)
+        raise PipxError(msg) from error
     # The last :all: erases everything before it, including the opposite restriction.
     if (last_all := max((index for index, package in enumerate(packages) if package == ":all:"), default=-1)) >= 0:
         target.clear()
@@ -271,9 +276,8 @@ def _update_format_control(flag: str, value: str, target: set[str], other: set[s
         if package == ":none:":
             target.clear()
         else:
-            name = canonicalize_name(package)
-            other.discard(name)
-            target.add(name)
+            other.discard(package)
+            target.add(package)
 
 
 def run_script_via_uv_run(

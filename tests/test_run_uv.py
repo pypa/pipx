@@ -298,6 +298,17 @@ def test_run_via_uv_tool_run_preserves_explicit_source(exec_mock: MockType, spec
 
 
 @pytest.mark.usefixtures("fake_uv")
+def test_run_via_uv_tool_run_accepts_uppercase_localhost_file_url(exec_mock: MockType, tmp_path: Path) -> None:
+    wheel_uri: Final[str] = (tmp_path / "tool-1.0-py3-none-any.whl").as_uri().replace("file://", "file://LOCALHOST", 1)
+    spec: Final[str] = f"tool @ {wheel_uri}"
+
+    with pytest.raises(RuntimeError, match="exec"):
+        run_via_uv_tool_run("tool", spec, _RUN_OPTIONS)
+
+    assert exec_mock.call_args.args[0][3:5] == ["--from", spec]
+
+
+@pytest.mark.usefixtures("fake_uv")
 def test_run_script_via_uv_run_rejects_schemeless_with(exec_mock: MockType, script_run: partial[NoReturn]) -> None:
     with pytest.raises(PipxError, match=r"Expected an absolute URL"):
         script_run(replace(_RUN_OPTIONS, dependencies=["helper@stable"]))
@@ -399,6 +410,10 @@ def test_uv_receives_one_local_source(
             "Invalid value for '--only-binary'",
             id="option-as-value-before-reset",
         ),
+        pytest.param(["--no-binary", "foo,--evil"], "Invalid value for '--no-binary'", id="option-after-comma"),
+        pytest.param(["--only-binary", "foo,-q"], "Invalid value for '--only-binary'", id="short-option-after-comma"),
+        pytest.param(["--no-binary", ":all:,--evil"], "Invalid value for '--no-binary'", id="option-after-all"),
+        pytest.param(["--no-binary", "foo,bad name"], "Invalid value for '--no-binary'", id="invalid-name-after-comma"),
         pytest.param(["--index-url"], "Missing value", id="missing-value"),
         pytest.param(["--find-links", "--no-index"], "Missing value for '--find-links'", id="source-missing-value"),
         pytest.param(["--trusted-host", "-q"], "Missing value for '--trusted-host'", id="host-missing-value"),
