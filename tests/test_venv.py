@@ -17,6 +17,7 @@ import pytest
 from harness import LEGACY_MAIN_PACKAGE, ONLY_LINUX, SKIP_IF_WINDOWS, CurrentMetadata, own_primary_group, run_pipx_cli
 from package_info import PKG
 from pipx.backends import UV, Backend
+from pipx.constants import PIPX_SHARED_PTH
 from pipx.options import BackendOptions, ExposureOptions
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
@@ -634,3 +635,50 @@ def test_install_locked_package_drops_editable_with_value(mocker: MockerFixture,
         )
 
     assert backend.install_lock.call_args.kwargs["pip_args"] == []
+
+
+def test_installed_distribution_names_parses_shared_pth_entries(
+    venv_with_site_packages: _SitePackagesVenv, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    venv, (purelib_demo, _), _ = venv_with_site_packages
+    purelib: Final[Path] = purelib_demo.parent
+    (cwd_dir := tmp_path / "cwd").mkdir()
+    (cwd_dir / "stray-1.0.dist-info").mkdir()
+    monkeypatch.chdir(cwd_dir)
+
+    (relative_shared := venv.root / "shared-site").mkdir()
+    (relative_shared / "shared_pkg-1.0.dist-info").mkdir()
+    (purelib / PIPX_SHARED_PTH).write_text("\n   \n# comment\nimport os\n../shared-site   \n", encoding="utf-8")
+
+    assert venv.installed_distribution_names(include_shared=True) == {"demo", "demo2", "shared-pkg"}
+
+
+def test_install_package_detects_name_mismatch_with_localhost_file_uri(
+    venv_with_site_packages: _SitePackagesVenv, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    venv, (purelib_demo, _), _ = venv_with_site_packages
+    purelib: Final[Path] = purelib_demo.parent
+    (venv.root / "pyvenv.cfg").touch()
+    (project := tmp_path / "local-project").mkdir()
+    localhost_uri: Final[str] = project.resolve().as_uri().replace("file://", "file://LOCALHOST", 1)
+
+    def install(**_kwargs: object) -> subprocess.CompletedProcess[str]:
+        (dist_info := purelib / "real_name-1.0.dist-info").mkdir()
+        (dist_info / "METADATA").write_text("Name: real-name\nVersion: 1.0\n", encoding="utf-8")
+        (dist_info / "direct_url.json").write_text(json.dumps({"url": localhost_uri}), encoding="utf-8")
+        return subprocess.CompletedProcess(["pip", "install"], 0, stdout="", stderr="")
+
+    backend: Final[MockType] = mocker.create_autospec(Backend, instance=True, **{"cooldown_args.return_value": []})
+    backend.install.side_effect = install
+    mocker.patch("pipx.venv.get_backend", autospec=True, return_value=backend)
+
+    with pytest.raises(InstalledNameMismatchError) as error:
+        venv.install_package(
+            package_name="declared-name",
+            package_or_url=str(project),
+            pip_args=[],
+            exposure=ExposureOptions(),
+            is_main_package=True,
+        )
+
+    assert error.value.installed_name == "real-name"

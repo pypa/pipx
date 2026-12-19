@@ -744,7 +744,12 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         try:
             parts = urlsplit(source.url)
             if parts.scheme == "file" and not parts.query and not parts.fragment:
-                return Path(url2pathname(f"//{parts.netloc}{parts.path}" if parts.netloc else parts.path))
+                file_path = (
+                    f"//{parts.netloc}{parts.path}"
+                    if parts.netloc and parts.netloc.lower() != "localhost"
+                    else parts.path
+                )
+                return Path(url2pathname(file_path))
         except (OSError, ValueError):
             return None
         return None
@@ -1072,7 +1077,11 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         # the directory name carries the distribution name, so a broken METADATA file cannot fail the listing
         site_packages: Final[list[Path]] = list(self.site_packages)
         if include_shared and (shared_pth := site_packages[0] / PIPX_SHARED_PTH).is_file():
-            site_packages.extend(Path(line) for line in read_pth_file(shared_pth).splitlines())
+            site_packages.extend(
+                site_packages[0] / cleaned
+                for line in read_pth_file(shared_pth).splitlines()
+                if (cleaned := line.rstrip()) and not cleaned.startswith(("#", "import ", "import\t"))
+            )
         names: Final[set[str]] = set()
         for directory in site_packages:
             for pattern in ("*.dist-info", "*.egg-info"):
