@@ -8,6 +8,7 @@ import hashlib
 import http.client
 import io
 import json
+import ntpath
 import operator
 import os
 import shutil
@@ -204,6 +205,8 @@ def test_early_python_311_applies_data_filter_file_permissions(
     [
         pytest.param(("../outside", tarfile.REGTYPE, ""), id="path-traversal"),
         pytest.param(("python/escape", tarfile.SYMTYPE, "../../../../etc/passwd"), id="escaping-symlink"),
+        pytest.param((".", tarfile.REGTYPE, ""), id="dot-regular-file"),
+        pytest.param(("./", tarfile.SYMTYPE, "download"), id="dot-symlink"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
@@ -1624,3 +1627,89 @@ def test_interpreter_prune_keeps_build_of_unresolvable_interpreter(
     capsys.readouterr()
 
     assert ("pycowsay" in listed, build_dir.is_dir()) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        pytest.param("3.python99", id="embedded-python"),
+        pytest.param("pythonpython3.99", id="repeated-python"),
+        pytest.param("3.99python", id="trailing-python"),
+        pytest.param("3.cpython99", id="embedded-cpython"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_download_standalone_python_rejects_non_leading_python_prefix(
+    published_darwin_release: tuple[Path, Callable[[bytes], MockType]],
+    version: str,
+) -> None:
+    published_darwin_release[1](_python_archive_bytes())
+
+    with pytest.raises(PipxError, match="expected a version"):
+        standalone_python.download_python_build_standalone(version)
+
+
+@pytest.mark.parametrize("version", ["python3.99", "cpython3.99"])
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_download_standalone_python_accepts_leading_python_prefix(
+    published_darwin_release: tuple[Path, Callable[[bytes], MockType]],
+    version: str,
+) -> None:
+    published_darwin_release[1](_python_archive_bytes())
+
+    assert Path(standalone_python.download_python_build_standalone(version)).is_file()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_early_python_311_allows_dot_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    published_darwin_release: tuple[Path, Callable[[bytes], MockType]],
+) -> None:
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    archive: Final[io.BytesIO] = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as python_tar:
+        _add_links(python_tar, [(".", tarfile.DIRTYPE, "")])
+        python_tar.addfile(tarfile.TarInfo("python/bin/python3"), io.BytesIO())
+    published_darwin_release[1](archive.getvalue())
+
+    assert Path(standalone_python.download_python_build_standalone("3.99")).is_file()
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_early_python_311_rejects_absolute_member_inside_download_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    published_darwin_release: tuple[Path, Callable[[bytes], MockType]],
+) -> None:
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    cache_dir, publish = published_darwin_release
+    download_dir: Final[Path] = cache_dir.resolve() / ".3.99.incoming" / "download"
+    archive: Final[io.BytesIO] = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as python_tar:
+        python_tar.addfile(tarfile.TarInfo(f"{download_dir.as_posix()}/python/bin/python3"), io.BytesIO())
+    publish(archive.getvalue())
+
+    with pytest.raises(PipxError, match="outside"):
+        standalone_python.download_python_build_standalone("3.99")
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_early_python_311_rejects_posix_absolute_symlink_when_normpath_uses_backslashes(
+    monkeypatch: pytest.MonkeyPatch,
+    published_darwin_release: tuple[Path, Callable[[bytes], MockType]],
+) -> None:
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    real_normpath = os.path.normpath
+    monkeypatch.setattr(
+        os.path,
+        "normpath",
+        lambda path: ntpath.normpath(path) if path == "/etc/passwd" else real_normpath(path),
+    )
+    archive: Final[io.BytesIO] = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as python_tar:
+        python_tar.addfile(tarfile.TarInfo("python/bin/python3"), io.BytesIO())
+        _add_links(python_tar, [("python/escape", tarfile.SYMTYPE, "/etc/passwd")])
+    published_darwin_release[1](archive.getvalue())
+
+    with pytest.raises(PipxError, match="outside"):
+        standalone_python.download_python_build_standalone("3.99")

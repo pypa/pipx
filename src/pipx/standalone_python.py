@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from typing import IO, BinaryIO, TypeIs
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
-_PYTHON_PREFIX: Final[re.Pattern[str]] = re.compile(r"[c]?python")
+_PYTHON_PREFIX: Final[re.Pattern[str]] = re.compile(r"^c?python")
 _STANDALONE_VERSION: Final[re.Pattern[str]] = re.compile(
     r"""
     [0-9]+                 # major version
@@ -395,16 +395,28 @@ def _extract_safely(tar: tarfile.TarFile, dest: Path) -> None:
 
 def _reject_escape(member: tarfile.TarInfo, root: Path) -> None:
     # like the data filter, extract under normalized names: "dir/.." leads elsewhere as soon as "dir" is a link
+    raw_name: Final[str] = member.name
     member.name = os.path.normpath(member.name)
-    if _escapes(root, root / member.name):
+    if (
+        PurePosixPath(raw_name).is_absolute()
+        or bool(Path(member.name).anchor)
+        or (member.name == "." and not member.isdir())
+        or _escapes(root, root / member.name)
+    ):
         msg = f"Refusing to extract {member.name!r} outside the download directory."
         raise PipxError(msg)
     if member.issym() or member.islnk():
+        raw_linkname: Final[str] = member.linkname
         member.linkname = os.path.normpath(member.linkname)
         base: Final[Path] = root if member.islnk() else (root / member.name).parent
         # a hard link to a symlink re-creates that symlink, and so its relative target, at another depth
         relocates_symlink: Final[bool] = member.islnk() and (root / member.linkname).is_symlink()
-        if PurePosixPath(member.linkname).is_absolute() or relocates_symlink or _escapes(root, base / member.linkname):
+        if (
+            PurePosixPath(raw_linkname).is_absolute()
+            or bool(Path(member.linkname).anchor)
+            or relocates_symlink
+            or _escapes(root, base / member.linkname)
+        ):
             msg = f"Refusing to extract link {member.name!r} pointing outside the download directory."
             raise PipxError(msg)
 
