@@ -14,6 +14,34 @@ fragments below; the tracked released history changes only when the release is p
 
 .. towncrier release notes start
 
+.. _release-1-22-0:
+
+`1.22.0 <https://github.com/pypa/pipx/tree/1.22.0>`_ - 2026-12-19
+=================================================================
+
+.. _release-1-22-0-added:
+
+Added
+-----
+
+- Read UTF-16 requirements files with a byte order mark in ``pipx inject --requirement`` (:pr:`2789`) by
+  :user:`DheerajPiduru52` and :user:`gaborbernat`.
+
+.. _release-1-22-0-fixed:
+
+Fixed
+-----
+
+- Fix a false package replacement error in ``pipx inject`` when ``uv`` links the same wheel into another environment
+  (:pr:`2788`) by :user:`gaborbernat`.
+
+.. _release-1-22-0-security:
+
+Security
+--------
+
+- Mask tokens and passwords in URL fragments such as ``#access_token=...`` in logs and verbose output by Yu Mingxuan.
+
 .. _release-1-21-8:
 
 `1.21.8 <https://github.com/pypa/pipx/tree/1.21.8>`_ - 2026-12-17
