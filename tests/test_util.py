@@ -8,7 +8,7 @@ import pytest
 
 from pipx.constants import WINDOWS
 from pipx.redact import redact_url_credentials
-from pipx.util import cli_operand_path, full_package_description, which_on_path
+from pipx.util import PipxError, cli_operand_path, full_package_description, reject_empty_index, which_on_path
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
@@ -67,3 +67,36 @@ def test_which_on_path_continues_after_unreadable_entry(
     mocker.patch.object(Path, "is_file", autospec=True, side_effect=is_file)
 
     assert which_on_path("helper") == str(executable)
+
+
+@pytest.mark.parametrize(
+    ("pip_args", "expected_option"),
+    [
+        pytest.param(["--pypi-url", ""], "--pypi-url", id="pypi-url-separate"),
+        pytest.param(["--pypi-url=   "], "--pypi-url", id="pypi-url-equals"),
+        pytest.param(["-i   "], "-i", id="short-attached-whitespace"),
+        pytest.param(["-qi", ""], "-i", id="clustered-short-separate"),
+        pytest.param(["-qi="], "-i", id="clustered-short-equals"),
+        pytest.param(["-qi   "], "-i", id="clustered-short-whitespace"),
+    ],
+)
+def test_reject_empty_index_rejects_aliases_and_short_forms(pip_args: list[str], expected_option: str) -> None:
+    with pytest.raises(PipxError, match=f"^{expected_option} is empty; pass the index URL or leave the option out$"):
+        reject_empty_index(pip_args)
+
+
+@pytest.mark.parametrize(
+    "pip_args",
+    [
+        pytest.param(["--", "--index-url", ""], id="after-separator"),
+        pytest.param(["--", "-i="], id="short-after-separator"),
+        pytest.param(["-f/tmp/index", ""], id="other-short-option-containing-i"),
+        pytest.param(["-qi", "https://example.com/simple"], id="clustered-short-valid"),
+        pytest.param(["--pypi-url", "https://example.com/simple"], id="pypi-url-valid"),
+    ],
+)
+def test_reject_empty_index_allows_non_empty_and_post_separator_args(pip_args: list[str]) -> None:
+    # A valid list or anything after `--` must pass without raising or mutating the input.
+    original: Final[list[str]] = list(pip_args)
+    reject_empty_index(pip_args)
+    assert pip_args == original
