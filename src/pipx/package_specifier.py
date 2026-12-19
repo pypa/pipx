@@ -1159,76 +1159,81 @@ def translate_pip_args(pip_args: list[str], backend: str, environment: str) -> t
     # keeping the recorded index stops a snapshot moved to the other backend from installing from PyPI instead
     to_pip: Final[bool] = backend == PIP
     translated: Final[list[str]] = []
-    remaining, dropped = _split_editable_options(pip_args)
-    arguments: Final[Iterator[str]] = iter(remaining)
-    for argument in arguments:
-        flag, value = _split_option(argument if to_pip else _expand_pip_abbreviation(argument), arguments)
-        spelling = _VALUE_OPTION_SPELLINGS.get(flag, _NO_CACHE_SPELLINGS.get(flag, (flag, flag)))
-        match spelling[0]:
-            case "--no-index" | "--require-hashes" | "--no-cache":
-                translated.append(spelling[to_pip])
-            case "--pre" | "--prerelease" if flag == "--pre" or value == "allow":
-                translated.extend(["--pre"] if to_pip else ["--prerelease", "allow"])
-            case "--prerelease":
-                dropped.extend([flag, value])
-            case "--index":
-                # uv takes a named index as name=url, and the name means nothing to pip
-                name, _, url = value.partition("=")
-                translated.extend([spelling[to_pip], url if url and _INDEX_NAME.fullmatch(name) else value])
-            case "--find-links":
-                # uv splits a --find-links value on commas, pip takes it as one location
-                translated.extend(
-                    part for link in (value.split(",") if to_pip else [value]) for part in (spelling[to_pip], link)
-                )
-            case "--default-index" | "--constraints":
-                translated.extend([spelling[to_pip], value])
-            case "--allow-insecure-host" if "://" not in value:
-                # An empty uv host grants no exception, and pip rejects it.
-                translated.extend((spelling[to_pip], value) if value else ())
-            case "--keyring-provider" if value in {"disabled", "subprocess"}:
-                translated.extend([flag, value])
-            case "--index-strategy" if value == "unsafe-best-match":
-                pass  # pip always picks the best match across its indexes
-            case _ if flag in _UV_CONFIG_OPTIONS | _UPLOAD_CUTOFF_OPTIONS or flag in {
-                "--allow-insecure-host",
-                "--keyring-provider",
-                "--index-strategy",
-            }:
-                raise _untranslatable_installer_policy(environment, backend, flag, value)
-            case _:
-                dropped.append(argument)
-    return translated, dropped
-
-
-def _split_editable_options(pip_args: list[str]) -> tuple[list[str], list[str]]:
-    remaining: Final[list[str]] = []
     dropped: Final[list[str]] = []
     arguments, operands = _parse_install_args(pip_args)
     for argument in arguments:
-        # An editable value can look like an option supported by the other backend.
         if _may_name(argument, _PIP_EDITABLE_OPTIONS):
             dropped.extend(argument.tokens)
-        else:
-            remaining.extend(argument.tokens)
-    return remaining, [*dropped, *operands]
+            continue
+        if (clustered := _translate_clustered_no_cache(argument, to_pip=to_pip)) is not None:
+            translated.extend(clustered[0])
+            dropped.extend(clustered[1])
+            continue
+        kept, omitted = _translate_pip_argument(argument, backend=backend, environment=environment)
+        translated.extend(kept)
+        dropped.extend(omitted)
+    dropped.extend(operands)
+    return translated, dropped
 
 
-def _split_option(  # simplint: ignore[definition-before-use]  # keep the existing option parser in place for #2668
-    argument: str, arguments: Iterator[str]
-) -> tuple[str, str]:
-    flag, separator, value = argument.partition("=") if argument.startswith("--") else (argument[:2], "", argument[2:])
-    if flag not in _VALUE_OPTION_SPELLINGS:
-        return argument, ""
-    # an empty --flag= value is still the value: reading the next argument would swallow the option after it
-    return flag, value if separator or value else next(arguments, "")
+def _translate_clustered_no_cache(argument: _PipArgument, *, to_pip: bool) -> tuple[list[str], list[str]] | None:
+    if (
+        argument.value is not None
+        or not argument.name.startswith("-")
+        or argument.name.startswith("--")
+        or len(argument.name) <= len("-n")
+    ):
+        return None
+    flags: Final[str] = argument.name[1:]
+    if "n" not in flags or any(letter not in "hnqvIUV" for letter in flags):
+        return None
+    remaining: Final[str] = flags.replace("n", "")
+    return [_NO_CACHE_SPELLINGS["-n"][to_pip]], [f"-{remaining}"] if remaining else []
 
 
-def _expand_pip_abbreviation(argument: str) -> str:
-    # pip accepts any unambiguous prefix of a long option: a pip recording can hold --index-u for --index-url
-    flag, separator, value = argument.partition("=")
-    if not flag.startswith("--") or (name := _pip_long_option_name(flag)) is None:
-        return argument
-    return f"{name}{separator}{value}"
+def _translate_pip_argument(argument: _PipArgument, *, backend: str, environment: str) -> tuple[list[str], list[str]]:
+    to_pip: Final[bool] = backend == PIP
+    flag: Final[str] = (
+        _pip_long_option_name(argument.name) or argument.name
+        if not to_pip and argument.name.startswith("--")
+        else argument.name
+    )
+    value: Final[str] = argument.value or ""
+    spelling: Final[tuple[str, str]] = _VALUE_OPTION_SPELLINGS.get(flag, _NO_CACHE_SPELLINGS.get(flag, (flag, flag)))
+    kept: list[str] = []
+    omitted: list[str] = []
+    match spelling[0]:
+        case "--no-index" | "--require-hashes" | "--no-cache":
+            kept = [spelling[to_pip]]
+        case "--pre" | "--prerelease" if flag == "--pre" or value == "allow":
+            kept = ["--pre"] if to_pip else ["--prerelease", "allow"]
+        case "--prerelease":
+            omitted = argument.tokens
+        case "--index":
+            # uv takes a named index as name=url, and the name means nothing to pip
+            name, _, url = value.partition("=")
+            kept = [spelling[to_pip], url if url and _INDEX_NAME.fullmatch(name) else value]
+        case "--find-links":
+            # uv splits a --find-links value on commas, pip takes it as one location
+            kept = [part for link in (value.split(",") if to_pip else [value]) for part in (spelling[to_pip], link)]
+        case "--default-index" | "--constraints":
+            kept = [spelling[to_pip], value]
+        case "--allow-insecure-host" if "://" not in value:
+            # An empty uv host grants no exception, and pip rejects it.
+            kept = [spelling[to_pip], value] if value else []
+        case "--keyring-provider" if value in {"disabled", "subprocess"}:
+            kept = [flag, value]
+        case "--index-strategy" if value == "unsafe-best-match":
+            pass  # pip always picks the best match across its indexes
+        case _ if flag in _UV_CONFIG_OPTIONS | _UPLOAD_CUTOFF_OPTIONS or flag in {
+            "--allow-insecure-host",
+            "--keyring-provider",
+            "--index-strategy",
+        }:
+            raise _untranslatable_installer_policy(environment, backend, flag, value)
+        case _:
+            omitted = argument.tokens
+    return kept, omitted
 
 
 def _untranslatable_installer_policy(environment: str, backend: str, flag: str, value: str) -> PipxError:
@@ -2014,6 +2019,14 @@ def _recorded_index_arguments(pip_args: list[str], backend: str) -> list[_PipArg
     # pip accepts prefixes such as --index for --index-url; uv gives --index a different meaning
     expanded = [_expand_pip_abbreviation(argument) if backend == PIP else argument for argument in pip_args]
     return _parse_pip_args(extract_index_options(expanded, backend=backend))
+
+
+def _expand_pip_abbreviation(argument: str) -> str:
+    # pip accepts any unambiguous prefix of a long option: a pip recording can hold --index-u for --index-url
+    flag, separator, value = argument.partition("=")
+    if not flag.startswith("--") or (name := _pip_long_option_name(flag)) is None:
+        return argument
+    return f"{name}{separator}{value}"
 
 
 def extract_index_options(pip_args: list[str], *, backend: str = PIP, split_short_equals: bool = True) -> list[str]:

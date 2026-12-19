@@ -534,6 +534,59 @@ def test_translate_pip_source_options(given: list[str], backend: str, expected: 
 
 
 @pytest.mark.parametrize(
+    ("given", "backend", "expected_translated", "expected_dropped"),
+    [
+        pytest.param(
+            ["--config-settings", "--index-url=https://evil.example/simple"],
+            UV,
+            [],
+            ["--config-settings", "--index-url=https://evil.example/simple"],
+            id="config-settings-value-not-index",
+        ),
+        pytest.param(
+            ["--log", "--no-index"],
+            UV,
+            [],
+            ["--log", "--no-index"],
+            id="log-value-not-no-index",
+        ),
+        pytest.param(
+            ["--config-settings", "--exclude-newer=2025-01-01"],
+            PIP,
+            [],
+            ["--config-settings", "--exclude-newer=2025-01-01"],
+            id="config-settings-value-not-cutoff",
+        ),
+        pytest.param(
+            ["-qn"],
+            PIP,
+            ["--no-cache-dir"],
+            ["-q"],
+            id="clustered-no-cache-to-pip",
+        ),
+        pytest.param(
+            ["-qni", "https://private.example/simple"],
+            PIP,
+            ["--no-cache-dir", "--index-url", "https://private.example/simple"],
+            ["-q"],
+            id="clustered-no-cache-and-index-to-pip",
+        ),
+        pytest.param(
+            ["-unknown"],
+            PIP,
+            [],
+            ["-unknown"],
+            id="unknown-short-option-with-n",
+        ),
+    ],
+)
+def test_translate_pip_args_preserves_option_boundaries_and_short_clusters(
+    given: list[str], backend: str, expected_translated: list[str], expected_dropped: list[str]
+) -> None:
+    assert translate_pip_args(given, backend, "demo") == (expected_translated, expected_dropped)
+
+
+@pytest.mark.parametrize(
     ("recorded", "backend", "option"),
     [
         pytest.param(["--uploaded-prior-to=P7D"], UV, "--uploaded-prior-to", id="pip"),
