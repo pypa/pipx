@@ -20,18 +20,22 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
 def rmdir_via_trash(path: Path) -> None:
-    """Remove a directory by moving it to the trash, or by deleting it when the move fails.
+    """Move a directory to the trash before deletion when possible.
 
     :param path: the directory to remove.
     """
-    # a removal killed halfway leaves the directory whole or gone from its parent, never partly deleted in place
     try:
-        path.rename(trash := _get_trash_file(path))
-    except PermissionError as error:
-        # Windows refuses the rename while a file inside the directory is open. Deleting in place would then remove
-        # everything but that file, the pipx metadata included, so leave the directory whole for the caller to report.
-        _LOGGER.warning("Failed to move %s to the trash; leaving it in place (%s).", path, error)
+        trash = _get_trash_file(path)
     except OSError:
+        rmdir(path)
+        return
+    try:
+        path.rename(trash)
+    except OSError as error:
+        # Deleting in place can remove the metadata while Windows keeps a locked file.
+        if sys.platform == "win32" and isinstance(error, PermissionError):
+            _LOGGER.warning("Failed to move %s to the trash. Leaving it in place (%s).", path, error)
+            return
         rmdir(path)
     else:
         rmdir(trash)

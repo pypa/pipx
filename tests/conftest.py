@@ -622,13 +622,19 @@ def block_directory(request: pytest.FixtureRequest, mocker: MockerFixture) -> Ca
     def block(directory: Path) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         rmtree = shutil.rmtree
+        rename = Path.rename
 
         def remove_if_allowed(path: Path, *, ignore_errors: bool) -> None:
             if path != directory:
                 rmtree(path, ignore_errors=ignore_errors)
 
+        def rename_if_allowed(source: Path, target: Path) -> Path:
+            if source == directory:
+                raise PermissionError(source)
+            return rename(source, target)
+
         mocker.patch.object(shutil, "rmtree", side_effect=remove_if_allowed, autospec=True)
-        mocker.patch.object(Path, "rename", side_effect=PermissionError("locked directory"), autospec=True)
+        mocker.patch.object(Path, "rename", side_effect=rename_if_allowed, autospec=True)
         return directory
 
     return block
