@@ -51,6 +51,7 @@ from pipx.commands.common import (
     get_expected_venv_resource_paths,
     locked_package_message,
     remove_stale_venv_resources,
+    resolve_skipped_environments,
     validate_expected_apps,
     validate_suffix,
 )
@@ -645,6 +646,11 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
     :param options: the options of the upgrade.
     :returns: the result listing the upgraded packages and the skipped ones.
     """
+    venv_dirs: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
+    options = replace(
+        options,
+        skip=tuple(resolve_skipped_environments((venv_dir.name for venv_dir in venv_dirs), options.skip)),
+    )
     with animate("checking for updates", do_animation=not options.verbose):
         outdated: Final[OutdatedData] = inspect_outdated(
             venv_container,
@@ -669,7 +675,6 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
             _FailedUpgrade(environment=failure.environment, error=failure.error, backend_output=failure.backend_output)
         )
 
-    venv_dirs: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
     with expose_shared_resources_in_order(
         (reinstall_metadata(venv_dir) for venv_dir in venv_dirs), CTX.bin_dir, CTX.man_dir
     ):

@@ -539,6 +539,27 @@ def test_reinstall_all_detects_case_variant_of_canonical_name(
     ) == (True, True, True, True)
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize("skip", [pytest.param("my_tool", id="directory"), pytest.param("my-tool", id="normalized")])
+def test_reinstall_all_skips_legacy_environment_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], skip: str
+) -> None:
+    assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(tmp_path, "my_tool", "1.0"))])
+    legacy: Final[Path] = (CTX.venvs / "my-tool").rename(CTX.venvs / "my_tool")
+    record: Final[bytes] = (legacy / PIPX_INFO_FILENAME).read_bytes()
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["reinstall-all", "--skip", skip])
+
+    captured = capsys.readouterr()
+    assert (
+        (legacy / PIPX_INFO_FILENAME).read_bytes(),
+        legacy.is_dir(),
+        "No packages reinstalled after running 'pipx reinstall-all'" in captured.out,
+        captured.err,
+    ) == (record, True, True, "")
+
+
 def test_reinstall_all_migrates_legacy_name_when_destination_is_free(canonical_reinstall_environment: Path) -> None:
     canonical: Final[Path] = canonical_reinstall_environment
     legacy: Final[Path] = canonical.rename(canonical.with_name("my_tool"))

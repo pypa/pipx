@@ -58,6 +58,7 @@ from pipx.commands.common import (
     force_replaces_only,
     get_venv_package_infos,
     get_venv_resource_paths,
+    resolve_skipped_environments,
 )
 from pipx.commands.inject import inject_dep
 from pipx.commands.install import install
@@ -127,11 +128,11 @@ def reinstall_all(venv_container: VenvContainer, options: ReinstallOptions) -> O
     :param options: the options of the reinstall.
     :returns: the result listing the reinstalled environments.
     """
-    venv_dirs: Final[list[Path]] = [
-        venv_dir
-        for venv_dir in [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
-        if venv_dir.name not in options.skip
-    ]
+    candidates: Final[list[Path]] = [*venv_container.iter_venv_dirs(), *sorted(missing_reinstall_venvs())]
+    skipped: Final[frozenset[str]] = resolve_skipped_environments(
+        (venv_dir.name for venv_dir in candidates), options.skip
+    )
+    venv_dirs: Final[list[Path]] = [venv_dir for venv_dir in candidates if venv_dir.name not in skipped]
     with expose_shared_resources_in_order(
         (reinstall_metadata(venv_dir) for venv_dir in venv_dirs),
         options.local_bin_dir,

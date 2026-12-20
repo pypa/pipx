@@ -24,6 +24,7 @@ from harness import (
     remove_venv_interpreter,
     run_pipx_cli,
     wait_for_log,
+    write_wheel,
 )
 from package_info import PKG
 from pipx.constants import EXIT_CODE_LIST_PROBLEM
@@ -428,6 +429,23 @@ def test_upgrade_all_json_requested_skip(capsys: pytest.CaptureFixture[str]) -> 
         "packages": [],
         "skipped": [{"environment": "pycowsay", "reason": "requested"}],
     }
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize("skip", [pytest.param("my_tool", id="directory"), pytest.param("my-tool", id="normalized")])
+def test_upgrade_all_skips_legacy_environment_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], skip: str
+) -> None:
+    assert not run_pipx_cli(["install", str(write_wheel(tmp_path, "my_tool", "1.0"))])
+    legacy: Final[Path] = (CTX.venvs / "my-tool").rename(CTX.venvs / "my_tool")
+    capsys.readouterr()
+
+    assert not run_pipx_cli(["upgrade-all", "--skip", skip, "--output", "json"])
+
+    assert (json.loads(capsys.readouterr().out)["data"], legacy.is_dir()) == (
+        {"packages": [], "skipped": [{"environment": "my_tool", "reason": "requested"}]},
+        True,
+    )
 
 
 @pytest.mark.usefixtures("pipx_temp_env")

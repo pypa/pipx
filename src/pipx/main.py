@@ -2323,7 +2323,9 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
         pip_args=get_pip_args(args),
         venv_args=["--system-site-packages"] if getattr(args, "system_site_packages", False) else [],
         venv_container=VenvContainer(CTX.venvs),
-        skip_list=[canonicalize_name(name) for name in args.skip] if "skip" in args else [],
+        # Keep the spelling the user typed. upgrade-all and reinstall-all match it to a directory, including a
+        # legacy name such as my_tool; normalizing it here would make that directory unreachable.
+        skip_list=list(args.skip) if "skip" in args else [],
         python=absolute_python_path(python),
         python_flag_passed=bool(requested_python),
         spec=spec,

@@ -1583,6 +1583,30 @@ def validate_expected_apps(venv: Venv, package_name: str, expected_apps: Sequenc
         raise PipxError(msg)
 
 
+def resolve_skipped_environments(names: Iterable[str], skip: Sequence[str]) -> frozenset[str]:
+    """Return the environment directories selected by ``--skip``.
+
+    An exact directory name always matches. A token that is not a directory name matches the one environment whose
+    normalized name is the same, so ``--skip my-tool`` still selects a lone legacy directory ``my_tool``. When that
+    legacy directory and ``my-tool`` both exist, only the exact name selects one of them.
+
+    :param names: the environment directory names that exist.
+    :param skip: the ``--skip`` values, as typed.
+    :returns: the directory names to leave out.
+    """
+    present: Final[set[str]] = set(names)
+    skipped: set[str] = set()
+    for token in skip:
+        if token in present:
+            skipped.add(token)
+            continue
+        canonical: Final[str] = canonicalize_name(token)
+        matches: Final[list[str]] = [name for name in present if canonicalize_name(name) == canonical]
+        if len(matches) == 1:
+            skipped.add(matches[0])
+    return frozenset(skipped)
+
+
 def validate_suffix(suffix: str) -> str:
     """Return the suffix when it is safe to use in exposed file names.
 
@@ -1746,6 +1770,7 @@ __all__ = [
     "remove_dropped_app_launchers",
     "remove_stale_venv_resources",
     "resolve_recorded_path",
+    "resolve_skipped_environments",
     "reuse_resource_dir_scans",
     "run_post_install_actions",
     "shareable_paths",
