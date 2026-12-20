@@ -1,0 +1,2 @@
+Keep the environment intact when Windows denies a rename during ``pipx uninstall`` so
+``pipx reinstall`` can still read its metadata.

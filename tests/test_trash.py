@@ -4,11 +4,12 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+import pytest
+
 from pipx.paths import CTX
 from pipx.trash import rmdir, rmdir_via_trash, safe_unlink
 
 if TYPE_CHECKING:
-    import pytest
     from pytest_mock import MockerFixture, MockType
 
 
@@ -47,16 +48,57 @@ def test_rmdir_with_safe_rm_is_non_fatal_when_move_fails(
     assert f"Failed to move {path} to the trash" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("platform", "error"),
+    [
+        pytest.param("win32", OSError("cross-device link"), id="cross-device"),
+        pytest.param("linux", PermissionError(), id="read-only-trash"),
+    ],
+)
 def test_rmdir_via_trash_removes_in_place_when_the_move_fails(
-    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path, platform: str, error: OSError
 ) -> None:
+    monkeypatch.setattr("sys.platform", platform)
     (path := tmp_path / "venv").mkdir()
-    mocker.patch.object(Path, "rename", autospec=True, side_effect=OSError("cross-device link"))
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=error)
     monkeypatch.setattr(type(CTX), "trash", property(lambda _self: tmp_path / "trash"))
 
     rmdir_via_trash(path)
 
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["trash"]
+
+
+def test_rmdir_via_trash_leaves_a_locked_directory_whole(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    (path := tmp_path / "venv").mkdir()
+    monkeypatch.setattr("sys.platform", "win32")
+    (path / "pipx_metadata.json").write_text("{}", encoding="utf-8")
+    (path / "locked.dll").touch()
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=PermissionError("locked directory"))
+    monkeypatch.setattr(type(CTX), "trash", property(lambda _self: tmp_path / "trash"))
+
+    with caplog.at_level(logging.WARNING, logger="pipx.trash"):
+        rmdir_via_trash(path)
+
+    assert (path / "pipx_metadata.json").is_file()
+    assert (path / "locked.dll").is_file()
+    assert f"Failed to move {path} to the trash. Leaving it in place" in caplog.text
+
+
+def test_uninstall_when_trash_creation_fails(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("sys.platform", "win32")
+    (path := tmp_path / "venv").mkdir()
+    mocker.patch.object(Path, "mkdir", autospec=True, side_effect=PermissionError)
+
+    rmdir_via_trash(path)
+
+    assert not path.exists()
 
 
 def test_safe_unlink_leaves_the_link_target_unread(tmp_path: Path, mocker: MockerFixture) -> None:
