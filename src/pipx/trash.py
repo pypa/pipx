@@ -27,6 +27,10 @@ def rmdir_via_trash(path: Path) -> None:
     # a removal killed halfway leaves the directory whole or gone from its parent, never partly deleted in place
     try:
         path.rename(trash := _get_trash_file(path))
+    except PermissionError as error:
+        # Windows refuses the rename while a file inside the directory is open. Deleting in place would then remove
+        # everything but that file, the pipx metadata included, so leave the directory whole for the caller to report.
+        _LOGGER.warning("Failed to move %s to the trash; leaving it in place (%s).", path, error)
     except OSError:
         rmdir(path)
     else:
