@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -11,6 +12,7 @@ import zipfile
 from dataclasses import replace
 from functools import partial
 from http.server import SimpleHTTPRequestHandler
+from pathlib import Path
 from socketserver import ThreadingTCPServer
 from typing import TYPE_CHECKING, Final
 
@@ -43,7 +45,6 @@ from pipx.venv import Venv
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
     from pytest_mock import MockerFixture
 
@@ -68,6 +69,28 @@ def test_upgrade_reports_latest_version(capsys: pytest.CaptureFixture[str], scop
 
     assert not run_pipx_cli(["upgrade", *scope, "pycowsay"])
 
+    assert "pycowsay is already at latest version" in capsys.readouterr().out
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_trusts_configured_interpreter_owner(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capsys.readouterr()
+    interpreter: Final[Path] = get_venv_paths(CTX.venvs / "pycowsay")[1].resolve()
+    lstat = Path.lstat
+
+    def owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        uid = 201 if path == interpreter else 0
+        return os.stat_result((*status[: stat.ST_UID], uid, *status[stat.ST_UID + 1 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
+    monkeypatch.setenv("PIPX_TRUSTED_UIDS", "201")
+
+    assert not run_pipx_cli(["upgrade", "pycowsay"])
     assert "pycowsay is already at latest version" in capsys.readouterr().out
 
 
