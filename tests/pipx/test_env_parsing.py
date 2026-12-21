@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from pipx._env_parsing import compute_cooldown, compute_fetch_python, compute_max_logs  # ruff:ignore[import-private-name]  # mirrors the private source path
+from pipx._env_parsing import (  # ruff:ignore[import-private-name]  # mirrors the private source path
+    compute_cooldown,
+    compute_fetch_python,
+    compute_max_logs,
+    compute_trusted_uids,
+)
 from pipx.constants import FetchPythonOptions
 
 
@@ -64,3 +69,24 @@ def test_compute_cooldown(raw: str | None, expected_days: int | None, expected_i
 )
 def test_compute_max_logs(raw: str | None, expected_logs: int, expected_invalid: bool) -> None:
     assert compute_max_logs(raw) == (expected_logs, expected_invalid)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected", "expected_invalid"),
+    [
+        pytest.param(None, frozenset(), False, id="unset"),
+        pytest.param("", frozenset(), False, id="empty"),
+        pytest.param("   ", frozenset(), False, id="whitespace-only"),
+        pytest.param("501", frozenset({501}), False, id="single"),
+        pytest.param(" 501, 502 ", frozenset({501, 502}), False, id="comma-separated"),
+        pytest.param("501 502", frozenset(), True, id="whitespace-separated"),
+        pytest.param("501,", frozenset(), True, id="trailing-comma"),
+        pytest.param("9" * 5000, frozenset(), True, id="oversized"),
+        pytest.param("-1", frozenset(), True, id="negative"),
+        pytest.param("501,x", frozenset(), True, id="not-an-integer"),
+        pytest.param(",", frozenset(), True, id="only-separator"),
+        pytest.param("\u0665\u0660\u0661", frozenset(), True, id="non-ascii-digit"),
+    ],
+)
+def test_compute_trusted_uids(raw: str | None, expected: frozenset[int], expected_invalid: bool) -> None:
+    assert compute_trusted_uids(raw) == (expected, expected_invalid)

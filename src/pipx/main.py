@@ -116,7 +116,7 @@ from pipx.redact import redact_url_credentials
 from pipx.result import OperationError, OperationResult, OutputFormat, error_envelope, render_result
 from pipx.shared_libs import shared_pip_cooldown, skip_shared_libs_maintenance
 from pipx.subprocess_runner import stream_subprocess_stdout_to_stderr
-from pipx.util import PipxError, mkdir, mkdir_managed, open_owner_only, reject_empty_index
+from pipx.util import PipxError, mkdir, mkdir_managed, open_owner_only, reject_empty_index, trusted_uids
 from pipx.venv import VenvContainer
 from pipx.version import version as __version__
 from pipx.wrap import pipx_wrap
@@ -309,6 +309,7 @@ def get_command_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
             "  PIPX_DEFAULT_PYTHON    Overrides default python used for commands.\n"
             "  PIPX_DEFAULT_BACKEND   Overrides which backend (`pip` or `uv`) is used for new venvs.\n"
             "  PIPX_COOLDOWN          Default `--cooldown` in days for the commands that accept it.\n"
+            "  PIPX_TRUSTED_UIDS      Comma-separated user IDs whose owned files pipx trusts.\n"
             "  PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE\n"
             "                        Skips automatic shared library upgrades.\n"
             "  PIPX_USE_EMOJI         Overrides emoji behavior. Default value varies based on platform.",
@@ -2122,6 +2123,7 @@ def _unwritable_home_fix(error: OSError, *, is_global: bool) -> str:
 
 
 def _validate_environment_variables() -> None:
+    trusted_uids()
     if _FETCH_PYTHON_INVALID:
         msg = f"PIPX_FETCH_PYTHON must be unset or one of: {', '.join(str(option) for option in FetchPythonOptions)}."
         raise PipxError(msg)

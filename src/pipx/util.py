@@ -1,6 +1,6 @@
 from __future__ import annotations  # simplint: ignore[catch-all-module]  # shared helpers have callers across pipx
 
-__lazy_modules__ = ["contextlib", "locale", "pathlib", "pipx.redact", "pipx.wrap", "shutil"]
+__lazy_modules__ = ["contextlib", "locale", "pathlib", "pipx._env_parsing", "pipx.redact", "pipx.wrap", "shutil"]
 
 import locale
 import logging
@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Final
 from pipx.constants import MINGW, WINDOWS
 from pipx.redact import redact_url_credentials
 from pipx.wrap import pipx_wrap, unwrapped
+
+from ._env_parsing import compute_trusted_uids
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -220,6 +222,22 @@ def _restrict_existing_lock(path: Path) -> None:
         os.close(descriptor)
 
 
+def trusted_uids() -> frozenset[int]:
+    """Return the user IDs that ``PIPX_TRUSTED_UIDS`` explicitly trusts as path owners.
+
+    :returns: the configured user IDs, empty when the variable is unset or blank.
+    :raises PipxError: when the variable is not a comma-separated list of non-negative integer user IDs.
+    """
+    raw: Final[str | None] = os.environ.get("PIPX_TRUSTED_UIDS")
+    uids, invalid = compute_trusted_uids(raw)
+    if invalid:
+        msg = (
+            f"PIPX_TRUSTED_UIDS must be unset or a comma-separated list of non-negative integer user IDs, got {raw!r}."
+        )
+        raise PipxError(msg)
+    return uids
+
+
 def read_pth_file(path: Path) -> str:
     """Read a ``.pth`` file with the encoding precedence of the ``site`` module.
 
@@ -301,5 +319,6 @@ __all__ = [
     "owner_only_file_lock",
     "read_pth_file",
     "reject_empty_index",
+    "trusted_uids",
     "which_on_path",
 ]

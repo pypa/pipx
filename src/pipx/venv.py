@@ -101,6 +101,7 @@ from pipx.util import (
     mkdir_managed,
     owner_only_file_lock,
     read_pth_file,
+    trusted_uids,
     which_on_path,
 )
 from pipx.wrap import pipx_wrap
@@ -1482,6 +1483,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
     from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     uid: Final[int] = geteuid()
+    trusted: Final[set[int]] = {0, uid, *trusted_uids()}
     macos_admin_gid: Final[int | None] = _macos_admin_gid()
     parent, *parts = interpreter.parts
     directory = Path(parent)
@@ -1497,7 +1499,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
         if (entry := _interpreter_entry(component)) is None:
             return component, "Run"
         status, target = entry
-        if status.st_uid not in {0, uid}:
+        if status.st_uid not in trusted:
             return component, f"It belongs to user ID {status.st_uid}. Run"
         if target is not None:
             link_count += 1

@@ -153,6 +153,29 @@ def test_interpreter_permission_error_for_another_owner(
 
 
 @SKIP_IF_WINDOWS
+def test_interpreter_probe_rejects_writable_trusted_directory(
+    tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interpreter = tmp_path / "python"
+    interpreter.touch()
+    tmp_path.chmod(0o707)
+    lstat = Path.lstat
+
+    def owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        return os.stat_result((*status[: stat.ST_UID], (201 if path == tmp_path else 0), *status[stat.ST_UID + 1 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
+    mocker.patch("os.geteuid", autospec=True, return_value=501)
+    monkeypatch.setenv("PIPX_TRUSTED_UIDS", "201")
+
+    with pytest.raises(PipxError) as error:
+        require_trusted_venv_python(interpreter, "demo")
+
+    assert f"at {tmp_path}. The mode includes o+w (others)." in error.value.raw_message
+
+
+@SKIP_IF_WINDOWS
 def test_interpreter_probe_refuses_a_changeable_target(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:

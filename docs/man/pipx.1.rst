@@ -139,6 +139,9 @@ ENVIRONMENT VARIABLES
 **PIPX_DEFAULT_PYTHON**
     Default interpreter used to create environments.
 
+**PIPX_TRUSTED_UIDS**
+    Comma-separated user IDs whose owned files pipx treats as trusted.
+
 **PIPX_USE_EMOJI**
     Set to ``0`` to disable emoji output.
 

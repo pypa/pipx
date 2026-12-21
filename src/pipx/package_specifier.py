@@ -37,7 +37,7 @@ from packaging.utils import InvalidName, InvalidWheelFilename, canonicalize_name
 
 from pipx.backends import PIP, UV
 from pipx.redact import redact_url_credentials
-from pipx.util import PipxError, cli_operand_path
+from pipx.util import PipxError, cli_operand_path, trusted_uids
 from pipx.wrap import pipx_wrap
 
 if TYPE_CHECKING:
@@ -1772,7 +1772,7 @@ def changeable_by_others(
     """
     if sys.platform == "win32":
         return None
-    trusted: Final[set[int]] = {0, os.geteuid()}
+    trusted: Final[set[int]] = {0, os.geteuid(), *trusted_uids()}
     for location, status, has_child in _path_entries(path.absolute(), follow_leaf_symlink=follow_leaf_symlink):
         if status is None or status.st_uid not in trusted:
             return location

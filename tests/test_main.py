@@ -388,6 +388,13 @@ def fetch_python_env(monkeypatch: pytest.MonkeyPatch) -> _FetchPythonEnv:
     return apply
 
 
+def test_cli_rejects_invalid_trusted_uids(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("PIPX_TRUSTED_UIDS", "501,")
+
+    assert run_pipx_cli(["list"])
+    assert "PIPX_TRUSTED_UIDS must be unset or a comma-separated list" in capsys.readouterr().err
+
+
 def test_cli_rejects_invalid_env_cooldown(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(main, "_COOLDOWN_INVALID", True)
     monkeypatch.setattr(main, "_COOLDOWN_RAW", "garbage")

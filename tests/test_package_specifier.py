@@ -145,6 +145,26 @@ def test_changeable_by_others_trusts_a_per_user_group(
     assert changeable_by_others(directory) is None
 
 
+@SKIP_IF_WINDOWS
+def test_changeable_by_others_trusts_configured_uid(
+    tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(0o755)
+    lstat = Path.lstat
+
+    def owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        return os.stat_result((*status[: stat.ST_UID], (201 if path == directory else 0), *status[stat.ST_UID + 1 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
+    mocker.patch("os.geteuid", autospec=True, return_value=501)
+
+    assert changeable_by_others(directory) == directory
+    monkeypatch.setenv("PIPX_TRUSTED_UIDS", "201")
+    assert changeable_by_others(directory) is None
+
+
 _LOCAL_ACCOUNTS: Final[str] = "passwd: files systemd\ngroup: files systemd\n"
 
 
