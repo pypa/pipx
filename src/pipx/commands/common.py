@@ -18,6 +18,7 @@ __lazy_modules__ = [
     "pipx.pipx_metadata_file",
     "pipx.resource_copies",
     "pipx.result",
+    "pipx.script",
     "pipx.trash",
     "pipx.util",
     "pipx.venv",
@@ -63,6 +64,7 @@ from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.resource_copies import copy_source, publish_copy
 from pipx.result import OutputMessage, OutputStream
+from pipx.script import script_name_from_spec
 from pipx.trash import safe_unlink
 from pipx.util import PipxError, is_file_name, mkdir
 from pipx.venv import Venv
@@ -319,9 +321,10 @@ def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver input
 ) -> str:
     """Return the distribution name of a package spec.
 
-    A PyPI name is used as is; a local project or a URL is installed into a temporary environment to read its name.
+    A script is named after its app and a PyPI name is used as is; a local project or a URL is installed into a
+    temporary environment to read its name.
 
-    :param package_spec: the package spec, a name, a local project path or a URL.
+    :param package_spec: the package spec, a name, a script, a local project path or a URL.
     :param python: the interpreter for the temporary environment.
     :param pip_args: extra arguments for the installer.
     :param verbose: show the installer output.
@@ -330,6 +333,11 @@ def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver input
     :returns: the distribution name.
     """
     start_time: Final[float] = time.time()
+
+    # the installer cannot read a name from a .py file, and a script such as bare.py also reads as a PyPI name
+    if (script_name := script_name_from_spec(package_spec, ())) is not None:
+        _LOGGER.info("Determined package name: %s", script_name)
+        return script_name
 
     if (pypi_name := valid_pypi_name(package_spec)) is not None:
         # pipx keeps the PyPI name even when the installed distribution calls itself something else

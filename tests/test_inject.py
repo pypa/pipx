@@ -789,6 +789,14 @@ def test_inject_req_file_with_byte_order_mark(tmp_path: Path, encoding: str) -> 
     assert list(PipxMetadata(CTX.venvs / "pycowsay").injected_packages) == ["black"]
 
 
+@pytest.mark.usefixtures("installed_pycowsay")
+def test_inject_single_inline_script(inline_script: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(inline_script.parent)
+    assert not run_pipx_cli(["inject", "pycowsay", inline_script.name])
+
+    assert list(PipxMetadata(CTX.venvs / "pycowsay").injected_packages) == ["hello"]
+
+
 @pytest.mark.parametrize(
     "create",
     [
