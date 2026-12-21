@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
+import traceback
 from dataclasses import replace
 from functools import partial
 from itertools import chain
@@ -305,7 +306,7 @@ def test_run_via_uv_tool_run_accepts_uppercase_localhost_file_url(exec_mock: Moc
     with pytest.raises(RuntimeError, match="exec"):
         run_via_uv_tool_run("tool", spec, _RUN_OPTIONS)
 
-    assert exec_mock.call_args.args[0][3:5] == ["--from", spec]
+    assert exec_mock.call_args.args[0][3:5] == ["--from", spec.replace("LOCALHOST", "localhost", 1)]
 
 
 @pytest.mark.usefixtures("fake_uv")
@@ -444,9 +445,11 @@ def test_translate_pip_args_for_uv_rejection_hides_url_credentials() -> None:
 
 
 def test_invalid_binary_value_hides_url_credentials() -> None:
+    value: Final[str] = "--index-url=https://user:password@packages.example/simple"
     with pytest.raises(PipxError) as error:
-        translate_pip_args_for_uv(["--only-binary", "--index-url=https://user:password@packages.example/simple"])
+        translate_pip_args_for_uv(["--only-binary", value])
 
+    assert "user:password" not in "".join(traceback.format_exception(error.value))
     assert " ".join(str(error.value).split()) == (
         "Invalid value for '--only-binary' in --pip-args: '--index-url=https://****:****@packages.example/simple'."
     )

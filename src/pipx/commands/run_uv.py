@@ -152,7 +152,7 @@ def _uv_requirement(spec: str, *, tool: bool = False) -> str:
                 and url.path.startswith("/")
                 and (os.name != "nt" or Path(urllib.parse.unquote(url.path).removeprefix("/")).is_absolute())
             ):
-                return normalized
+                return normalized.replace(f"://{url.netloc}", "://localhost", 1) if url.netloc else normalized
         elif url.netloc and url.scheme in {
             "http",
             "https",
@@ -261,9 +261,9 @@ def _update_format_control(flag: str, value: str, target: set[str], other: set[s
             package if package in {":all:", ":none:"} else canonicalize_name(package, validate=True)
             for package in value.split(",")
         ]
-    except InvalidName as error:
+    except InvalidName:
         msg = f"Invalid value for {flag!r} in --pip-args: {redact_url_credentials(value)!r}."
-        raise PipxError(msg) from error
+        raise PipxError(msg) from None
     # The last :all: erases everything before it, including the opposite restriction.
     if (last_all := max((index for index, package in enumerate(packages) if package == ":all:"), default=-1)) >= 0:
         target.clear()
