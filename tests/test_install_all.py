@@ -593,6 +593,19 @@ def make_snapshot(
     return create
 
 
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig"])
+def test_install_all_restores_snapshot_with_byte_order_mark(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path], encoding: str
+) -> None:
+    snapshot = make_snapshot([["install", "--backend", "uv", str(write_wheel(tmp_path, "demo", "1.0"))]])
+    snapshot.write_bytes(snapshot.read_text(encoding="utf-8").encode(encoding))
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    assert PipxMetadata(CTX.venvs / "demo").main_package.package_version == "1.0"
+
+
 @pytest.mark.parametrize(
     ("pin_args", "expected_pins"),
     [
@@ -1118,6 +1131,7 @@ def test_install_all_rejects_missing_spec_file(tmp_path: Path, capsys: pytest.Ca
     [
         pytest.param(b"\xff", "The spec metadata file {file} is not valid JSON.", id="binary"),
         pytest.param(b"{", "The spec metadata file {file} is not valid JSON.", id="truncated"),
+        pytest.param("{".encode("utf-16"), "The spec metadata file {file} is not valid JSON.", id="truncated-utf-16"),
         pytest.param(b"[]", "The spec metadata file {file} is invalid.", id="not-an-object"),
         pytest.param(b'{"venvs": []}', "The spec metadata file {file} is invalid.", id="venvs-not-an-object"),
         pytest.param(b'{"venvs": {}}', "No packages found in the spec metadata file {file}.", id="no-venvs"),
