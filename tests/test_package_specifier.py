@@ -155,8 +155,7 @@ def test_changeable_by_others_trusts_configured_uid(
 
     def owner(path: Path) -> os.stat_result:
         status = lstat(path)
-        uid = 201 if path == directory else 0
-        return os.stat_result((*status[: stat.ST_UID], uid, *status[stat.ST_UID + 1 :]))
+        return os.stat_result((*status[: stat.ST_UID], (201 if path == directory else 0), *status[stat.ST_UID + 1 :]))
 
     mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
     mocker.patch("os.geteuid", autospec=True, return_value=501)

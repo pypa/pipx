@@ -39,17 +39,15 @@ def compute_max_logs(raw: str | None) -> tuple[int, bool]:
 
 
 def compute_trusted_uids(raw: str | None) -> tuple[frozenset[int], bool]:
-    """Parse the user IDs that ``PIPX_TRUSTED_UIDS`` marks as trusted path owners.
-
-    :param raw: the raw variable value.
-    :returns: the trusted user IDs and whether the value was invalid.
-    """
     if raw is None or not (stripped := raw.strip()):
         return frozenset(), False
-    tokens: Final[list[str]] = stripped.replace(",", " ").split()
-    if not tokens or any(not token.isascii() or not token.isdecimal() for token in tokens):
+    tokens: Final[list[str]] = [token.strip() for token in stripped.split(",")]
+    if any(not token.isascii() or not token.isdecimal() for token in tokens):
         return frozenset(), True
-    return frozenset(map(int, tokens)), False
+    try:
+        return frozenset(map(int, tokens)), False
+    except ValueError:
+        return frozenset(), True
 
 
 __all__ = [

@@ -12,10 +12,11 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from pipx._env_parsing import compute_trusted_uids
 from pipx.constants import MINGW, WINDOWS
 from pipx.redact import redact_url_credentials
 from pipx.wrap import pipx_wrap, unwrapped
+
+from ._env_parsing import compute_trusted_uids
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

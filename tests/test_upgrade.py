@@ -77,17 +77,20 @@ def test_upgrade_reports_latest_version(capsys: pytest.CaptureFixture[str], scop
 def test_upgrade_trusts_configured_interpreter_owner(
     mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert not run_pipx_cli(["install", "pycowsay"])
-    capsys.readouterr()
-    interpreter: Final[Path] = get_venv_paths(CTX.venvs / "pycowsay")[1].resolve()
+    interpreter: Path | None = None
     lstat = Path.lstat
 
     def owner(path: Path) -> os.stat_result:
         status = lstat(path)
-        uid = 201 if path == interpreter else 0
-        return os.stat_result((*status[: stat.ST_UID], uid, *status[stat.ST_UID + 1 :]))
+        return os.stat_result((*status[: stat.ST_UID], (201 if path == interpreter else 0), *status[stat.ST_UID + 1 :]))
 
     mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
+    assert not run_pipx_cli(["install", "pycowsay"])
+    capsys.readouterr()
+    interpreter = get_venv_paths(CTX.venvs / "pycowsay")[1].resolve()
+    assert run_pipx_cli(["upgrade", "pycowsay"])
+    assert "It belongs to user ID 201." in capsys.readouterr().err
+
     monkeypatch.setenv("PIPX_TRUSTED_UIDS", "201")
 
     assert not run_pipx_cli(["upgrade", "pycowsay"])
