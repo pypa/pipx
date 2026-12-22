@@ -12,6 +12,7 @@ from pipx.emojis import HAZARD
 __lazy_modules__ = [
     "argcomplete",
     "fcntl",
+    "io",
     "packaging.utils",
     "pipx",
     "pipx.backends",
@@ -51,6 +52,7 @@ import typing
 import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from io import TextIOWrapper
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NoReturn, TextIO, cast
 
@@ -128,7 +130,6 @@ if not WINDOWS:
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from io import TextIOWrapper
     from typing import BinaryIO
 
     from pipx.commands.cache import CacheData
@@ -207,6 +208,7 @@ def _dispatch(argv: list[str]) -> ExitCode:
     except PipxError as error:
         # The parser needs the local paths for help and completion, but --global can bypass a local path error.
         actions_home_error = error
+    _make_stdout_accept_paths()
     parser: Final[argparse.ArgumentParser] = get_command_parser()
     argcomplete.autocomplete(parser, always_complete_options=False)
     parsed_pipx_args: Final[argparse.Namespace] = parse_pipx_args(parser, argv)
@@ -229,6 +231,28 @@ def _dispatch(argv: list[str]) -> ExitCode:
             )
         )
         return ExitCode(1)
+
+
+def _make_stdout_accept_paths() -> None:
+    # before Python 3.15, Windows encodes redirected output in the ANSI code page, which may not cover the user's folder
+    if not isinstance(sys.stdout, TextIOWrapper):
+        return
+    # Resolving unrelated paths here can make even --version fail on a symlink loop.
+    locations = (
+        str(Path.home()),
+        str(CTX.home),
+        str(CTX.bin_dir),
+        str(CTX.man_dir),
+        str(CTX.venv_cache),
+        str(CTX.logs),
+        get_default_python_spec(),
+        *(os.getenv(name, "") for name in ENVIRONMENT_VARIABLES),
+        os.getenv("UV_CACHE_DIR", ""),
+    )
+    try:
+        "".join(locations).encode(sys.stdout.encoding, sys.stdout.errors or "strict")
+    except UnicodeEncodeError:
+        sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
 
 
 def get_command_parser(*, prog: str | None = None) -> argparse.ArgumentParser:

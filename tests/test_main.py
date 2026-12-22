@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import json
 import os
@@ -10,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, TypedDict
 
@@ -67,6 +69,58 @@ def test_help_text(exit_early: MockType, capsys: pytest.CaptureFixture[str], arg
 
     exit_early.assert_called_with(0)
     assert expected in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("folder", "encoding"),
+    [
+        pytest.param("Jos\N{LATIN SMALL LETTER E WITH ACUTE}", "cp1252", id="fits-code-page"),
+        pytest.param("\N{LATIN CAPITAL LETTER L WITH STROKE}ukasz", "utf-8", id="outside-code-page"),
+    ],
+)
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["environment", "--value", "PIPX_HOME"], id="environment-value"),
+        pytest.param(["cache", "dir"], id="cache-dir"),
+        pytest.param(["interpreter", "list"], id="interpreter-list"),
+        pytest.param(["--help"], id="help"),
+    ],
+)
+def test_redirected_output_keeps_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], folder: str, encoding: str
+) -> None:
+    monkeypatch.setattr(paths, "OVERRIDE_PIPX_HOME", tmp_path / folder)
+    CTX.make_local()
+    monkeypatch.setattr(sys, "stdout", TextIOWrapper(output := BytesIO(), encoding="cp1252"))
+
+    with contextlib.suppress(SystemExit):  # argparse exits after printing the help
+        run_pipx_cli(argv)
+    sys.stdout.flush()
+
+    assert str(tmp_path / folder) in output.getvalue().decode(encoding)
+
+
+@pytest.mark.parametrize("name", ["UV_CACHE_DIR", "PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR"])
+def test_redirected_environment_path(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    folder = "/\N{LATIN CAPITAL LETTER L WITH STROKE}ukasz/cache"
+    monkeypatch.setenv(name, folder)
+    monkeypatch.setattr(sys, "stdout", TextIOWrapper(output := BytesIO(), encoding="cp1252"))
+
+    assert run_pipx_cli(["environment", "--value", name]) == 0
+    sys.stdout.flush()
+    assert output.getvalue().decode().splitlines() == [folder]
+
+
+@SKIP_IF_WINDOWS
+def test_version_with_cyclic_completion_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (loop := tmp_path / "loop").symlink_to("loop")
+    monkeypatch.setenv("PIPX_COMPLETION_DIR", str(loop))
+    CTX.make_local()
+
+    with pytest.raises(SystemExit) as exc:
+        run_pipx_cli(["--version"])
+    assert exc.value.code == 0
 
 
 def test_version(exit_early: MockType, capsys: pytest.CaptureFixture[str]) -> None:
