@@ -201,7 +201,10 @@ def _install_spec_venv(
     venv_dir: Final[Path] = venv_container.get_venv_dir(package_name)
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # report setup and installer failures for this snapshot entry
-        package_pip_args: Final[list[list[str]]] = _snapshot_pip_args(venv_metadata, packages, venv_dir, options)
+        backend: Final[str] = _snapshot_backend(venv_dir, venv_metadata, options)
+        package_pip_args: Final[list[list[str]]] = _snapshot_pip_args(
+            venv_metadata, packages, venv_dir, options, backend
+        )
         with (
             locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock,
             pinned_constraints((main_package,) if main_package.lock_file is None else ()) as main_constraints,
@@ -228,7 +231,7 @@ def _install_spec_venv(
                         zip(packages[1:], injected_specs, package_pip_args[1:], strict=False),
                         options.cooldown.days,
                         package_cooldown,
-                        backend=options.backend.cli or venv_metadata.backend,
+                        backend=backend,
                     ),
                     main_package.lock_file,
                     main_record=main_package,
@@ -314,12 +317,19 @@ def _install_spec_venv(
     return venv_dir.name, True
 
 
+def _snapshot_backend(venv_dir: Path, venv_metadata: PipxMetadata, options: InstallOptions) -> str:
+    # an existing environment keeps its recorded backend whatever --backend says, so its pip args must match that one
+    existing: Final[PipxMetadata] = PipxMetadata(venv_dir)
+    if existing.read_metadata_version is not None:
+        return existing.backend
+    return options.backend.cli or venv_metadata.backend
+
+
 def _snapshot_pip_args(
-    venv_metadata: PipxMetadata, packages: list[PackageInfo], venv_dir: Path, options: InstallOptions
+    venv_metadata: PipxMetadata, packages: list[PackageInfo], venv_dir: Path, options: InstallOptions, backend: str
 ) -> list[list[str]]:
-    backend = options.backend.cli
     pip_args = options.pip_args
-    if backend is None or backend == venv_metadata.backend:
+    if backend == venv_metadata.backend:
         return [
             with_recorded_index(pip_args, package.pip_args, venv_dir, venv_metadata.backend) for package in packages
         ]

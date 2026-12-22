@@ -1099,6 +1099,31 @@ def test_install_all_refuses_untranslatable_index_args(
     )
 
 
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.usefixtures("pipx_temp_env")
+@pytest.mark.parametrize(
+    ("recorded_args", "install_all_flags"),
+    [
+        pytest.param("--index-url {index}", ["--force"], id="force-index-url"),
+        pytest.param("--keyring-provider import", [], id="kept-untranslatable"),
+    ],
+)
+def test_install_all_keeps_pip_args_for_an_existing_environments_backend(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], recorded_args: str, install_all_flags: list[str]
+) -> None:
+    # pipx keeps an existing environment on its recorded backend, so the recorded pip args must not be rewritten for uv
+    recorded: Final[str] = recorded_args.format(index=os.environ["PIP_INDEX_URL"])
+    assert not run_pipx_cli(["install", "--backend", "pip", f"--pip-args={recorded}", "pycowsay"])
+    capsys.readouterr()
+    assert not run_pipx_cli(["list", "--json"])
+    (spec_file := tmp_path / "pipx.json").write_text(capsys.readouterr().out, encoding="utf-8")
+
+    assert not run_pipx_cli(["install-all", *install_all_flags, "--backend", "uv", str(spec_file)])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    assert (metadata.backend, metadata.main_package.pip_args) == ("pip", recorded.split())
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_all_rejects_missing_spec_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     spec_file: Final[Path] = tmp_path / "pipx.json"
