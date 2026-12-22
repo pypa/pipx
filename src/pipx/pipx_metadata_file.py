@@ -11,6 +11,7 @@ __lazy_modules__ = [
     "tempfile",
 ]
 
+import codecs
 import json
 import logging
 import stat
@@ -643,8 +644,17 @@ def load_spec_file(path: Path) -> _RawSpecFile:
     :param path: the spec file to load.
     :returns: the content of the file.
     """
-    with Path(path).open(encoding="utf-8") as handle:
-        return json.load(handle, object_hook=_json_decoder_object_hook)
+    raw = Path(path).read_bytes()
+    # Tolerate byte-order marks left behind by editors and shell redirections
+    # (e.g. a PowerShell ``>`` redirect writes UTF-16LE with a BOM), which would
+    # otherwise make the JSON parse fail on an otherwise valid snapshot.
+    if raw.startswith(codecs.BOM_UTF8):
+        text = raw.decode("utf-8-sig")
+    elif raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = raw.decode("utf-16")
+    else:
+        text = raw.decode("utf-8")
+    return json.loads(text, object_hook=_json_decoder_object_hook)
 
 
 __all__ = [
