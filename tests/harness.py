@@ -414,7 +414,8 @@ def fake_parent(  # one keyword per stat field a platform sets on a parent direc
     def status(path: Path) -> os.stat_result:
         found: Final[os.stat_result] = lstat(path)
         if path != parent:
-            return os.stat_result((*found[: stat.ST_UID], 0, *found[stat.ST_UID + 1 :]))
+            safe_mode = found.st_mode & ~(stat.S_IWGRP | stat.S_IWOTH)
+            return os.stat_result((safe_mode, *found[1 : stat.ST_UID], 0, *found[stat.ST_UID + 1 :]))
         return os.stat_result((stat.S_IFDIR | mode, *found[1 : stat.ST_UID], uid, gid, *found[stat.ST_GID + 1 :]))
 
     mocker.patch.object(Path, "lstat", autospec=True, side_effect=status)
