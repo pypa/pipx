@@ -198,16 +198,25 @@ def _install_spec_venv(
 ) -> tuple[str, bool]:
     main_package: Final[PackageInfo] = venv_metadata.main_package
     package_name: Final[str] = f"{main_package.package}{main_package.exposure.suffix}"
-    venv_dir: Final[Path] = venv_container.get_venv_dir(package_name)
+    venv_dir = venv_container.get_venv_dir(package_name)
     packages: Final[list[PackageInfo]] = [main_package, *venv_metadata.injected_packages.values()]
     try:  # ruff:ignore[too-many-statements-in-try-clause]  # report setup and installer failures for this snapshot entry
-        package_pip_args: Final[list[list[str]]] = _snapshot_pip_args(venv_metadata, packages, venv_dir, options)
         with (
             locked_in_order(venv_container.venv_lock(venv_dir)) as venv_lock,
             pinned_constraints((main_package,) if main_package.lock_file is None else ()) as main_constraints,
             ExitStack() as replay,
         ):
+            venv_dir = recover_reinstall(venv_dir)
             _reject_non_directory_store_entry(venv_dir, package_name)
+            backend: Final[str] = Venv(
+                venv_dir, backend=replace(options.backend, cli=options.backend.cli or venv_metadata.backend)
+            ).backend_name
+            restores = options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
+            package_pip_args: Final[list[list[str]]] = (
+                _snapshot_pip_args(venv_metadata, packages, venv_dir, options.pip_args, backend)
+                if restores
+                else [options.pip_args]
+            )
             deferred_messages = replay.enter_context(
                 publish_pinned_snapshot(
                     venv_dir, options, enabled=bool(venv_metadata.injected_packages) or main_package.pinned
@@ -216,7 +225,6 @@ def _install_spec_venv(
             package_cooldown: Final[int | None] = _resolve_cooldown(
                 main_package.lock_file, options.cooldown, main_package.cooldown_days, modifies_existing=False
             )
-            restores = options.existing.force or not venv_dir.is_dir() or not any(venv_dir.iterdir())
             validate_recorded_source(main_package.lock_file, venv_dir)
             main_spec, *injected_specs = [
                 _generate_package_spec(package, venv_dir) for package in (packages if restores else (main_package,))
@@ -228,7 +236,7 @@ def _install_spec_venv(
                         zip(packages[1:], injected_specs, package_pip_args[1:], strict=False),
                         options.cooldown.days,
                         package_cooldown,
-                        backend=options.backend.cli or venv_metadata.backend,
+                        backend=backend,
                     ),
                     main_package.lock_file,
                     main_record=main_package,
@@ -237,7 +245,7 @@ def _install_spec_venv(
             interpreter, python_from_snapshot = _snapshot_interpreter(venv_dir, venv_metadata, options)
             installed: Final[OperationResult[InstallData]] = install(
                 venv_dir,
-                [main_package.package] if injected_specs and main_package.package else None,
+                [main_package.package] if main_package.package and (not restores or injected_specs) else None,
                 [main_spec],
                 InstallOptions(
                     local_bin_dir=options.local_bin_dir,
@@ -274,7 +282,7 @@ def _install_spec_venv(
                         pinned=main_package.pinned,
                         cooldown_days=package_cooldown,
                     ),
-                    backend=replace(options.backend, cli=options.backend.cli or venv_metadata.backend),
+                    backend=replace(options.backend, cli=backend),
                     cooldown=CooldownOptions(cli_days=package_cooldown if main_package.lock_file is None else None),
                 ),
                 venv_lock=venv_lock,
@@ -314,12 +322,16 @@ def _install_spec_venv(
     return venv_dir.name, True
 
 
+def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
+    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
+        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
+        raise PipxError(msg)
+
+
 def _snapshot_pip_args(
-    venv_metadata: PipxMetadata, packages: list[PackageInfo], venv_dir: Path, options: InstallOptions
+    venv_metadata: PipxMetadata, packages: list[PackageInfo], venv_dir: Path, pip_args: list[str], backend: str
 ) -> list[list[str]]:
-    backend = options.backend.cli
-    pip_args = options.pip_args
-    if backend is None or backend == venv_metadata.backend:
+    if backend == venv_metadata.backend:
         return [
             with_recorded_index(pip_args, package.pip_args, venv_dir, venv_metadata.backend) for package in packages
         ]
@@ -330,7 +342,7 @@ def _snapshot_pip_args(
         translate_pip_args(
             trusted_recorded_pip_args(
                 kept_recorded_pip_args(pip_args, package.pip_args, venv_metadata.backend, backend),
-                venv_metadata.venv_dir,
+                venv_dir,
             ),
             backend,
             environment,
@@ -354,12 +366,6 @@ def _snapshot_pip_args(
             f"; translated for {backend}: {' '.join(kept)}" if kept else "",
         )
     return [[*translated, *pip_args] for translated, _ in translations]
-
-
-def _reject_non_directory_store_entry(venv_dir: Path, package_name: str) -> None:
-    if not venv_dir.is_dir() and (venv_dir.exists() or venv_dir.is_symlink()):
-        msg = f"Cannot install {package_name}: {venv_dir} is not a directory. Move or remove it and try again."
-        raise PipxError(msg)
 
 
 def _resolve_cooldown(
