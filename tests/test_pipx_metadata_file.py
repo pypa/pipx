@@ -559,3 +559,19 @@ def test_pipx_metadata_corrupt_write_logs_without_url_credentials(
         metadata.write()
 
     assert (redact_url_credentials(index) in caplog.text, "s3cr3ttok" in caplog.text) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "encoding",
+    [
+        pytest.param("utf-8", id="plain-utf8"),
+        pytest.param("utf-8-sig", id="utf8-bom"),
+        pytest.param("utf-16", id="utf16le-bom-powershell-redirect"),
+    ],
+)
+def test_load_spec_file_tolerates_bom(tmp_path: Path, encoding: str) -> None:
+    spec_file: Final[Path] = tmp_path / "pipx-metadata.json"
+    spec_file.write_text('{"pipx_version": "1.2.0"}', encoding=encoding)
+
+    spec = pipx_metadata_file.load_spec_file(spec_file)
+    assert spec["pipx_version"] == "1.2.0"
