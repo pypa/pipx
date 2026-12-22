@@ -982,7 +982,7 @@ def test_list_accepts_app_named_before_last_dot(capsys: pytest.CaptureFixture[st
 
 @pytest.fixture
 def app_named_before_last_dot(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     dotted_app_wheel: Path,
 ) -> None:
     assert not run_pipx_cli(["install", "--suffix=@1", str(dotted_app_wheel)])
@@ -1102,7 +1102,7 @@ def test_copied_static_app_of_unsuffixed_venv_survives_suffixed_removal(
 
 @pytest.fixture
 def static_scripts_wheel(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     mocker: MockerFixture,
     make_wheel: Callable[[dict[str, str]], Path],
 ) -> Path:

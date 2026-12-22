@@ -324,7 +324,7 @@ def test_global_install_creates_shared_libs_in_global_home(monkeypatch: pytest.M
 
 @pytest.fixture
 # The dependency creates a fresh shared-library environment first.
-def shared_pip_layout(pipx_ultra_temp_env: None) -> dict[str, Path]:  # ruff:ignore[unused-function-argument]
+def shared_pip_layout(pipx_ultra_temp_env: None) -> dict[str, Path]:  # ruff:ignore[unused-function-parameter]
     # empty files stand in for pip, sparing a pip install per test
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", shared_libs.SHARED_LIBS.root], check=True)
     shared_libs.SHARED_LIBS.pip_path.touch()
@@ -374,7 +374,7 @@ def test_shared_libs_checks_python_compatibility(version: str, *, valid: bool) -
 
 @pytest.fixture
 def legacy_shared_pip(
-    pipx_ultra_temp_env: None,  # ruff:ignore[unused-function-argument]  # activate isolated paths before venv creation
+    pipx_ultra_temp_env: None,  # ruff:ignore[unused-function-parameter]  # activate isolated paths before venv creation
 ) -> Path:
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", shared_libs.SHARED_LIBS.root], check=True)
     site_packages: Final[Path] = get_site_packages(shared_libs.SHARED_LIBS.python_path)[0]
@@ -648,7 +648,7 @@ def test_upgrade_all_keeps_pip_repair_output(
 
 @pytest.fixture
 def app_with_outdated_shared_pip(
-    pipx_ultra_temp_env: None,  # ruff:ignore[unused-function-argument]  # install in a fresh shared environment
+    pipx_ultra_temp_env: None,  # ruff:ignore[unused-function-parameter]  # install in a fresh shared environment
 ) -> None:
     assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
     (metadata := shared_libs.SHARED_LIBS.site_packages[0] / "pip-24.0.dist-info").mkdir()
@@ -658,7 +658,7 @@ def app_with_outdated_shared_pip(
 @pytest.fixture(params=[pytest.param(False, id="missing-launcher"), pytest.param(True, id="new-root")])
 def unavailable_shared_pip(
     request: pytest.FixtureRequest,
-    app_with_outdated_shared_pip: None,  # ruff:ignore[unused-function-argument]  # initialize the app first
+    app_with_outdated_shared_pip: None,  # ruff:ignore[unused-function-parameter]  # initialize the app first
     mocker: MockerFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -699,7 +699,7 @@ def test_reinstall_can_switch_to_uv_with_outdated_shared_pip(mocker: MockerFixtu
 
 @pytest.fixture
 # The dependency creates a fresh shared-library environment first.
-def upgrade_subprocess(pipx_ultra_temp_env: None, mocker: MockerFixture) -> MockType:  # ruff:ignore[unused-function-argument]
+def upgrade_subprocess(pipx_ultra_temp_env: None, mocker: MockerFixture) -> MockType:  # ruff:ignore[unused-function-parameter]
     shared_libs.SHARED_LIBS.create(verbose=True, pip_args=[])
     shared_libs.SHARED_LIBS.has_been_updated_this_run = False
     return mocker.patch(

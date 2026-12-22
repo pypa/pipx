@@ -269,7 +269,7 @@ def test_list_json(capsys: pytest.CaptureFixture[str], tmp_path: Path, venv_bin_
 
 @pytest.fixture
 def self_managed_pipx(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     tmp_path: Path,
 ) -> PipxMetadata:
     assert not run_pipx_cli(["install", str(write_wheel(tmp_path / "wheels", "pipx", "1.0"))])

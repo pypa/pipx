@@ -125,7 +125,7 @@ def test_unreadable_standalone_python_index_is_refreshed(
 
 @pytest.fixture
 def cached_index(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the cache path belongs to the isolated home
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the cache path belongs to the isolated home
     mocker: MockerFixture,
 ) -> tuple[Path, list[tuple[str, str]]]:
     (cache_dir := standalone_python.CTX.standalone_python_cachedir).mkdir(parents=True, exist_ok=True)
@@ -754,7 +754,7 @@ def test_list_standalone_interpreters_by_name(capsys: pytest.CaptureFixture[str]
 
 @pytest.fixture
 def reverse_cache_order(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # create the builds in the temporary cache
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # create the builds in the temporary cache
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cache: Final[Path] = CTX.standalone_python_cachedir
@@ -780,8 +780,8 @@ def test_list_standalone_interpreters_by_name_json(capsys: pytest.CaptureFixture
 
 @pytest.fixture
 def pycowsay_on_fetched_python(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
-    mocked_github_api: None,  # ruff:ignore[unused-function-argument]  # the fetched build comes from the canned index
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
+    mocked_github_api: None,  # ruff:ignore[unused-function-parameter]  # the fetched build comes from the canned index
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -904,7 +904,7 @@ def test_prune_counts_build_moved_to_trash(capsys: pytest.CaptureFixture[str], m
 
 @pytest.fixture
 def pruned_unused_interpreter(
-    pycowsay_on_fetched_python: None,  # ruff:ignore[unused-function-argument]  # prune needs an interpreter to remove
+    pycowsay_on_fetched_python: None,  # ruff:ignore[unused-function-parameter]  # prune needs an interpreter to remove
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert not run_pipx_cli(["uninstall", "pycowsay"])
@@ -1190,7 +1190,7 @@ def test_upgrade_standalone_interpreter_reports_failures_in_human_output(
 
 
 @pytest.fixture
-def three_standalone_envs(pipx_temp_env: None) -> None:  # ruff:ignore[unused-function-argument]  # isolates temp pipx home
+def three_standalone_envs(pipx_temp_env: None) -> None:  # ruff:ignore[unused-function-parameter]  # isolates temp pipx home
     for python_version in ("3.11", "3.12", "3.13"):
         interpreter_python = (CTX.standalone_python_cachedir / python_version).joinpath(*_STANDALONE_EXECUTABLE)
         interpreter_python.parent.mkdir(parents=True)

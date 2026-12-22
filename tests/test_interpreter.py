@@ -171,7 +171,7 @@ def test_windows_python_no_version_with_venv(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.fixture
-def windows_default_python(monkeypatch: pytest.MonkeyPatch, uncached_default_python: None) -> None:  # ruff:ignore[unused-function-argument]  # the cache must be clear before and after
+def windows_default_python(monkeypatch: pytest.MonkeyPatch, uncached_default_python: None) -> None:  # ruff:ignore[unused-function-parameter]  # the cache must be clear before and after
     monkeypatch.setattr(pipx.interpreter, "WINDOWS", True)
     monkeypatch.delenv("PIPX_DEFAULT_PYTHON", raising=False)
 
@@ -220,7 +220,7 @@ def test_windows_python_no_venv_store_stub_rejected(mocker: MockerFixture, retur
 
 
 @pytest.fixture
-def windows_store_python(monkeypatch: pytest.MonkeyPatch, windows_default_python: None) -> None:  # ruff:ignore[unused-function-argument]  # the store Python is looked up as the Windows default
+def windows_store_python(monkeypatch: pytest.MonkeyPatch, windows_default_python: None) -> None:  # ruff:ignore[unused-function-parameter]  # the store Python is looked up as the Windows default
     monkeypatch.setattr(pipx.interpreter, "has_venv", lambda: False)
     monkeypatch.setattr(pipx.interpreter, "which_on_path", {"python": "WindowsApps"}.get)
 

@@ -70,7 +70,7 @@ class PipBackend(Backend):
 
     name = PIP
 
-    def needs_shared_libs(self) -> bool:  # ruff:ignore[no-self-use]  # Backend interface method, must dispatch polymorphically
+    def needs_shared_libs(self) -> bool:  # ruff:ignore[unused-self]  # Backend interface method, must dispatch polymorphically
         """Return whether environments need the shared pip libraries.
 
         :returns: always True, as pip environments run the shared libraries.
@@ -116,7 +116,7 @@ class PipBackend(Backend):
             )
             safe_unlink(site_config)
 
-    def create_venv(  # ruff:ignore[no-self-use, too-many-arguments]  # Backend interface method mirroring venv-creation inputs
+    def create_venv(  # ruff:ignore[unused-self, too-many-parameters]  # Backend interface method mirroring venv-creation inputs
         self,
         root: Path,
         *,
@@ -201,7 +201,7 @@ class PipBackend(Backend):
             verbose=verbose,
         )
 
-    def install(  # ruff:ignore[too-many-arguments]  # Backend interface method mapping flags to pip options
+    def install(  # ruff:ignore[too-many-parameters]  # Backend interface method mapping flags to pip options
         self,
         *,
         venv_root: Path,
@@ -362,7 +362,7 @@ class PipBackend(Backend):
         )
         return outdated_packages_from_process(process)
 
-    def run_raw_pip(  # ruff:ignore[too-many-arguments]  # Backend interface method passing raw pip controls through
+    def run_raw_pip(  # ruff:ignore[too-many-parameters]  # Backend interface method passing raw pip controls through
         self,
         *,
         venv_root: Path,

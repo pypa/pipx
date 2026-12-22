@@ -266,7 +266,7 @@ def uv_binary(tmp_path: Path, mocker: MockerFixture) -> Path:
 
 @pytest.fixture
 def uv_run_subprocess(
-    uv_binary: Path,  # ruff:ignore[unused-function-argument]  # UvBackend() must find the patched uv
+    uv_binary: Path,  # ruff:ignore[unused-function-parameter]  # UvBackend() must find the patched uv
     mocker: MockerFixture,
 ) -> MockType:
     return mocker.patch(

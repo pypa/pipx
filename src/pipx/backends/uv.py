@@ -104,14 +104,14 @@ class UvBackend(Backend):
         _, source = find_uv_binary()
         _LOGGER.info("using %s uv %s from %s", source, _check_uv_version(self._binary), self._binary)
 
-    def needs_shared_libs(self) -> bool:  # ruff:ignore[no-self-use]  # Backend interface method, must dispatch polymorphically
+    def needs_shared_libs(self) -> bool:  # ruff:ignore[unused-self]  # Backend interface method, must dispatch polymorphically
         """Return whether environments need the shared pip libraries.
 
         :returns: always False, as uv environments ship no pip.
         """
         return False
 
-    def upgrade_packaging_libraries(  # ruff:ignore[no-self-use]  # Backend interface method, must dispatch polymorphically
+    def upgrade_packaging_libraries(  # ruff:ignore[unused-self]  # Backend interface method, must dispatch polymorphically
         self, venv_python: Path, pip_args: list[str]
     ) -> None:
         """Do nothing, as uv environments ship no pip to upgrade.
@@ -121,7 +121,7 @@ class UvBackend(Backend):
         """
         del venv_python, pip_args  # uv venvs ship no pip to upgrade
 
-    def create_venv(  # ruff:ignore[too-many-arguments]  # Backend interface method mirroring venv-creation inputs
+    def create_venv(  # ruff:ignore[too-many-parameters]  # Backend interface method mirroring venv-creation inputs
         self,
         root: Path,
         *,
@@ -181,7 +181,7 @@ class UvBackend(Backend):
             "UV_PROJECT": None if explicit_directory else str(CTX.home),
         }
 
-    def install(  # ruff:ignore[too-many-arguments]  # Backend interface method mapping flags to uv options
+    def install(  # ruff:ignore[too-many-parameters]  # Backend interface method mapping flags to uv options
         self,
         *,
         venv_root: Path,
@@ -480,7 +480,7 @@ class UvBackend(Backend):
         )
         return outdated_packages_from_process(process)
 
-    def run_raw_pip(  # ruff:ignore[too-many-arguments]  # Backend interface method passing raw pip controls through
+    def run_raw_pip(  # ruff:ignore[too-many-parameters]  # Backend interface method passing raw pip controls through
         self,
         *,
         venv_root: Path,
