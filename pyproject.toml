@@ -299,10 +299,6 @@ mode = "universal"
 base-group = "project-runtime"
 default-groups = []
 uploaded-prior-to = "P7D"
-# expires 2026-12-29
-packages.python-sbom.uploaded-prior-to = 2026-12-14T23:04:06Z
-# expires 2026-12-29
-packages.python-sbom-backend.uploaded-prior-to = 2026-12-14T23:46:04Z
 # expires 2026-12-26
 packages.release-creator.uploaded-prior-to = 2026-12-19T15:33:00Z
 decision-order = "stable"
