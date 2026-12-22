@@ -107,4 +107,7 @@ through ``install-all --pip-args`` so pipx resolves it from the current director
     $ pipx list --output json > pipx.json
     $ pipx install-all pipx.json
 
+``pipx install-all`` accepts UTF-8 and UTF-16 snapshots with a byte order mark. Windows PowerShell 5.1 writes UTF-16LE
+when you redirect output with ``>``.
+
 ``--json`` is a legacy alias only on ``list``; every other command uses ``--output json``.

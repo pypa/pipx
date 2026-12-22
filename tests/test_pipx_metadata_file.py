@@ -35,6 +35,7 @@ from pipx.pipx_metadata_file import (
     PackageInfo,
     PackageResources,
     PipxMetadata,
+    load_spec_file,
 )
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
@@ -561,17 +562,8 @@ def test_pipx_metadata_corrupt_write_logs_without_url_credentials(
     assert (redact_url_credentials(index) in caplog.text, "s3cr3ttok" in caplog.text) == (True, False)
 
 
-@pytest.mark.parametrize(
-    "encoding",
-    [
-        pytest.param("utf-8", id="plain-utf8"),
-        pytest.param("utf-8-sig", id="utf8-bom"),
-        pytest.param("utf-16", id="utf16le-bom-powershell-redirect"),
-    ],
-)
-def test_load_spec_file_tolerates_bom(tmp_path: Path, encoding: str) -> None:
-    spec_file: Final[Path] = tmp_path / "pipx-metadata.json"
-    spec_file.write_text('{"pipx_version": "1.2.0"}', encoding=encoding)
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+def test_load_spec_file_with_byte_order_mark(tmp_path: Path, encoding: str) -> None:
+    (spec := tmp_path / "pipx.json").write_text('\ufeff{"pipx_spec_version": "0.1", "venvs": {}}', encoding=encoding)
 
-    spec = pipx_metadata_file.load_spec_file(spec_file)
-    assert spec["pipx_version"] == "1.2.0"
+    assert load_spec_file(spec) == {"pipx_spec_version": "0.1", "venvs": {}}
