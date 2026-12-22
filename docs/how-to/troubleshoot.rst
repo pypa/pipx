@@ -278,9 +278,10 @@ counterparts) at directories you can write; see :doc:`configure-paths`.
  pipx cannot trust the Python interpreter
 ******************************************
 
-On macOS and Linux, pipx checks the interpreter and each directory and symbolic link on the way to it before using an
-installed environment. The error names the first path it rejects. On macOS, pipx accepts group write permission for
-the system's ``admin`` group, including on a Homebrew directory such as ``/opt/homebrew/opt``.
+On macOS, Linux and Android, pipx checks the interpreter and each directory and symbolic link on the way to it before
+using an installed environment. The error names the first path it rejects. On macOS, pipx accepts group write permission
+for the system's ``admin`` group, including on a Homebrew directory such as ``/opt/homebrew/opt``. On Android, it
+accepts the ``system`` user and group, which own ``/data`` and ``/data/data``.
 
 If write permission causes the error, pipx names the group by its numeric ID, reports write permission for others,
 or reports both. For a path you own, the suggested ``chmod`` command removes the rejected permissions. For example,

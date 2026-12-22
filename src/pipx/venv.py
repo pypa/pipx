@@ -64,6 +64,7 @@ from pipx.interpreter import absolute_python_path, get_default_python, recordabl
 from pipx.options import DEFAULT_BACKEND_OPTIONS, BackendOptions, ExposureOptions
 from pipx.package_specifier import (
     absolute_path_pip_args,
+    android_system_ids,
     assert_single_pip_cutoff,
     fix_package_name,
     get_extras,
@@ -1482,6 +1483,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
     from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     uid: Final[int] = geteuid()
+    trusted: Final[set[int]] = {0, uid, *android_system_ids()}
     macos_admin_gid: Final[int | None] = _macos_admin_gid()
     parent, *parts = interpreter.parts
     directory = Path(parent)
@@ -1497,7 +1499,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
         if (entry := _interpreter_entry(component)) is None:
             return component, "Run"
         status, target = entry
-        if status.st_uid not in {0, uid}:
+        if status.st_uid not in trusted:
             return component, f"It belongs to user ID {status.st_uid}. Run"
         if target is not None:
             link_count += 1
@@ -1544,7 +1546,10 @@ def _interpreter_component_problem(
     mode: Final[int] = status.st_mode
     # By default macOS administrators can use sudo, and Homebrew uses their group.
     group_write: Final[bool] = bool(
-        mode & stat.S_IWGRP and status.st_gid != admin_gid and not private_group(component, status.st_gid)
+        mode & stat.S_IWGRP
+        and status.st_gid != admin_gid
+        and status.st_gid not in android_system_ids()
+        and not private_group(component, status.st_gid)
     )
     # A sticky parent protects the next component, whose ownership must still be checked.
     other_write: Final[bool] = bool(mode & stat.S_IWOTH)

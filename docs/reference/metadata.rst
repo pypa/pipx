@@ -106,7 +106,8 @@ The current schema version is ``0.13`` (``pipx_metadata_version``). pipx migrate
         is not valid UTF-8, or when the locale encoding is not UTF-8 and an account name is not ASCII. That lookup
         includes members systemd adds, except while the systemd user database service is down: glibc then reports
         success without them. A group password set with ``gpasswd`` lets other accounts join the group, so do not set
-        one on your own group. A sticky directory can protect an existing entry you or root own. Commands that accept
+        one on your own group. On Android, pipx also trusts the ``system`` user and group (ID 1000), which own ``/data``
+        and ``/data/data``. A sticky directory can protect an existing entry you or root own. Commands that accept
         ``--pip-args`` can take those options again for a single run. ``pipx list --outdated`` reports the environment
         as failed when a recorded source fails these checks.
 

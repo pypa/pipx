@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from harness import ONLY_LINUX, SKIP_IF_WINDOWS, own_primary_group
+from harness import ONLY_LINUX, REFUSED_SYSTEM_PARENTS, SKIP_IF_WINDOWS, fake_parent, own_primary_group
 from pipx import package_specifier
 from pipx.backends import PIP, UV
 from pipx.package_specifier import (
@@ -122,6 +122,36 @@ def test_recorded_source_reports_an_unreadable_entry(tmp_path: Path, mocker: Moc
 
     assert changeable_by_others(alias) == alias
     assert list(traversal.spy_return) == []
+
+
+@SKIP_IF_WINDOWS
+def test_changeable_by_others_trusts_the_android_system_account(
+    tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (parent := tmp_path / "data").mkdir()
+    (home := parent / "pipx").mkdir()
+    fake_parent(mocker, monkeypatch, parent, android=True, uid=1000, gid=1000, mode=0o771)
+
+    assert changeable_by_others(home) is None
+
+
+@SKIP_IF_WINDOWS
+@REFUSED_SYSTEM_PARENTS
+def test_changeable_by_others_refuses_a_parent_outside_the_android_system_account(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    android: bool,
+    uid: int,
+    gid: int,
+    mode: int,
+) -> None:
+    (parent := tmp_path / "data").mkdir()
+    (home := parent / "pipx").mkdir()
+    fake_parent(mocker, monkeypatch, parent, android=android, uid=uid, gid=gid, mode=mode)
+
+    assert changeable_by_others(home) == parent
 
 
 @ONLY_LINUX
