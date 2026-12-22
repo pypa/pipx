@@ -101,6 +101,28 @@ def test_redirected_output_keeps_paths(
     assert str(tmp_path / folder) in output.getvalue().decode(encoding)
 
 
+@pytest.mark.parametrize("name", ["UV_CACHE_DIR", "PIPX_GLOBAL_HOME", "PIPX_GLOBAL_BIN_DIR"])
+def test_redirected_environment_path(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    folder = "/\N{LATIN CAPITAL LETTER L WITH STROKE}ukasz/cache"
+    monkeypatch.setenv(name, folder)
+    monkeypatch.setattr(sys, "stdout", TextIOWrapper(output := BytesIO(), encoding="cp1252"))
+
+    assert run_pipx_cli(["environment", "--value", name]) == 0
+    sys.stdout.flush()
+    assert output.getvalue().decode().splitlines() == [folder]
+
+
+@SKIP_IF_WINDOWS
+def test_version_with_cyclic_completion_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (loop := tmp_path / "loop").symlink_to("loop")
+    monkeypatch.setenv("PIPX_COMPLETION_DIR", str(loop))
+    CTX.make_local()
+
+    with pytest.raises(SystemExit) as exc:
+        run_pipx_cli(["--version"])
+    assert exc.value.code == 0
+
+
 def test_version(exit_early: MockType, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(ValueError, match="raised in test to exit early"):
         run_pipx_cli(["--version"])

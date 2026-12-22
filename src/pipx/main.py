@@ -237,19 +237,22 @@ def _make_stdout_accept_paths() -> None:
     # before Python 3.15, Windows encodes redirected output in the ANSI code page, which may not cover the user's folder
     if not isinstance(sys.stdout, TextIOWrapper):
         return
-    locations: Final[tuple[Path, ...]] = (
-        Path.home(),
-        CTX.home,
-        CTX.bin_dir,
-        CTX.man_dir,
-        CTX.completion_dir,
-        CTX.shared_libs,
+    # Resolving unrelated paths here can make even --version fail on a symlink loop.
+    locations = (
+        str(Path.home()),
+        str(CTX.home),
+        str(CTX.bin_dir),
+        str(CTX.man_dir),
+        str(CTX.venv_cache),
+        str(CTX.logs),
+        get_default_python_spec(),
+        *(os.getenv(name, "") for name in ENVIRONMENT_VARIABLES),
+        os.getenv("UV_CACHE_DIR", ""),
     )
     try:
-        "".join(map(str, locations)).encode(sys.stdout.encoding, sys.stdout.errors or "strict")
+        "".join(locations).encode(sys.stdout.encoding, sys.stdout.errors or "strict")
     except UnicodeEncodeError:
-        # an escaped path would be useless to a script that reads it back; any path fits the file system encoding
-        sys.stdout.reconfigure(encoding=sys.getfilesystemencoding(), errors=sys.getfilesystemencodeerrors())
+        sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
 
 
 def get_command_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
