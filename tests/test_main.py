@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import json
 import os
@@ -10,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, TypedDict
 
@@ -67,6 +69,36 @@ def test_help_text(exit_early: MockType, capsys: pytest.CaptureFixture[str], arg
 
     exit_early.assert_called_with(0)
     assert expected in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("folder", "encoding"),
+    [
+        pytest.param("Jos\N{LATIN SMALL LETTER E WITH ACUTE}", "cp1252", id="fits-code-page"),
+        pytest.param("\N{LATIN CAPITAL LETTER L WITH STROKE}ukasz", "utf-8", id="outside-code-page"),
+    ],
+)
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["environment", "--value", "PIPX_HOME"], id="environment-value"),
+        pytest.param(["cache", "dir"], id="cache-dir"),
+        pytest.param(["interpreter", "list"], id="interpreter-list"),
+        pytest.param(["--help"], id="help"),
+    ],
+)
+def test_redirected_output_keeps_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], folder: str, encoding: str
+) -> None:
+    monkeypatch.setattr(paths, "OVERRIDE_PIPX_HOME", tmp_path / folder)
+    CTX.make_local()
+    monkeypatch.setattr(sys, "stdout", TextIOWrapper(output := BytesIO(), encoding="cp1252"))
+
+    with contextlib.suppress(SystemExit):  # argparse exits after printing the help
+        run_pipx_cli(argv)
+    sys.stdout.flush()
+
+    assert str(tmp_path / folder) in output.getvalue().decode(encoding)
 
 
 def test_version(exit_early: MockType, capsys: pytest.CaptureFixture[str]) -> None:

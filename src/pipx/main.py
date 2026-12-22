@@ -12,6 +12,7 @@ from pipx.emojis import HAZARD
 __lazy_modules__ = [
     "argcomplete",
     "fcntl",
+    "io",
     "packaging.utils",
     "pipx",
     "pipx.backends",
@@ -51,6 +52,7 @@ import typing
 import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from io import TextIOWrapper
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NoReturn, TextIO, cast
 
@@ -128,7 +130,6 @@ if not WINDOWS:
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from io import TextIOWrapper
     from typing import BinaryIO
 
     from pipx.commands.cache import CacheData
@@ -207,6 +208,7 @@ def _dispatch(argv: list[str]) -> ExitCode:
     except PipxError as error:
         # The parser needs the local paths for help and completion, but --global can bypass a local path error.
         actions_home_error = error
+    _make_stdout_accept_paths()
     parser: Final[argparse.ArgumentParser] = get_command_parser()
     argcomplete.autocomplete(parser, always_complete_options=False)
     parsed_pipx_args: Final[argparse.Namespace] = parse_pipx_args(parser, argv)
@@ -229,6 +231,25 @@ def _dispatch(argv: list[str]) -> ExitCode:
             )
         )
         return ExitCode(1)
+
+
+def _make_stdout_accept_paths() -> None:
+    # before Python 3.15, Windows encodes redirected output in the ANSI code page, which may not cover the user's folder
+    if not isinstance(sys.stdout, TextIOWrapper):
+        return
+    locations: Final[tuple[Path, ...]] = (
+        Path.home(),
+        CTX.home,
+        CTX.bin_dir,
+        CTX.man_dir,
+        CTX.completion_dir,
+        CTX.shared_libs,
+    )
+    try:
+        "".join(map(str, locations)).encode(sys.stdout.encoding, sys.stdout.errors or "strict")
+    except UnicodeEncodeError:
+        # an escaped path would be useless to a script that reads it back; any path fits the file system encoding
+        sys.stdout.reconfigure(encoding=sys.getfilesystemencoding(), errors=sys.getfilesystemencodeerrors())
 
 
 def get_command_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
