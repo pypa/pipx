@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -394,6 +395,43 @@ def own_primary_group(  # one keyword per way a group stops being private
     mocker.patch.object(Path, "read_text", autospec=True, side_effect=read_nsswitch)
 
 
+def fake_parent(  # one keyword per stat field a platform sets on a parent directory
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    parent: Path,
+    *,
+    android: bool,
+    uid: int,
+    gid: int,
+    mode: int,
+) -> None:
+    if android:
+        monkeypatch.setattr(sys, "getandroidapilevel", lambda: 24, raising=False)
+    else:
+        monkeypatch.delattr(sys, "getandroidapilevel", raising=False)
+    lstat = Path.lstat
+
+    def status(path: Path) -> os.stat_result:
+        found: Final[os.stat_result] = lstat(path)
+        if path != parent:
+            return os.stat_result((*found[: stat.ST_UID], 0, *found[stat.ST_UID + 1 :]))
+        return os.stat_result((stat.S_IFDIR | mode, *found[1 : stat.ST_UID], uid, gid, *found[stat.ST_GID + 1 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=status)
+    # an Android app ID, so no faked owner is the current account
+    mocker.patch("os.geteuid", autospec=True, return_value=10123)
+
+
+REFUSED_SYSTEM_PARENTS: Final[pytest.MarkDecorator] = pytest.mark.parametrize(
+    ("android", "uid", "gid", "mode"),
+    [
+        pytest.param(True, 1000, 1000, 0o777, id="android-public-write"),
+        pytest.param(True, 10200, 1000, 0o771, id="android-another-owner"),
+        pytest.param(True, 1000, 10200, 0o771, id="android-another-group"),
+        pytest.param(False, 1000, 0, 0o711, id="elsewhere-owner"),
+        pytest.param(False, 0, 1000, 0o771, id="elsewhere-group"),
+    ],
+)
 ONLY_LINUX: Final[pytest.MarkDecorator] = pytest.mark.skipif(
     sys.platform != "linux", reason="pipx trusts a per-user group only on Linux"
 )

@@ -1772,17 +1772,31 @@ def changeable_by_others(
     """
     if sys.platform == "win32":
         return None
-    trusted: Final[set[int]] = {0, os.geteuid()}
+    system_ids: Final[frozenset[int]] = android_system_ids()
+    trusted: Final[set[int]] = {0, os.geteuid(), *system_ids}
     for location, status, has_child in _path_entries(path.absolute(), follow_leaf_symlink=follow_leaf_symlink):
         if status is None or status.st_uid not in trusted:
             return location
         if stat.S_ISLNK(status.st_mode):
             continue
         sticky = allow_sticky_ancestors and has_child and stat.S_ISDIR(status.st_mode) and status.st_mode & stat.S_ISVTX
-        group_write = status.st_mode & stat.S_IWGRP and not private_group(location, status.st_gid)
+        group_write = (
+            status.st_mode & stat.S_IWGRP
+            and status.st_gid not in system_ids
+            and not private_group(location, status.st_gid)
+        )
         if (status.st_mode & stat.S_IWOTH or group_write) and not sticky:
             return location
     return None
+
+
+def android_system_ids() -> frozenset[int]:
+    """Return the user and group IDs that Android reserves for the operating system.
+
+    :returns: the ``system`` ID, which is both a user and a group and owns ``/data``, or nothing off Android.
+    """
+    # sys.platform is "linux" on Android before Python 3.13, but every Android build has this function
+    return frozenset({1000}) if hasattr(sys, "getandroidapilevel") else frozenset()
 
 
 def _path_entries(path: Path, *, follow_leaf_symlink: bool) -> Iterator[tuple[Path, os.stat_result | None, bool]]:
@@ -2356,6 +2370,7 @@ __all__ = [
     "absolute_path_pip_args",
     "absolute_pip_index_paths",
     "add_extras",
+    "android_system_ids",
     "assert_single_pip_cutoff",
     "changeable_advice",
     "changeable_by_others",
