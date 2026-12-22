@@ -308,7 +308,7 @@ def reuse_resource_dir_scans() -> Generator[None]:
         _RESOURCE_DIR_SCANS.reset(token)
 
 
-def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver inputs are independent scalars, not a cohesive struct
+def package_name_from_spec(  # ruff:ignore[too-many-parameters]  # resolver inputs are independent scalars, not a cohesive struct
     package_spec: str,
     python: str,
     *,
@@ -364,7 +364,7 @@ def package_name_from_spec(  # ruff:ignore[too-many-arguments]  # resolver input
     return package_name
 
 
-def run_post_install_actions(  # ruff:ignore[too-many-arguments]  # post-install needs venv, both resource dirs, and the venv dir
+def run_post_install_actions(  # ruff:ignore[too-many-parameters]  # post-install needs venv, both resource dirs, and the venv dir
     venv: Venv,
     package_name: str,
     local_bin_dir: Path,

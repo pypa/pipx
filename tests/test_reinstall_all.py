@@ -302,7 +302,7 @@ def test_reinstall_all_failed_rebuild_gets_back_shared_man_page(
 
 
 @pytest.fixture
-def shared_man_page_venvs(pipx_temp_env: None) -> tuple[Path, Path]:  # ruff:ignore[unused-function-argument]  # it sets the pipx home
+def shared_man_page_venvs(pipx_temp_env: None) -> tuple[Path, Path]:  # ruff:ignore[unused-function-parameter]  # it sets the pipx home
     assert not run_pipx_cli(["install", "pycowsay"])
     assert not run_pipx_cli(["install", "pycowsay", "--suffix=_x"])
     earlier, owner = (venv_dir.resolve() for venv_dir in CTX.venvs.iterdir() if venv_dir.is_dir())
@@ -441,7 +441,7 @@ def test_reinstall_all_restores_running_venvs_on_sigint_to_pipx_alone(
 @pytest.fixture
 def canonical_reinstall_environment(
     tmp_path: Path,
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # CLI commands need the temporary environment
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # CLI commands need the temporary environment
 ) -> Path:
     wheel: Final[Path] = write_wheel(tmp_path, "my_tool", "1.0")
     assert not run_pipx_cli(["install", "--backend", "pip", str(wheel), "--pip-args=--no-cache-dir"])

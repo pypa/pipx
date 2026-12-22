@@ -25,7 +25,7 @@ _HEALTH_MODULE: Final[ModuleType] = importlib.import_module("pipx.commands.healt
 
 @pytest.fixture
 def installed_pycowsay(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     capsys: pytest.CaptureFixture[str],
 ) -> Path:
     assert run_pipx_cli(["install", "pycowsay"]) == 0

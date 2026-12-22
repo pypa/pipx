@@ -177,7 +177,7 @@ def make_wheel(tmp_path: Path) -> Callable[[dict[str, str]], Path]:
 
 @pytest.fixture
 def uv_symlinked_install(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     monkeypatch: pytest.MonkeyPatch,
     make_wheel: Callable[[dict[str, str]], Path],
 ) -> None:
@@ -307,7 +307,7 @@ def local_manpage_wheel(root: Path, tmp_path_factory: pytest.TempPathFactory) ->
 
 @pytest.fixture
 def copied_dependency_resource(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while building
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while building
     make_project_with_dependency: Callable[[str], Path],
     mocker: MockerFixture,
     tmp_path: Path,
@@ -690,7 +690,7 @@ def _activate_temp_env(
 
 @pytest.fixture
 def installed_pycowsay(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     capsys: pytest.CaptureFixture[str],
 ) -> Path:
     assert not run_pipx_cli(["install", "pycowsay"])

@@ -42,7 +42,7 @@ def test_upgrade_shared_creates_and_upgrades(
 
 @pytest.fixture
 # The dependency replaces the shared-library instance before it is read.
-def shared_libs(pipx_ultra_temp_env: None) -> _SharedLibsState:  # ruff:ignore[unused-function-argument]
+def shared_libs(pipx_ultra_temp_env: None) -> _SharedLibsState:  # ruff:ignore[unused-function-parameter]
     # read after pipx_ultra_temp_env replaced the module's instance with a fresh one
     return shared_libs_module.SHARED_LIBS
 

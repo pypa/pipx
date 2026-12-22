@@ -271,7 +271,7 @@ def _redirect_handler() -> HTTPRedirectHandler:
 
         http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
-        def redirect_request(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # overrides stdlib signature
+        def redirect_request(  # ruff:ignore[too-many-parameters,too-many-positional-parameters]  # overrides stdlib signature
             self,
             req: Request,
             fp: IO[bytes],

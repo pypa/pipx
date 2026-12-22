@@ -74,7 +74,7 @@ if TYPE_CHECKING:
 _SHA256: Final[re.Pattern[str]] = re.compile(r"[a-fA-F0-9]{64}")
 
 
-def select_replay_wheel(  # ruff:ignore[too-many-arguments]  # restoring a snapshot also supplies its previous version
+def select_replay_wheel(  # ruff:ignore[too-many-parameters]  # restoring a snapshot also supplies its previous version
     venv: Venv,
     spec: str,
     pip_args: list[str],

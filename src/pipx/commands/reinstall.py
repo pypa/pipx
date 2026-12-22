@@ -357,9 +357,9 @@ def _rebuild_venv(
         with uninterrupted():
             restore_backup(reinstall_backup_dir, rebuild_dir, venv_dir)
         if isinstance(error, KeyboardInterrupt):
-            _LOGGER.error("%s Interrupted; restored %s.", ERROR, venv.name)  # ruff:ignore[error-instead-of-exception]  # interrupts exit without a traceback
+            _LOGGER.error("%s Interrupted; restored %s.", ERROR, venv.name)  # ruff:ignore[logging-error-instead-of-exception]  # interrupts exit without a traceback
         elif isinstance(error, PipxError):
-            _LOGGER.error("%s Reinstall failed; restored %s.", ERROR, venv.name)  # ruff:ignore[error-instead-of-exception]  # expected failures log tracebacks at debug level
+            _LOGGER.error("%s Reinstall failed; restored %s.", ERROR, venv.name)  # ruff:ignore[logging-error-instead-of-exception]  # expected failures log tracebacks at debug level
             _LOGGER.debug("Reinstall failure", exc_info=True)
         else:
             _LOGGER.exception("%s Reinstall failed; restored %s.", ERROR, venv.name)
@@ -626,7 +626,7 @@ def _verify_rebuilt_main_version(venv: Venv) -> None:
         raise PipxError(msg)
 
 
-def _write_reinstall_publication(  # ruff:ignore[too-many-arguments]  # the journal stores the directories and publication policy
+def _write_reinstall_publication(  # ruff:ignore[too-many-parameters]  # the journal stores the directories and publication policy
     backup: Path,
     rebuilt: Venv,
     resources: dict[Path, _ResourceIdentity],

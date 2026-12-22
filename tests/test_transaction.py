@@ -61,7 +61,7 @@ def test_preserve_venv_copies_the_backup_inside_a_private_directory(
 
 @pytest.fixture
 def venv_dir(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # requested for its isolated pipx home
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # requested for its isolated pipx home
 ) -> Path:
     venv_dir: Final[Path] = CTX.venvs / "demo"
     venv_dir.mkdir(parents=True)

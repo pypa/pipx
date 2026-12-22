@@ -2204,7 +2204,7 @@ def _create_log_file(pipx_log_dir: Path) -> TextIOWrapper:
     counter = 0
     while True:
         with contextlib.suppress(FileExistsError):
-            log_stream = open(  # ruff:ignore[open-file-with-context-handler]  # the logging handler owns the stream
+            log_stream = open(  # ruff:ignore[open-file-without-context-manager]  # the logging handler owns the stream
                 pipx_log_dir / f"cmd_{datetime_str}{f'_{counter}' if counter else ''}.log",
                 "x",
                 encoding="utf-8",
