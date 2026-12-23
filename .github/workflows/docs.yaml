@@ -11,4 +11,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: dcadolph/kibble@v1.10.0
