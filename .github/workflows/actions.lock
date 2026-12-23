@@ -4,6 +4,9 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/codeql.yaml': []
+    '.github/workflows/docs.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'dcadolph/kibble@v1.10.0'
     '.github/workflows/news.yaml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.2'
@@ -59,6 +62,11 @@ dependencies:
         commit: 'sha1-36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         owner_id: 115962839
         repo_id: 846733598
+    'dcadolph/kibble@v1.10.0':
+        ref: 'v1.10.0'
+        commit: 'sha1-b1e7361e2cc70afa0e29eecc9333f5898fd3c165'
+        owner_id: 116844282
+        repo_id: 1369222870
     'github/codeql-action@33d7b85da1a04171e211befe2c739303b9a4c066':
         ref: 'v4.39.3'
         commit: 'sha1-33d7b85da1a04171e211befe2c739303b9a4c066'
