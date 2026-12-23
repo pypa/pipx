@@ -9,6 +9,7 @@ __lazy_modules__ = [
     "dataclasses",
     "packaging.utils",
     "pathlib",
+    "pipx._env_parsing",
     "pipx.backends",
     "pipx.backends.pip",
     "pipx.backends.registry",
@@ -104,6 +105,8 @@ from pipx.util import (
     which_on_path,
 )
 from pipx.wrap import pipx_wrap
+
+from ._env_parsing import trusted_interpreter_uids
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _VCS_PREFIXES: Final[tuple[str, ...]] = ("bzr+", "git+", "hg+", "svn+")
@@ -1482,6 +1485,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
     from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     uid: Final[int] = geteuid()
+    trusted_uids: Final[frozenset[int]] = frozenset({0, uid}) | trusted_interpreter_uids()
     macos_admin_gid: Final[int | None] = _macos_admin_gid()
     parent, *parts = interpreter.parts
     directory = Path(parent)
@@ -1497,7 +1501,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
         if (entry := _interpreter_entry(component)) is None:
             return component, "Run"
         status, target = entry
-        if status.st_uid not in {0, uid}:
+        if status.st_uid not in trusted_uids:
             return component, f"It belongs to user ID {status.st_uid}. Run"
         if target is not None:
             link_count += 1

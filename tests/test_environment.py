@@ -128,6 +128,7 @@ def test_cli_rejects_unknown_value(capsys: pytest.CaptureFixture[str]) -> None:
         pytest.param("PIPX_FETCH_MISSING_PYTHON", "1", id="PIPX_FETCH_MISSING_PYTHON-1"),
         pytest.param("PIPX_FETCH_PYTHON", "missing", id="PIPX_FETCH_PYTHON-missing"),
         pytest.param("PIPX_MAX_LOGS", "3", id="PIPX_MAX_LOGS-3"),
+        pytest.param("PIPX_TRUSTED_UIDS", "501,502", id="trusted-uids"),
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
