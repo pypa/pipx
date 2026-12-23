@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pipx.animate import animate
 from pipx.constants import WINDOWS
+from pipx.emojis import strtobool
 
 from ._base import installed_packages_from_process, outdated_packages_from_process
 
@@ -215,7 +216,7 @@ class UvBackend(Backend):
             package_specifier.validate_uv_local_source(spec)
         cmd = self._uv_pip_command("install", venv_python, verbose=verbose)
         directories = _uv_directory_options(pip_args)
-        if "--no-sources" not in directories and os.getenv("UV_NO_SOURCES", "").lower() not in {"1", "true"}:
+        if "--no-sources" not in directories and not strtobool(os.getenv("UV_NO_SOURCES", "")):
             directory = (
                 directories.get("--directory") or os.getenv("UV_WORKING_DIR") or os.getenv("UV_WORKING_DIRECTORY")
             )
