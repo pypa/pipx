@@ -4,8 +4,6 @@ from pipx.animate import animate
 from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
-from ._env_parsing import trusted_interpreter_uids
-
 __lazy_modules__ = [
     "contextlib",
     "dataclasses",
@@ -107,6 +105,8 @@ from pipx.util import (
     which_on_path,
 )
 from pipx.wrap import pipx_wrap
+
+from ._env_parsing import trusted_interpreter_uids
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _VCS_PREFIXES: Final[tuple[str, ...]] = ("bzr+", "git+", "hg+", "svn+")
