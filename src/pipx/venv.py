@@ -9,6 +9,7 @@ __lazy_modules__ = [
     "dataclasses",
     "packaging.utils",
     "pathlib",
+    "pipx._env_parsing",
     "pipx.backends",
     "pipx.backends.pip",
     "pipx.backends.registry",
@@ -24,7 +25,6 @@ __lazy_modules__ = [
     "pipx.util",
     "pipx.wrap",
     "shlex",
-    f"{__spec__.parent}._env_parsing",
 ]
 
 import logging
