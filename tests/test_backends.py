@@ -898,3 +898,23 @@ def test_uv_preserves_local_source_configuration_in_a_shared_directory(
             venv_root=tmp_path, venv_python=tmp_path / "python", requirements=[str(project)], pip_args=[], verbose=False
         )
     uv_run_subprocess.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [pytest.param("yes", id="yes"), pytest.param("on", id="on")])
+def test_uv_honors_no_sources_environment_spellings(
+    tmp_path: Path, uv_run_subprocess: MockType, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("UV_NO_SOURCES", value)
+    parent: Final[Path] = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o777)
+    project: Final[Path] = parent / "sample"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "sample"\nversion = "1"\n[tool.uv.sources]\nhelper = { path = "helper" }',
+        encoding="utf-8",
+    )
+    UvBackend().install(
+        venv_root=tmp_path, venv_python=tmp_path / "python", requirements=[str(project)], pip_args=[], verbose=False
+    )
+    uv_run_subprocess.assert_called_once()
