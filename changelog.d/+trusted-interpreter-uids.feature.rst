@@ -1,0 +1,1 @@
+pipx accepts Python interpreters owned by the user IDs listed in ``PIPX_TRUSTED_UIDS``, so an environment built with a shared Homebrew installation on a multi-user machine no longer needs ``pipx reinstall`` with a per-user Python.

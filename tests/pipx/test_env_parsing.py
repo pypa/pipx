@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipx._env_parsing import compute_cooldown, compute_fetch_python, compute_max_logs  # ruff:ignore[import-private-name]  # mirrors the private source path
+from pipx._env_parsing import compute_cooldown, compute_fetch_python, compute_max_logs, compute_trusted_uids  # ruff:ignore[import-private-name]  # mirrors the private source path
 from pipx.constants import FetchPythonOptions
 
 
@@ -64,3 +64,27 @@ def test_compute_cooldown(raw: str | None, expected_days: int | None, expected_i
 )
 def test_compute_max_logs(raw: str | None, expected_logs: int, expected_invalid: bool) -> None:
     assert compute_max_logs(raw) == (expected_logs, expected_invalid)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected", "invalid"),
+    [
+        pytest.param(None, frozenset(), False, id="unset"),
+        pytest.param("", frozenset(), False, id="empty"),
+        pytest.param("   ", frozenset(), False, id="whitespace"),
+        pytest.param("501", frozenset({501}), False, id="single"),
+        pytest.param(" 501 , 502 ", frozenset({501, 502}), False, id="two-with-spaces"),
+        pytest.param("0", frozenset({0}), False, id="root"),
+        pytest.param("501,501", frozenset({501}), False, id="duplicate"),
+        pytest.param("abc", frozenset(), True, id="word"),
+        pytest.param("501,abc", frozenset(), True, id="one-word"),
+        pytest.param("-1", frozenset(), True, id="negative"),
+        pytest.param("+501", frozenset(), True, id="plus"),
+        pytest.param("501,", frozenset(), True, id="trailing-comma"),
+        pytest.param("4294967296", frozenset(), True, id="too-large"),
+        # Arabic-Indic digits are decimal to str.isdecimal(), but not ASCII
+        pytest.param("٥٠١", frozenset(), True, id="non-ascii-digits"),  # ruff:ignore[ambiguous-unicode-character-string]
+    ],
+)
+def test_compute_trusted_uids(raw: str | None, expected: frozenset[int], *, invalid: bool) -> None:
+    assert compute_trusted_uids(raw) == (expected, invalid)

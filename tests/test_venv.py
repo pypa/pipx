@@ -153,6 +153,34 @@ def test_interpreter_permission_error_for_another_owner(
 
 
 @SKIP_IF_WINDOWS
+def test_interpreter_of_a_trusted_owner_is_accepted(tmp_path: Path, mocker: MockerFixture) -> None:
+    interpreter = tmp_path / "python"
+    interpreter.touch()
+    interpreter.chmod(0o700)
+    lstat = Path.lstat
+
+    def owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        return os.stat_result((*status[: stat.ST_UID], (201 if path == interpreter else 0), *status[stat.ST_UID + 1 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
+    mocker.patch("os.geteuid", autospec=True, return_value=501)
+
+    with pytest.raises(PipxError, match="It belongs to user ID 201"):
+        require_trusted_venv_python(interpreter, "demo")
+
+    mocker.patch.dict(os.environ, {"PIPX_TRUSTED_UIDS": "201"})
+    require_trusted_venv_python(interpreter, "demo")
+
+    mocker.patch.dict(os.environ, {"PIPX_TRUSTED_UIDS": "200, 201"})
+    require_trusted_venv_python(interpreter, "demo")
+
+    mocker.patch.dict(os.environ, {"PIPX_TRUSTED_UIDS": "200"})
+    with pytest.raises(PipxError, match="It belongs to user ID 201"):
+        require_trusted_venv_python(interpreter, "demo")
+
+
+@SKIP_IF_WINDOWS
 def test_interpreter_probe_refuses_a_changeable_target(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:

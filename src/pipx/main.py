@@ -121,7 +121,7 @@ from pipx.venv import VenvContainer
 from pipx.version import version as __version__
 from pipx.wrap import pipx_wrap
 
-from ._env_parsing import compute_cooldown, compute_fetch_python, compute_max_logs
+from ._env_parsing import compute_cooldown, compute_fetch_python, compute_max_logs, compute_trusted_uids
 
 if not WINDOWS:
     import fcntl
@@ -2140,6 +2140,9 @@ def _validate_environment_variables() -> None:
     if _MAX_LOGS_INVALID:
         msg = f"PIPX_MAX_LOGS must be unset or a non-negative integer, got {_MAX_LOGS_RAW!r}."
         raise PipxError(msg)
+    if _TRUSTED_UIDS_INVALID:
+        msg = f"PIPX_TRUSTED_UIDS must be unset or a comma-separated list of user IDs, got {_TRUSTED_UIDS_RAW!r}."
+        raise PipxError(msg)
 
 
 def _setup_logging(verbose: int, *, read_only: bool, is_global: bool) -> None:
@@ -2497,6 +2500,12 @@ _MAX_LOGS_RAW: Final[str | None] = os.environ.get("PIPX_MAX_LOGS")
 
 
 _MAX_LOGS_INVALID: Final[bool] = compute_max_logs(_MAX_LOGS_RAW)[1]
+
+
+_TRUSTED_UIDS_RAW: Final[str | None] = os.environ.get("PIPX_TRUSTED_UIDS")
+
+
+_TRUSTED_UIDS_INVALID: Final[bool] = compute_trusted_uids(_TRUSTED_UIDS_RAW)[1]
 
 
 if __name__ == "__main__":

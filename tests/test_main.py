@@ -397,6 +397,17 @@ def test_cli_rejects_invalid_env_cooldown(monkeypatch: pytest.MonkeyPatch, capsy
     assert "PIPX_COOLDOWN must be unset or a non-negative integer, got 'garbage'." in capsys.readouterr().err
 
 
+def test_cli_rejects_invalid_env_trusted_uids(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(main, "_TRUSTED_UIDS_INVALID", True)
+    monkeypatch.setattr(main, "_TRUSTED_UIDS_RAW", "501,admin")
+
+    assert run_pipx_cli(["list"])
+
+    assert "PIPX_TRUSTED_UIDS must be unset or a comma-separated list of user IDs" in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("exit_early")
 def test_deprecated_fetch_missing_python_silent_under_help(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(ValueError, match="raised in test to exit early"):
