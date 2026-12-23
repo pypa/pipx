@@ -26,6 +26,7 @@ __lazy_modules__ = [
     "pipx.util",
     "pipx.wrap",
     "shlex",
+    f"{__spec__.parent}._env_parsing",
 ]
 
 import logging
