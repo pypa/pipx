@@ -4,6 +4,8 @@ from pipx.animate import animate
 from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
+from ._env_parsing import trusted_interpreter_uids
+
 __lazy_modules__ = [
     "contextlib",
     "dataclasses",
@@ -1480,8 +1482,6 @@ def require_trusted_venv_python(interpreter: Path, environment: str) -> None:
 
 def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
     from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
-
-    from ._env_parsing import trusted_interpreter_uids  # ruff:ignore[import-outside-top-level]  # reads the variable at use
 
     uid: Final[int] = geteuid()
     trusted_uids: Final[frozenset[int]] = frozenset({0, uid}) | trusted_interpreter_uids()

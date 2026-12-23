@@ -82,6 +82,7 @@ def test_compute_max_logs(raw: str | None, expected_logs: int, expected_invalid:
         pytest.param("+501", frozenset(), True, id="plus"),
         pytest.param("501,", frozenset(), True, id="trailing-comma"),
         pytest.param("4294967296", frozenset(), True, id="too-large"),
+        pytest.param("9" * 5000, frozenset(), True, id="long-number"),
         # Arabic-Indic digits are decimal to str.isdecimal(), but not ASCII
         pytest.param("٥٠١", frozenset(), True, id="non-ascii-digits"),  # ruff:ignore[ambiguous-unicode-character-string]
     ],
