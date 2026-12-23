@@ -206,6 +206,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
     :param verbose: show the output of the installer.
     :param python: the Python interpreter of the environment, or None for the default.
     :param backend: the backend that installs packages into the environment.
+    :param suppress_backend_override_warning: do not warn when the command line
+        backend differs from the recorded one, used when reinstall rebuilds the
+        environment with the requested backend.
     :ivar root: the directory of the environment.
     :ivar python_path: the interpreter of the environment.
     :ivar bin_path: the directory of the app launchers.
@@ -221,6 +224,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         verbose: bool = False,
         python: str | None = None,
         backend: BackendOptions = DEFAULT_BACKEND_OPTIONS,
+        suppress_backend_override_warning: bool = False,
     ) -> None:
         self.root: Final[Path] = path
         self.python = python or get_default_python()
@@ -235,8 +239,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             root=self.root,
             existing=recorded,
             metadata_backend=self.pipx_metadata.backend if recorded else None,
-            cli_backend=backend.cli,
-            env_backend=backend.env,
+            backend=backend,
+            suppress_override_warning=suppress_backend_override_warning,
         )
         self._site_packages: list[Path] | None = None
         self._uses_shared_libs_cache: bool | None = None
@@ -247,12 +251,13 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         root: Path,
         existing: bool,
         metadata_backend: str | None,
-        cli_backend: str | None,
-        env_backend: str | None,
+        backend: BackendOptions,
+        suppress_override_warning: bool = False,
     ) -> _ChosenBackend:
         # an existing venv keeps its recorded backend, since `uv pip install` into a pip-backed venv leaves it
         # inconsistent; `pipx reinstall NAME --backend X` is the supported switch
-        if existing and cli_backend is not None and cli_backend != metadata_backend:
+        cli_backend = backend.cli
+        if existing and cli_backend is not None and cli_backend != metadata_backend and not suppress_override_warning:
             if (warning_key := str(root)) not in _BACKEND_OVERRIDE_WARNED:
                 _BACKEND_OVERRIDE_WARNED.add(warning_key)
                 _LOGGER.warning(
@@ -267,10 +272,9 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                     )
                 )
             cli_backend = None
-        # callers constructing a Venv directly do not pass env_backend; reading PIPX_DEFAULT_BACKEND keeps auto-detect
-        # from overriding a backend the user already chose through the environment
-        if env_backend is None:
-            env_backend = env_default_backend()
+        # callers constructing a Venv directly may omit the environment value; reading PIPX_DEFAULT_BACKEND keeps
+        # auto-detect from overriding a backend the user already chose through the environment
+        env_backend = backend.env if backend.env is not None else env_default_backend()
         name, source = resolve_backend_name(
             cli_value=cli_backend, env_value=env_backend, metadata_value=metadata_backend
         )

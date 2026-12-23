@@ -751,6 +751,8 @@ def _install_into_venv(
                 # `pipx install pip` needs pip, which uv venvs lack; an explicit --backend uv still reaches
                 # assert_not_pip_under_uv and fails
                 backend=BackendOptions(cli=options.backend.cli or PIP) if installs_pip else options.backend,
+                # reinstall is the supported way to switch the backend, so its own rebuild must not warn
+                suppress_backend_override_warning=options.existing.reinstall,
             )
             recorded_lock: Final[Path | None] = venv.pipx_metadata.main_package.lock_file
             required_lock: Final[Path | None] = (

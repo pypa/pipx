@@ -496,6 +496,34 @@ def test_backend_override_warning_dedups_per_venv(
     assert len([rec for rec in caplog.records if "Ignoring --backend=uv" in rec.message]) == 1
 
 
+def test_backend_override_warning_suppressed_for_reinstall(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # `pipx reinstall --backend uv` is the supported way to switch, so its rebuild must not warn against itself
+    (venv_dir := tmp_path / "demo").mkdir()
+    metadata_payload: Final[CurrentMetadata] = {
+        "main_package": LEGACY_MAIN_PACKAGE,
+        "python_version": "3.12",
+        "source_interpreter": None,
+        "venv_args": [],
+        "injected_packages": {},
+        "backend": "pip",
+        "pipx_metadata_version": "0.6",
+    }
+    (venv_dir / PIPX_INFO_FILENAME).write_text(json.dumps(metadata_payload))
+    reset_backend_override_warnings()
+    caplog.set_level("WARNING", logger="pipx.venv")
+
+    Venv(
+        venv_dir,
+        backend=BackendOptions(cli="uv"),
+        suppress_backend_override_warning=True,
+    )
+
+    assert not [rec for rec in caplog.records if "Ignoring --backend=uv" in rec.message]
+
+
 @pytest.mark.parametrize(
     ("backend", "env_backend", "expected"),
     [
