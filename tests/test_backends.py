@@ -867,6 +867,27 @@ def test_uv_uses_published_dependencies_for_a_loose_local_project(
     assert "--no-sources" in uv_run_subprocess.call_args.args[0]
 
 
+@pytest.mark.parametrize("value", ["1", "true", "yes", "on", "TRUE", "Yes"])
+def test_uv_respects_all_boolish_uv_no_sources_values(
+    tmp_path: Path, uv_run_subprocess: MockType, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("UV_NO_SOURCES", value)
+    parent: Final[Path] = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o777)
+    project: Final[Path] = parent / "sample"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "1"\n', encoding="utf-8")
+    UvBackend().install(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        requirements=[str(project)],
+        pip_args=[],
+        verbose=False,
+    )
+    assert "--no-sources" not in uv_run_subprocess.call_args.args[0]
+
+
 def test_uv_retains_sources_from_an_explicit_local_workspace(tmp_path: Path, uv_run_subprocess: MockType) -> None:
     project: Final[Path] = tmp_path / "sample"
     project.mkdir()
