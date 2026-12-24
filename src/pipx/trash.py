@@ -27,6 +27,9 @@ def rmdir_via_trash(path: Path) -> None:
     # a removal killed halfway leaves the directory whole or gone from its parent, never partly deleted in place
     try:
         path.rename(trash := _get_trash_file(path))
+    except PermissionError as error:
+        # An open handle blocks both the move and an in-place delete; leave it whole for the caller to report.
+        _LOGGER.warning("Failed to move %s to the trash; remove it by hand (%s).", path, error)
     except OSError:
         rmdir(path)
     else:
