@@ -81,3 +81,20 @@ def test_safe_unlink_handles_existing_trash_directory(
 
     assert not file.exists()
     assert [path.read_text() for path in trash_dir.iterdir()] == ["content"]
+
+
+def test_rmdir_via_trash_keeps_locked_directory_whole_on_permission_error(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    (path := tmp_path / "venv").mkdir()
+    mocker.patch.object(Path, "rename", autospec=True, side_effect=PermissionError("locked"))
+    monkeypatch.setattr(type(CTX), "trash", property(lambda _self: tmp_path / "trash"))
+
+    with caplog.at_level(logging.WARNING, logger="pipx.trash"):
+        rmdir_via_trash(path)
+
+    assert path.is_dir()
+    assert "Failed to move" in caplog.text
