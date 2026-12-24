@@ -184,10 +184,8 @@ def _configure_output_encoding() -> None:
     """
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure") and not stream.isatty():
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8")
-            except (OSError, ValueError):
-                pass
 
 
 def cli() -> ExitCode:
