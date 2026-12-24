@@ -181,6 +181,17 @@ def cli() -> ExitCode:
 
     :returns: the exit status.
     """
+    # A path outside the code page crashed a command with ``UnicodeEncodeError`` once its output was redirected, since
+    # Python encodes redirected output with the ANSI code page on Windows before 3.15. Replacing the character instead
+    # keeps the output readable for the script that asked for it.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="backslashreplace")
+        except (ValueError, OSError):  # a stream already detached or closed by the caller
+            continue
     try:
         with stopping_children_on_signals() as signalled:
             hide_cursor()
