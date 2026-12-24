@@ -176,7 +176,7 @@ _IGNORED_ON_EXISTING_VENV: Final[str] = (
 )
 
 
-def _configure_output_encoding() -> None:
+def configure_output_encoding() -> None:
     """Write redirected output as UTF-8, matching Python 3.15's default.
 
     Older Python versions use the ANSI code page for redirected streams on Windows,
@@ -193,7 +193,7 @@ def cli() -> ExitCode:
 
     :returns: the exit status.
     """
-    _configure_output_encoding()
+    configure_output_encoding()
     try:
         with stopping_children_on_signals() as signalled:
             hide_cursor()

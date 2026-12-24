@@ -944,12 +944,12 @@ def test_package_command_rejects_malformed_url(command: str, capsys: pytest.Capt
     assert capsys.readouterr().err == "Unable to parse package spec: https://****:****@[::1/package.whl\n"
 
 
-def test_configure_output_encoding_handles_redirected_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+def testconfigure_output_encoding_handles_redirected_streams(monkeypatch: pytest.MonkeyPatch) -> None:
     buffer = io.BytesIO()
     stream = io.TextIOWrapper(buffer, encoding="cp1252")
     monkeypatch.setattr(sys, "stdout", stream)
     try:
-        main._configure_output_encoding()
+        main.configure_output_encoding()
         stream.write("Łukasz")
         stream.flush()
         assert buffer.getvalue().decode("utf-8") == "Łukasz"
