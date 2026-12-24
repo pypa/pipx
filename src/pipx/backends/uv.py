@@ -215,7 +215,14 @@ class UvBackend(Backend):
             package_specifier.validate_uv_local_source(spec)
         cmd = self._uv_pip_command("install", venv_python, verbose=verbose)
         directories = _uv_directory_options(pip_args)
-        if "--no-sources" not in directories and os.getenv("UV_NO_SOURCES", "").lower() not in {"1", "true"}:
+        if "--no-sources" not in directories and os.getenv("UV_NO_SOURCES", "").lower() not in {
+            "1",
+            "true",
+            "t",
+            "y",
+            "yes",
+            "on",
+        }:
             directory = (
                 directories.get("--directory") or os.getenv("UV_WORKING_DIR") or os.getenv("UV_WORKING_DIRECTORY")
             )
