@@ -176,11 +176,22 @@ _IGNORED_ON_EXISTING_VENV: Final[str] = (
 )
 
 
+def configure_output_encoding() -> None:
+    # Older Python versions use the ANSI code page for redirected streams on Windows,
+    # which crashes when a path contains characters outside that code page.
+    # Match Python 3.15's default by writing redirected output as UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            with contextlib.suppress(OSError, ValueError):
+                stream.reconfigure(encoding="utf-8")
+
+
 def cli() -> ExitCode:
     """Run the pipx command line and return its exit status.
 
     :returns: the exit status.
     """
+    configure_output_encoding()
     try:
         with stopping_children_on_signals() as signalled:
             hide_cursor()

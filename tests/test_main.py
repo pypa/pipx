@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import io
 import json
 import os
 import re
@@ -941,3 +942,16 @@ def test_package_command_rejects_malformed_url(command: str, capsys: pytest.Capt
     assert run_pipx_cli([command, "https://alice:secret@[::1/package.whl"]) == 1
 
     assert capsys.readouterr().err == "Unable to parse package spec: https://****:****@[::1/package.whl\n"
+
+
+def test_configure_output_encoding_handles_redirected_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    try:
+        main.configure_output_encoding()
+        stream.write("Łukasz")
+        stream.flush()
+        assert buffer.getvalue().decode("utf-8") == "Łukasz"
+    finally:
+        stream.detach()
