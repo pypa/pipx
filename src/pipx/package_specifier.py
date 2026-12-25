@@ -1773,13 +1773,21 @@ def changeable_by_others(
     if sys.platform == "win32":
         return None
     trusted: Final[set[int]] = {0, os.geteuid()}
+    system_group: int | None = None
+    if sys.platform == "android":  # /data and /data/data belong to Android's system account, uid and gid 1000
+        trusted.add(1000)
+        system_group = 1000
     for location, status, has_child in _path_entries(path.absolute(), follow_leaf_symlink=follow_leaf_symlink):
         if status is None or status.st_uid not in trusted:
             return location
         if stat.S_ISLNK(status.st_mode):
             continue
         sticky = allow_sticky_ancestors and has_child and stat.S_ISDIR(status.st_mode) and status.st_mode & stat.S_ISVTX
-        group_write = status.st_mode & stat.S_IWGRP and not private_group(location, status.st_gid)
+        group_write = (
+            status.st_mode & stat.S_IWGRP
+            and status.st_gid != system_group
+            and not private_group(location, status.st_gid)
+        )
         if (status.st_mode & stat.S_IWOTH or group_write) and not sticky:
             return location
     return None

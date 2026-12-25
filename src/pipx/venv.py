@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pipx.animate import animate
-from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
+from pipx.constants import ANDROID, ANDROID_SYSTEM_ID, MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
@@ -1482,7 +1482,10 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
     from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     uid: Final[int] = geteuid()
-    macos_admin_gid: Final[int | None] = _macos_admin_gid()
+    trusted: Final[set[int]] = {0, uid}
+    admin_gid: Final[int | None] = ANDROID_SYSTEM_ID if ANDROID else _macos_admin_gid()
+    if ANDROID:  # every Termux path sits under /data and /data/data, which Android's system account owns
+        trusted.add(ANDROID_SYSTEM_ID)
     parent, *parts = interpreter.parts
     directory = Path(parent)
     pending: Final[list[str]] = list(reversed(parts))
@@ -1497,7 +1500,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
         if (entry := _interpreter_entry(component)) is None:
             return component, "Run"
         status, target = entry
-        if status.st_uid not in {0, uid}:
+        if status.st_uid not in trusted:
             return component, f"It belongs to user ID {status.st_uid}. Run"
         if target is not None:
             link_count += 1
@@ -1508,7 +1511,7 @@ def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
             continue
         if (
             detail := _interpreter_component_problem(
-                component, status, parent=bool(pending), admin_gid=macos_admin_gid, uid=uid
+                component, status, parent=bool(pending), admin_gid=admin_gid, uid=uid
             )
         ) is not None:
             return component, detail
@@ -1542,7 +1545,8 @@ def _interpreter_component_problem(
     component: Path, status: stat_result, *, parent: bool, admin_gid: int | None, uid: int
 ) -> str | None:
     mode: Final[int] = status.st_mode
-    # By default macOS administrators can use sudo, and Homebrew uses their group.
+    # By default macOS administrators can use sudo, and Homebrew uses their group. On Android the group belongs to
+    # the system account that owns /data and /data/data.
     group_write: Final[bool] = bool(
         mode & stat.S_IWGRP and status.st_gid != admin_gid and not private_group(component, status.st_gid)
     )

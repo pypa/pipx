@@ -153,6 +153,40 @@ def test_interpreter_permission_error_for_another_owner(
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        pytest.param(0o771, contextlib.nullcontext(), id="android-system-parent"),
+        pytest.param(0o777, pytest.raises(PipxError, match="cannot trust"), id="public-write"),
+    ],
+)
+def test_interpreter_path_trusts_the_android_system_account(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    mode: int,
+    expected: contextlib.AbstractContextManager[None] | pytest.RaisesExc[PipxError],
+) -> None:
+    directory = tmp_path / "python-installation"
+    directory.mkdir()
+    directory.chmod(mode)
+    interpreter = directory / "python"
+    interpreter.touch(mode=0o700)
+    lstat = Path.lstat
+
+    def android_owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        if path != directory:  # /data and /data/data in the middle of the path, as Termux sees them
+            return status
+        return os.stat_result((*status[: stat.ST_UID], 1000, 1000, *status[stat.ST_UID + 2 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=android_owner)
+    mocker.patch("pipx.venv.ANDROID", True)
+
+    with expected:
+        assert require_trusted_venv_python(interpreter, "demo") is None
+
+
+@SKIP_IF_WINDOWS
 def test_interpreter_probe_refuses_a_changeable_target(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:
