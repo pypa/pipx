@@ -1,0 +1,1 @@
+Stop ``pipx`` refusing every path under ``/data/data`` on Android; the directories Termux lives in belong to the system account, which the permission checks now trust, as they already do root and your own account.

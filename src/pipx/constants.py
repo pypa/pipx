@@ -71,10 +71,16 @@ def _is_mingw() -> bool:
 WINDOWS: Final[bool] = sys.platform == "win32"
 #: Whether pipx runs on macOS.
 MACOS: Final[bool] = sys.platform == "darwin"
+#: Whether pipx runs on Android, where every path lives under directories another account owns.
+ANDROID: Final[bool] = sys.platform == "android"
+#: The user and group ID of Android's system account, which owns ``/data`` and ``/data/data``.
+ANDROID_SYSTEM_ID: Final[int] = 1000
 #: Whether pipx runs on MinGW, a POSIX-like environment on Windows.
 MINGW: Final[bool] = _is_mingw()
 
 __all__ = [
+    "ANDROID",
+    "ANDROID_SYSTEM_ID",
     "COMPLETION_SECTIONS",
     "EXIT_CODE_INJECT_ERROR",
     "EXIT_CODE_LIST_PROBLEM",

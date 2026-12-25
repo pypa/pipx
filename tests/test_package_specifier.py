@@ -7,6 +7,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -264,6 +265,33 @@ def test_changeable_by_others_refuses_an_unknown_group(tmp_path: Path, mocker: M
     mocker.patch(missing, autospec=True, side_effect=KeyError)
 
     assert changeable_by_others(directory) == directory
+
+
+@SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("mode", "changeable"),
+    [
+        pytest.param(0o771, False, id="android-system-parent"),
+        pytest.param(0o777, True, id="public-write"),
+    ],
+)
+def test_changeable_by_others_trusts_the_android_system_account(
+    tmp_path: Path, mocker: MockerFixture, mode: int, *, changeable: bool
+) -> None:
+    (directory := tmp_path / "pipx").mkdir()
+    directory.chmod(mode)
+    lstat = Path.lstat
+
+    def android_owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        if path != directory:  # /data and /data/data in the middle of the path, as Termux sees them
+            return status
+        return os.stat_result((*status[: stat.ST_UID], 1000, 1000, *status[stat.ST_UID + 2 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=android_owner)
+    mocker.patch.object(sys, "platform", "android")
+
+    assert (changeable_by_others(directory) is not None) is changeable
 
 
 @SKIP_IF_WINDOWS
