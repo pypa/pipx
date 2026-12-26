@@ -113,11 +113,14 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 def upgrade(venv_dirs: dict[str, Path], options: UpgradeOptions) -> OperationResult[UpgradeData]:
     """Upgrade the packages of the given environments, each under its lock.
 
+    A package that fails does not stop the ones after it.
+
     :param venv_dirs: the environment directories, keyed by the package spec each was installed from.
     :param options: the options of the upgrade.
-    :returns: the result listing the upgraded packages.
+    :returns: the result listing the upgraded packages and the failures.
     """
     results: Final[list[_PackageUpgradeResult]] = []
+    failures: Final[list[_FailedUpgrade]] = []
     install_messages: Final[list[OutputMessage]] = []
     upgrade_messages: Final[list[OutputMessage]] = []
 
@@ -126,14 +129,21 @@ def upgrade(venv_dirs: dict[str, Path], options: UpgradeOptions) -> OperationRes
             specifier = Requirement(package_spec).specifier or None
         except InvalidRequirement:
             specifier = None
-        with VenvContainer(venv_dir.parent).venv_lock(venv_dir) as venv_lock:
-            upgraded: Final[tuple[_PackageUpgradeResult, ...]] = _upgrade_venv(
-                venv_dir,
-                options,
-                request=_UpgradeRequest(spec=package_spec, specifier=specifier),
-                venv_lock=venv_lock,
-                messages=install_messages,
+        try:
+            with VenvContainer(venv_dir.parent).venv_lock(venv_dir) as venv_lock:
+                upgraded: Final[tuple[_PackageUpgradeResult, ...]] = _upgrade_venv(
+                    venv_dir,
+                    options,
+                    request=_UpgradeRequest(spec=package_spec, specifier=specifier),
+                    venv_lock=venv_lock,
+                    messages=install_messages,
+                )
+        except PipxError as error:
+            failures.append(
+                _FailedUpgrade(environment=venv_dir.name, error=error.raw_message, backend_output=error.backend_output)
             )
+            upgrade_messages.append(OutputMessage(text=str(error), stream=OutputStream.STDERR, level=OutputLevel.ERROR))
+            continue
         results.extend(upgraded)
         upgrade_messages.extend(
             message
@@ -145,6 +155,10 @@ def upgrade(venv_dirs: dict[str, Path], options: UpgradeOptions) -> OperationRes
         command=("upgrade",),
         data=UpgradeData(packages=tuple(results), skipped=()),
         messages=(*install_messages, *upgrade_messages),
+        exit_code=ExitCode(1 if failures else 0),
+        errors=_operation_errors(failures),
+        # a package --install added has no upgrade result, so count the failures instead
+        succeeded=len(failures) < len(venv_dirs),
     )
 
 
@@ -544,6 +558,13 @@ class _UpgradeRequest:
     specifier: SpecifierSet | None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _FailedUpgrade:
+    environment: str
+    error: str
+    backend_output: str = ""
+
+
 def _package_messages(
     result: _PackageUpgradeResult, *, upgrading_all: bool, main_specifier: SpecifierSet | None = None
 ) -> tuple[OutputMessage, ...]:
@@ -638,6 +659,18 @@ class UpgradeData(OperationData):
     skipped: tuple[_SkippedUpgrade, ...]
 
 
+def _operation_errors(failures: Collection[_FailedUpgrade]) -> tuple[OperationError, ...]:
+    return tuple(
+        OperationError(
+            code="package_upgrade_failed",
+            message=failure.error,
+            environment=failure.environment,
+            backend_output=failure.backend_output,
+        )
+        for failure in failures
+    )
+
+
 def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> OperationResult[UpgradeData]:
     """Upgrade every environment that has a newer version of its package.
 
@@ -729,24 +762,9 @@ def upgrade_all(venv_container: VenvContainer, options: UpgradeOptions) -> Opera
         data=UpgradeData(packages=tuple(results), skipped=tuple(skipped)),
         messages=tuple(messages),
         exit_code=ExitCode(1 if failures or interrupted else 0),
-        errors=tuple(
-            OperationError(
-                code="package_upgrade_failed",
-                message=failure.error,
-                environment=failure.environment,
-                backend_output=failure.backend_output,
-            )
-            for failure in failures
-        ),
+        errors=_operation_errors(failures),
         succeeded=bool(results or skipped),
     )
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FailedUpgrade:
-    environment: str
-    error: str
-    backend_output: str = ""
 
 
 def _upgrade_listed_venv(
