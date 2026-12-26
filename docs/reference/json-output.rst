@@ -65,6 +65,9 @@ option or a missing argument, print plain text instead: the usage message goes t
 The ``upgrade`` and ``upgrade-all`` payloads give each package result a ``suffix`` field. Its value is the recorded
 suffix, or an empty string for a package installed without one.
 
+If a package fails, ``upgrade`` and ``upgrade-all`` continue with the others. ``errors`` identifies the environment
+with ``package_upgrade_failed``, and ``data.packages`` lists the packages pipx checked or upgraded.
+
 For ``cache purge`` and ``interpreter prune``, ``data.removed`` lists the environments or builds removed from the
 cache, including any moved to the trash. If both deletion and the move fail, ``errors`` records ``cache_purge_failed``
 for an environment or ``interpreter_prune_failed`` for an interpreter. The status is ``"partial"`` if pipx removed at

@@ -31,6 +31,13 @@ Narrow or reshape it:
 To pick a version for one upgrade, include a constraint such as ``pipx upgrade 'black<26'``. Use ``pipx pin`` to keep
 the installed version on later runs.
 
+Name several packages to upgrade them in one run. If one fails, pipx reports it, upgrades the others and exits with
+``1``:
+
+.. code-block:: console
+
+    $ pipx upgrade black isort
+
 Add ``--include-injected`` to upgrade injected packages alongside the main app. Pass ``--install`` to install the
 package spec when it is missing rather than error.
 

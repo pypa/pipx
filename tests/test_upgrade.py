@@ -1033,6 +1033,71 @@ def test_upgrade_multiple(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_multiple_upgrades_the_rest_after_a_failure(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"], PKG["pycowsay"]["spec"], PKG["black"]["spec"]])
+    remove_venv_interpreter("pycowsay")
+    capsys.readouterr()
+
+    exit_code: Final[int] = run_pipx_cli(["upgrade", "isort", "pycowsay", "black"])
+
+    captured = capsys.readouterr()
+    assert (
+        exit_code,
+        "upgraded package isort from " in captured.out,
+        "upgraded package black from " in captured.out,
+        captured.err.count("Not upgrading pycowsay. It has an invalid python interpreter"),
+    ) == (1, True, True, 1)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_multiple_json_reports_upgrades_beside_the_failure(capsys: pytest.CaptureFixture[str]) -> None:
+    assert not run_pipx_cli(["install", PKG["isort"]["spec"], "pycowsay"])
+    capsys.readouterr()
+
+    exit_code: Final[int] = run_pipx_cli(["upgrade", "--output", "json", "isort", "black", "pycowsay"])
+
+    document = json.loads(capsys.readouterr().out)
+    assert (
+        exit_code,
+        document["status"],
+        {package["environment"]: package["status"] for package in document["data"]["packages"]},
+        document["errors"],
+    ) == (
+        1,
+        "partial",
+        {"isort": "upgraded", "pycowsay": "unchanged"},
+        [
+            {
+                "code": "package_upgrade_failed",
+                "environment": "black",
+                "message": f"Package is not installed. Expected to find {CTX.venvs / 'black'}, but it does not exist.",
+                "package": None,
+            }
+        ],
+    )
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_upgrade_install_json_is_partial_when_another_package_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code: Final[int] = run_pipx_cli([
+        "upgrade",
+        "--install",
+        "--output",
+        "json",
+        "no-such-package-for-pipx",
+        "pycowsay",
+    ])
+
+    document = json.loads(capsys.readouterr().out)
+    assert (
+        exit_code,
+        document["status"],
+        [error["environment"] for error in document["errors"]],
+        (CTX.venvs / "pycowsay").is_dir(),
+    ) == (1, "partial", ["no-such-package-for-pipx"], True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_upgrade_absolute_path(capsys: pytest.CaptureFixture[str], empty_project: Path) -> None:
     assert run_pipx_cli(["upgrade", "--verbose", str(empty_project.resolve())])
 
