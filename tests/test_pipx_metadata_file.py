@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import json
 import operator
 import os
@@ -35,6 +36,7 @@ from pipx.pipx_metadata_file import (
     PackageInfo,
     PackageResources,
     PipxMetadata,
+    load_spec_file,
 )
 from pipx.redact import redact_url_credentials
 from pipx.util import PipxError
@@ -559,3 +561,26 @@ def test_pipx_metadata_corrupt_write_logs_without_url_credentials(
         metadata.write()
 
     assert (redact_url_credentials(index) in caplog.text, "s3cr3ttok" in caplog.text) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("bom", "encoding", "newline"),
+    [
+        pytest.param(b"", "utf-8", "\n", id="utf-8"),
+        pytest.param(codecs.BOM_UTF8, "utf-8", "\n", id="utf-8-bom"),
+        pytest.param(codecs.BOM_UTF16_LE, "utf-16-le", "\r\n", id="utf-16-le-bom-crlf"),
+        pytest.param(codecs.BOM_UTF16_BE, "utf-16-be", "\n", id="utf-16-be-bom"),
+        pytest.param(codecs.BOM_UTF32_LE, "utf-32-le", "\n", id="utf-32-le-bom"),
+        pytest.param(codecs.BOM_UTF32_BE, "utf-32-be", "\n", id="utf-32-be-bom"),
+    ],
+)
+def test_load_spec_file_handles_unicode_encodings(tmp_path: Path, bom: bytes, encoding: str, newline: str) -> None:
+    interpreter: Final[Path] = tmp_path / "café" / "python"
+    payload = {
+        "pipx_spec_version": "0.1",
+        "venvs": {"pycowsay": {"metadata": {"source_interpreter": interpreter}}},
+    }
+    encoded: Final[str] = json.dumps(payload, indent=2, cls=JsonEncoderHandlesPath).replace("\n", newline)
+    (spec_file := tmp_path / "pipx.json").write_bytes(bom + encoded.encode(encoding))
+
+    assert load_spec_file(spec_file) == payload

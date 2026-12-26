@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -1114,9 +1115,39 @@ def test_install_all_rejects_missing_spec_file(tmp_path: Path, capsys: pytest.Ca
 
 
 @pytest.mark.parametrize(
+    ("bom", "encoding", "newline"),
+    [
+        pytest.param(b"", "utf-8", "\n", id="utf-8"),
+        pytest.param(codecs.BOM_UTF8, "utf-8", "\n", id="utf-8-bom"),
+        pytest.param(codecs.BOM_UTF16_LE, "utf-16-le", "\r\n", id="utf-16-le-bom-crlf"),
+        pytest.param(codecs.BOM_UTF16_BE, "utf-16-be", "\n", id="utf-16-be-bom"),
+        pytest.param(codecs.BOM_UTF32_LE, "utf-32-le", "\n", id="utf-32-le-bom"),
+        pytest.param(codecs.BOM_UTF32_BE, "utf-32-be", "\n", id="utf-32-be-bom"),
+    ],
+)
+def test_install_all_reads_encoded_spec_file(
+    make_snapshot: Callable[[list[list[str]]], Path], bom: bytes, encoding: str, newline: str
+) -> None:
+    spec_file: Final[Path] = make_snapshot([["install", "pycowsay"]])
+    text: Final[str] = spec_file.read_text(encoding="utf-8").replace("\n", newline)
+    spec_file.write_bytes(bom + text.encode(encoding))
+
+    assert not run_pipx_cli(["install-all", str(spec_file)])
+    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.package == "pycowsay"
+
+
+@pytest.mark.parametrize(
     ("content", "expected_error"),
     [
         pytest.param(b"\xff", "The spec metadata file {file} is not valid JSON.", id="binary"),
+        pytest.param(b"\xef\xbb", "The spec metadata file {file} is not valid JSON.", id="truncated-utf-8-bom"),
+        pytest.param(codecs.BOM_UTF8, "The spec metadata file {file} is not valid JSON.", id="utf-8-bom-only"),
+        pytest.param(b"\xff\xfea", "The spec metadata file {file} is not valid JSON.", id="truncated-utf-16"),
+        pytest.param(
+            codecs.BOM_UTF16_LE + "{".encode("utf-16-le"),
+            "The spec metadata file {file} is not valid JSON.",
+            id="truncated-utf-16-json",
+        ),
         pytest.param(b"{", "The spec metadata file {file} is not valid JSON.", id="truncated"),
         pytest.param(b"[]", "The spec metadata file {file} is invalid.", id="not-an-object"),
         pytest.param(b'{"venvs": []}', "The spec metadata file {file} is invalid.", id="venvs-not-an-object"),
