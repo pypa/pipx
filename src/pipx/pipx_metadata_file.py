@@ -643,8 +643,7 @@ def load_spec_file(path: Path) -> _RawSpecFile:
     :param path: the spec file to load.
     :returns: the content of the file.
     """
-    with Path(path).open(encoding="utf-8") as handle:
-        return json.load(handle, object_hook=_json_decoder_object_hook)
+    return json.loads(Path(path).read_bytes(), object_hook=_json_decoder_object_hook)
 
 
 __all__ = [
