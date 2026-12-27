@@ -298,7 +298,9 @@ def test_read_script_metadata_path(tmp_path: Path) -> None:
     script: Final[Path] = tmp_path / "app.py"
     script.write_text("# /// script\n# dependencies = []\n# ///\n", encoding="utf-8-sig", newline="\r\n")
 
-    assert read_script_metadata(script) == ScriptMetadata(dependencies=(), requires_python=None)
+    assert read_script_metadata(script) == ScriptMetadata(
+        dependencies=(), requires_python=None, follows_byte_order_mark=True
+    )
 
 
 @pytest.mark.parametrize(
