@@ -176,7 +176,7 @@ _IGNORED_ON_EXISTING_VENV: Final[str] = (
 )
 
 
-def _use_utf8_for_redirected_output() -> None:
+def use_utf8_for_redirected_output() -> None:
     """Make redirected output able to carry every path a command prints.
 
     Python encodes a redirected stream with the locale encoding, which on Windows is the ANSI code page: a path holding
@@ -184,12 +184,15 @@ def _use_utf8_for_redirected_output() -> None:
     fails after doing its work. Python 3.15 already writes redirected output as UTF-8; do the same on older versions.
     """
     for stream in (sys.stdout, sys.stderr):
+        if stream is None or stream.isatty():
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)  # typing.TextIO does not declare reconfigure
         try:
-            if stream is None or stream.isatty():
-                continue
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+            if reconfigure is None:
+                continue  # a replaced stream has nothing to reconfigure
+            reconfigure(encoding="utf-8", errors="backslashreplace")
         except (AttributeError, ValueError, OSError):
-            continue  # a replaced or detached stream has nothing to reconfigure
+            continue  # a detached stream cannot be reconfigured
 
 
 def cli() -> ExitCode:
@@ -197,7 +200,7 @@ def cli() -> ExitCode:
 
     :returns: the exit status.
     """
-    _use_utf8_for_redirected_output()
+    use_utf8_for_redirected_output()
     try:
         with stopping_children_on_signals() as signalled:
             hide_cursor()
