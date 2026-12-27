@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import io
 import json
 import os
 import re
@@ -75,6 +76,23 @@ def test_version(exit_early: MockType, capsys: pytest.CaptureFixture[str]) -> No
 
     exit_early.assert_called_with(0)
     assert version in capsys.readouterr().out.strip()
+
+
+def test_redirected_output_is_utf8_while_a_console_keeps_its_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(console, "isatty", lambda: True)  # a console writes Unicode itself, no need to change it
+    monkeypatch.setattr(sys, "stdout", console)
+    main.use_utf8_for_redirected_output()
+    assert console.encoding == "cp1252"
+
+    raw = io.BytesIO()
+    redirected = io.TextIOWrapper(raw, encoding="cp1252")  # the ANSI code page of a Windows install, which has no Ł
+    monkeypatch.setattr(sys, "stdout", redirected)
+    main.use_utf8_for_redirected_output()
+    redirected.write("C:/users/\u0141ukasz")  # raised UnicodeEncodeError before the stream was reconfigured
+    redirected.flush()
+
+    assert raw.getvalue().decode() == "C:/users/\u0141ukasz"
 
 
 @pytest.mark.parametrize(
