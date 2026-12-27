@@ -176,11 +176,28 @@ _IGNORED_ON_EXISTING_VENV: Final[str] = (
 )
 
 
+def _use_utf8_for_redirected_output() -> None:
+    """Make redirected output able to carry every path a command prints.
+
+    Python encodes a redirected stream with the locale encoding, which on Windows is the ANSI code page: a path holding
+    a character outside it (``Ł`` on cp1252) raises ``UnicodeEncodeError`` while printing, so ``pipx list > apps.txt``
+    fails after doing its work. Python 3.15 already writes redirected output as UTF-8; do the same on older versions.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is None or stream.isatty():
+                continue
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            continue  # a replaced or detached stream has nothing to reconfigure
+
+
 def cli() -> ExitCode:
     """Run the pipx command line and return its exit status.
 
     :returns: the exit status.
     """
+    _use_utf8_for_redirected_output()
     try:
         with stopping_children_on_signals() as signalled:
             hide_cursor()
