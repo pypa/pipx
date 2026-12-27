@@ -1,0 +1,2 @@
+Read ``UV_NO_SOURCES`` the way uv does, so values such as ``yes``, ``on``, ``y`` and ``t`` skip the workspace check in
+``pipx install --backend uv`` instead of adding ``--no-sources`` to the command.

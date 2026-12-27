@@ -60,6 +60,8 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 # uv lets UV_DEFAULT_INDEX override a command-line --index-url, but not --default-index
 #: The uv flags that take the place of each pip index flag.
 PIP_TO_UV_INDEX_FLAGS: Final[dict[str, str]] = dict.fromkeys(("--index-url", "-i"), "--default-index")
+# uv parses boolean environment variables like Clap does: y, yes, t, true, on and 1 all mean true
+_UV_BOOLEAN_TRUE: Final[frozenset[str]] = frozenset({"1", "true", "y", "yes", "t", "on"})
 
 
 def _load_uv_bin_finder() -> Callable[[], str] | None:
@@ -215,7 +217,7 @@ class UvBackend(Backend):
             package_specifier.validate_uv_local_source(spec)
         cmd = self._uv_pip_command("install", venv_python, verbose=verbose)
         directories = _uv_directory_options(pip_args)
-        if "--no-sources" not in directories and os.getenv("UV_NO_SOURCES", "").lower() not in {"1", "true"}:
+        if "--no-sources" not in directories and os.getenv("UV_NO_SOURCES", "").lower() not in _UV_BOOLEAN_TRUE:
             directory = (
                 directories.get("--directory") or os.getenv("UV_WORKING_DIR") or os.getenv("UV_WORKING_DIRECTORY")
             )

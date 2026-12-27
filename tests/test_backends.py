@@ -881,6 +881,38 @@ def test_uv_retains_sources_from_an_explicit_local_workspace(tmp_path: Path, uv_
     assert "--no-sources" not in uv_run_subprocess.call_args.args[0]
 
 
+@pytest.mark.parametrize(
+    ("value", "appends_no_sources"),
+    [
+        pytest.param("1", False, id="one"),
+        pytest.param("true", False, id="true"),
+        pytest.param("yes", False, id="yes"),
+        pytest.param("on", False, id="on"),
+        pytest.param("Y", False, id="y-uppercase"),
+        pytest.param("no", True, id="no"),
+        pytest.param("0", True, id="zero"),
+    ],
+)
+def test_uv_reads_uv_no_sources_like_uv(
+    tmp_path: Path, uv_run_subprocess: MockType, monkeypatch: pytest.MonkeyPatch, value: str, appends_no_sources: bool
+) -> None:
+    monkeypatch.setenv("UV_NO_SOURCES", value)
+    parent: Final[Path] = tmp_path / "shared"
+    parent.mkdir(mode=0o755)
+    parent.chmod(0o777)
+    project: Final[Path] = parent / "sample"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "1"\n', encoding="utf-8")
+    UvBackend().install(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        requirements=[str(project)],
+        pip_args=[],
+        verbose=False,
+    )
+    assert ("--no-sources" in uv_run_subprocess.call_args.args[0]) is appends_no_sources
+
+
 def test_uv_preserves_local_source_configuration_in_a_shared_directory(
     tmp_path: Path, uv_run_subprocess: MockType
 ) -> None:
