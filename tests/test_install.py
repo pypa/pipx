@@ -1104,6 +1104,24 @@ def test_install_force_keeps_pin(make_pylock: MakePylock, locked: bool) -> None:
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_install_force_pylock_keeps_injected_packages(
+    make_pylock: MakePylock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
+    assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"]])
+    lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+
+    assert run_pipx_cli(["install", "--force", "--lock", str(lock_file), "pycowsay>=0"])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    assert (
+        "pipx uninject pycowsay black" in capsys.readouterr().err,
+        list(metadata.injected_packages),
+        metadata.main_package.lock_file,
+    ) == (True, ["black"], None)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_install_backup_failure_preserves_existing_environment(
     capsys: pytest.CaptureFixture[str], mocker: MockerFixture
 ) -> None:

@@ -1189,6 +1189,14 @@ def _build_install(
     venv.check_upgrade_shared_libs(pip_args=options.pip_args, verbose=options.verbose)
     if run.lock_file is None and not options.record.replace_lock:
         validate_recorded_source(recorded.lock_file, venv.root)
+    if exists and build.lock_file is not None and (injected := venv.pipx_metadata.injected_packages):
+        # a lock rebuild cannot replay injections, so refuse rather than drop them
+        msg = (
+            f"Cannot install {venv.name} from {build.lock_file}: it would remove the injected packages "
+            f"{', '.join(sorted(injected))}. Add them to the lock file if you need them, then run "
+            f"`pipx uninject {venv.name} {' '.join(sorted(injected))}`."
+        )
+        raise PipxError(msg, wrap_message=False)
     if exists and (build.lock_file is not None or (options.record.replace_lock and recorded.lock_file is not None)):
         backup.remove_venv()
         venv = Venv(

@@ -91,7 +91,8 @@ artifacts in their named PEP 751 files. Under the `pip <https://pip.pypa.io/>`__
 pipx restores an existing environment and its exposed resources when a tool fails to install, lacks a required app, or
 the sync is interrupted. For an environment that already exists, ``sync`` keeps the installer and venv options recorded
 at install time, such as ``--index-url`` or ``--system-site-packages``, the same way ``pipx reinstall`` does, and keeps
-the apps, manual pages, and completions of its injected packages exposed.
+the apps, manual pages, and completions of its injected packages exposed. A locked entry installs only what its lock
+file lists, so ``sync`` reports an error for an environment with injected packages and leaves it unchanged.
 
 Pass ``--prune`` to uninstall environments absent from the manifest. pipx skips pruning when any declared tool fails
 to sync:
