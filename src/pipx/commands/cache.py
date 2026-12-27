@@ -43,24 +43,6 @@ class CacheData(OperationData):
     removed: tuple[str, ...]
 
 
-def run_cache_in_use(venv_dir: Path) -> bool:
-    """Check for live script locks on a cache directory, removing stale locks."""
-    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
-    in_use = False
-    for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
-        lock = owner_only_file_lock(lock_file)
-        try:
-            lock.acquire(timeout=0)
-        except Timeout:
-            in_use = True
-            continue
-        # The run ended or, on POSIX, replaced its process with the script or uv.
-        lock.release()
-        lock_file.unlink(missing_ok=True)
-    return in_use
-
-
 def purge_cache(venv_container: VenvContainer) -> OperationResult[CacheData]:
     """Remove idle cached environments, each while holding its lock.
 
@@ -94,6 +76,24 @@ def purge_cache(venv_container: VenvContainer) -> OperationResult[CacheData]:
         errors=tuple(errors),
         succeeded=bool(removed),
     )
+
+
+def run_cache_in_use(venv_dir: Path) -> bool:
+    """Check for live script locks on a cache directory, removing stale locks."""
+    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    in_use = False
+    for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
+        lock = owner_only_file_lock(lock_file)
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            in_use = True
+            continue
+        # The run ended or, on POSIX, replaced its process with the script or uv.
+        lock.release()
+        lock_file.unlink(missing_ok=True)
+    return in_use
 
 
 __all__ = [
