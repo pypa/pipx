@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 
-__lazy_modules__ = ["packaging.specifiers", "pathlib", "pipx.interpreter", "pipx.subprocess_runner"]
+__lazy_modules__ = [
+    "packaging.specifiers",
+    "packaging.version",
+    "pathlib",
+    "pipx.interpreter",
+    "pipx.subprocess_runner",
+]
 
 import logging
 import re
