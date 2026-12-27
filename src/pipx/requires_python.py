@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from pipx.interpreter import InterpreterResolutionError, absolute_python_path, find_python_interpreter
 from pipx.subprocess_runner import run_subprocess
@@ -24,7 +25,7 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _REJECTED_CONSTRAINT: Final[re.Pattern[str]] = re.compile(
     r"""
     # a requirement the interpreter does not meet, worded as pip words it
-    requires\ a\ different\ Python:\s*\S+\s*not\ in\ '(?P<pip>[^']*)'
+    requires\ a\ different\ Python:\s*\S+\s*not\ in\ '(?P<pip>[^']+)'
     # a single range the interpreter does not meet, worded as uv words it
     | current\s+Python\s+version\s+\(\S+\)\s+does\s+not\s+satisfy\s+Python(?P<uv>\S+?),?(?=\s|$)
     # a list of ranges the interpreter does not meet, one range per line, worded as uv words it
@@ -58,7 +59,8 @@ def rejected_constraint(backend_output: str) -> SpecifierSet | None:
     if match is None:
         return None
     if match["uv_union"] is None:
-        return _parse(match["pip"] or match["uv"])
+        raw = match["pip"] or match["uv"]
+        return _parse(raw) if raw else None
     # uv splits a constraint with an exclusion, such as >=3.12,!=3.15.*, into ranges any of which will do; a set of
     # specifiers cannot express that union, so pipx takes the range that holds the newest Python it would pick anyway
     ranges: Final[list[SpecifierSet]] = [
@@ -108,19 +110,29 @@ def _interpreter_version(interpreter: str) -> str | None:
             return None
         interpreter = executable
     # Python flags cannot isolate a version manager's launcher from project configuration.
-    process: Final[CompletedProcess[str]] = run_subprocess(
-        [
-            absolute_python_path(interpreter),
-            "-I",
-            "-S",
-            "-c",
-            "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))",
-        ],
-        capture_stderr=False,
-        log_stdout=False,
-        run_dir=Path(sys.executable).anchor,
-    )
-    return process.stdout.strip() or None if process.returncode == 0 else None
+    try:
+        process: Final[CompletedProcess[str]] = run_subprocess(
+            [
+                absolute_python_path(interpreter),
+                "-I",
+                "-S",
+                "-c",
+                "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))",
+            ],
+            capture_stderr=False,
+            log_stdout=False,
+            run_dir=Path(sys.executable).anchor,
+        )
+    except OSError:
+        return None
+    if process.returncode != 0:
+        return None
+    version = process.stdout.strip()
+    try:
+        Version(version)
+    except InvalidVersion:
+        return None
+    return version
 
 
 def unsatisfied_constraint(requires_python: str | None, python_version: str) -> SpecifierSet | None:
@@ -132,7 +144,10 @@ def unsatisfied_constraint(requires_python: str | None, python_version: str) -> 
     """
     if not requires_python or (constraint := _parse(requires_python)) is None:
         return None
-    return None if constraint.contains(python_version, prereleases=True) else constraint
+    try:
+        return None if constraint.contains(python_version, prereleases=True) else constraint
+    except InvalidVersion:
+        return None
 
 
 def interpreter_for(constraint: SpecifierSet, fetch_python: FetchPythonOptions) -> str:
