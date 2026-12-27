@@ -127,6 +127,9 @@ Show the cache directory or remove pipx's cached run environments:
     $ pipx cache dir
     $ pipx cache purge
 
+If a script is holding a run-cache lock, purge reports that environment as busy and still removes the idle ones.
+Run purge again after the script releases its lock.
+
 For how pipx decides what to cache and when, see :doc:`How pipx works <../explanation/how-pipx-works>`.
 
 ************

@@ -7,6 +7,7 @@ import pytest
 
 from harness import run_pipx_cli
 from pipx.paths import CTX
+from pipx.util import owner_only_file_lock
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -147,6 +148,26 @@ def test_cache_purge_counts_environment_moved_to_trash(
     assert (result["status"], result["errors"], result["data"]["removed"]) == ("success", [], [cached.name])
     assert not cached.exists()
     assert len(list(CTX.trash.glob(f"*.{cached.name}"))) == 1
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_cache_purge_leaves_running_script_environment(capsys: pytest.CaptureFixture[str]) -> None:
+    busy = CTX.venv_cache / "busy-cache"
+    idle = CTX.venv_cache / "idle-cache"
+    busy.mkdir(parents=True)
+    idle.mkdir()
+
+    with owner_only_file_lock(CTX.venv_cache / f".{busy.name}.run-test.lock"):
+        exit_code = run_pipx_cli(["cache", "purge", "--output", "json"])
+        assert busy.is_dir()
+        assert not idle.exists()
+        assert exit_code == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["data"]["removed"]) == ("partial", [idle.name])
+    assert [(error["environment"], error["code"]) for error in result["errors"]] == [(busy.name, "cache_purge_failed")]
+
+    assert run_pipx_cli(["cache", "purge"]) == 0
+    assert not busy.exists()
 
 
 @pytest.fixture
