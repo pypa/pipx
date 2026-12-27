@@ -2533,4 +2533,5 @@ __all__ = [
     "package_is_path",
     "parse_pipx_args",
     "prog_name",
+    "use_utf8_for_redirected_output",
 ]
