@@ -115,18 +115,22 @@ def _interpreter_version(interpreter: str) -> str | None:
             return None
         interpreter = executable
     # Python flags cannot isolate a version manager's launcher from project configuration.
-    process: Final[CompletedProcess[str]] = run_subprocess(
-        [
-            absolute_python_path(interpreter),
-            "-I",
-            "-S",
-            "-c",
-            "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))",
-        ],
-        capture_stderr=False,
-        log_stdout=False,
-        run_dir=Path(sys.executable).anchor,
-    )
+    try:
+        process: Final[CompletedProcess[str]] = run_subprocess(
+            [
+                absolute_python_path(interpreter),
+                "-I",
+                "-S",
+                "-c",
+                "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))",
+            ],
+            capture_stderr=False,
+            log_stdout=False,
+            run_dir=Path(sys.executable).anchor,
+        )
+    except OSError:
+        # An explicit path that is missing or not executable is not a version pipx can read.
+        return None
     if process.returncode != 0:
         return None
     version = process.stdout.strip()

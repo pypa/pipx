@@ -132,6 +132,12 @@ def test_python_version_probe_ignores_output_that_is_not_a_version(mocker: Mocke
     assert unsatisfied_by_interpreter("<3.12", "python") is None
 
 
+def test_python_version_probe_ignores_an_explicit_path_it_cannot_run(mocker: MockerFixture) -> None:
+    mocker.patch("pipx.requires_python.run_subprocess", autospec=True, side_effect=FileNotFoundError("python"))
+
+    assert unsatisfied_by_interpreter(">=3.14", str(Path("bin") / "missing-python")) is None
+
+
 def test_python_version_probe_anchors_relative_path(
     mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
