@@ -155,8 +155,8 @@ def _load_manifest(manifest_file: Path, *, require_locks: bool) -> _Manifest:
         _require_protected_path(manifest_path)
     path: Final[Path] = manifest_path.resolve()
     try:
-        with path.open("rb") as file:
-            data: Final[dict[str, _TomlValue]] = tomllib.load(file)
+        # tomllib rejects the byte order mark that Windows PowerShell 5.1 writes for UTF-8.
+        data: Final[dict[str, _TomlValue]] = tomllib.loads(path.read_bytes().decode().removeprefix("\ufeff"))
     except FileNotFoundError as error:
         msg = f"Manifest does not exist: {path}"
         raise PipxError(msg) from error

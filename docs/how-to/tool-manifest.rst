@@ -105,7 +105,7 @@ If pipx cannot remove an environment, it tries the remaining environments and ex
 
 Without ``--prune``, sync leaves your other pipx environments alone. Pass ``--global`` (not available on Windows) or
 ``--backend`` after ``sync`` to select the pipx store or the installation backend. pipx reads only the manifest path you
-supply on the command line.
+supply on the command line. ``pipx manifest sync`` accepts a leading UTF-8 byte order mark in the manifest.
 
 **********
  Verify it

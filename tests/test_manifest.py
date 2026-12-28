@@ -92,6 +92,15 @@ def test_sync_manifest_installs_declared_tool(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_with_byte_order_mark(write_manifest: Callable[[str], Path]) -> None:
+    manifest: Final[Path] = write_manifest(f"\ufeff{_manifest('pycowsay', 'pycowsay')}")
+
+    assert not run_pipx_cli(["manifest", "sync", str(manifest)])
+
+    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.package == "pycowsay"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_sync_manifest_failure_wraps_its_message_and_shows_installer_output_once(
     write_manifest: Callable[[str], Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
