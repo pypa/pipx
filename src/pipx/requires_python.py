@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from pipx.interpreter import InterpreterResolutionError, absolute_python_path, find_python_interpreter
 from pipx.subprocess_runner import run_subprocess
@@ -120,7 +121,15 @@ def _interpreter_version(interpreter: str) -> str | None:
         log_stdout=False,
         run_dir=Path(sys.executable).anchor,
     )
-    return process.stdout.strip() or None if process.returncode == 0 else None
+    if process.returncode != 0:
+        return None
+    version = process.stdout.strip()
+    try:
+        Version(version)
+    except InvalidVersion:
+        # A launcher or shim may print warnings alongside the version.
+        return None
+    return version
 
 
 def unsatisfied_constraint(requires_python: str | None, python_version: str) -> SpecifierSet | None:
@@ -131,6 +140,10 @@ def unsatisfied_constraint(requires_python: str | None, python_version: str) -> 
     :returns: the unmet requirement, or None when the version satisfies it.
     """
     if not requires_python or (constraint := _parse(requires_python)) is None:
+        return None
+    try:
+        Version(python_version)
+    except InvalidVersion:
         return None
     return None if constraint.contains(python_version, prereleases=True) else constraint
 

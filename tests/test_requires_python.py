@@ -98,6 +98,7 @@ def test_rejected_constraint_reads_the_backend_complaint(output: str, expected: 
         pytest.param(None, "3.14.6", None, id="undeclared"),
         pytest.param("", "3.14.6", None, id="empty"),
         pytest.param("not-a-specifier", "3.14.6", None, id="unreadable"),
+        pytest.param("<3.12", "shim warning\n3.11.0", None, id="unreadable-version"),
     ],
 )
 def test_unsatisfied_constraint_reports_only_a_mismatch(
@@ -118,6 +119,17 @@ def test_python_version_probe_skips_import_settings(mocker: MockerFixture) -> No
 
     assert probe.call_args.args[0][:4] == [sys.executable, "-I", "-S", "-c"]
     assert probe.call_args.kwargs["run_dir"] == Path(sys.executable).anchor
+
+
+def test_python_version_probe_ignores_output_that_is_not_a_version(mocker: MockerFixture) -> None:
+    mocker.patch("pipx.requires_python.which_on_path", autospec=True, return_value=sys.executable)
+    mocker.patch(
+        "pipx.requires_python.run_subprocess",
+        autospec=True,
+        return_value=CompletedProcess([], 0, stdout="shim warning: using fallback\n3.11.0\n"),
+    )
+
+    assert unsatisfied_by_interpreter("<3.12", "python") is None
 
 
 def test_python_version_probe_anchors_relative_path(
