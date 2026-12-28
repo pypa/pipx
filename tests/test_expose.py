@@ -209,6 +209,58 @@ def test_expose_reports_collisions_as_partial(capsys: pytest.CaptureFixture[str]
     ) == ("partial", ["expose"], ["environment_expose_conflict"], True, "not managed by pipx")
 
 
+def test_expose_rolls_back_metadata_when_all_resources_collide(
+    unexposed_pycowsay: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (app_blocker := CTX.bin_dir / app_name("pycowsay")).write_text("not managed by pipx", encoding="utf-8")
+    man_target: Final[Path] = CTX.man_dir / "man6" / "pycowsay.6"
+    man_target.parent.mkdir(parents=True, exist_ok=True)
+    man_target.write_text("not managed by pipx", encoding="utf-8")
+
+    assert run_pipx_cli(["expose", "pycowsay", "--output", "json"]) == 1
+
+    envelope = json.loads(capsys.readouterr().out)
+    assert (
+        envelope["status"],
+        envelope["data"]["environments"],
+        [error["code"] for error in envelope["errors"]],
+        PipxMetadata(unexposed_pycowsay).exposure_enabled,
+        app_blocker.read_text(encoding="utf-8"),
+        man_target.read_text(encoding="utf-8"),
+    ) == (
+        "error",
+        [{"environment": "pycowsay", "status": "unexposed"}],
+        ["environment_expose_conflict", "environment_expose_conflict"],
+        False,
+        "not managed by pipx",
+        "not managed by pipx",
+    )
+
+
+def test_expose_keeps_metadata_when_already_exposed_and_all_resources_collide(
+    installed_pycowsay: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app: Final[Path] = CTX.bin_dir / app_name("pycowsay")
+    man: Final[Path] = CTX.man_dir / "man6" / "pycowsay.6"
+    app.unlink()
+    man.unlink()
+    app.write_text("not managed by pipx", encoding="utf-8")
+    man.write_text("not managed by pipx", encoding="utf-8")
+
+    assert run_pipx_cli(["expose", "pycowsay", "--output", "json"]) == 1
+
+    envelope = json.loads(capsys.readouterr().out)
+    assert (
+        envelope["status"],
+        envelope["data"]["environments"],
+        PipxMetadata(installed_pycowsay).exposure_enabled,
+    ) == (
+        "error",
+        [{"environment": "pycowsay", "status": "exposed"}],
+        True,
+    )
+
+
 @pytest.mark.parametrize(
     "missing_app",
     [

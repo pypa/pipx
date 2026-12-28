@@ -152,13 +152,23 @@ def _enable_exposure(venv: Venv, local_bin_dir: Path, local_man_dir: Path) -> Op
             venv.pipx_metadata.write(raise_on_error=False)
         raise
     if collisions:
+        # match the exception path above: if nothing was exposed, do not leave the record marked exposed
+        rolled_back: Final[bool] = not was_exposed and not _exposed_resources(venv, local_bin_dir, local_man_dir)
+        if rolled_back:
+            venv.pipx_metadata.exposure_enabled = False
+            venv.pipx_metadata.write(raise_on_error=False)
         summary: Final[str] = (
             f"{venv.name}: skipped {len(collisions)} resource(s) already present in the target directory"
         )
         return OperationResult(
             command=("expose",),
             data=ExposureData(
-                environments=(_EnvironmentExposure(environment=venv.name, status=_ExposureStatus.EXPOSED),)
+                environments=(
+                    _EnvironmentExposure(
+                        environment=venv.name,
+                        status=_ExposureStatus.UNEXPOSED if rolled_back else _ExposureStatus.EXPOSED,
+                    ),
+                )
             ),
             messages=(OutputMessage(text=summary, stream=OutputStream.STDERR, level=OutputLevel.ERROR),),
             exit_code=ExitCode(1),
