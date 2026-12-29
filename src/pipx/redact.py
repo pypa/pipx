@@ -17,7 +17,7 @@ _URL_START: Final[re.Pattern[str]] = re.compile(
     """,
     re.VERBOSE,
 )
-_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(r"^([^/?#\r\n]*)@")
+_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(r"^(?P<userinfo>[^/?#\r\n]*)@")
 _MALFORMED_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(
     r"""
     ^ [^:/?#@\s\[\]<>"']+ :           # user and password separator
@@ -69,8 +69,7 @@ def has_url_credentials(text: str) -> bool:
         return False
     # A literal password consisting of the masking characters is still a credential.
     candidate: Final[str] = text.replace("****", "xxxx")
-    redacted: Final[str] = redact_url_credentials(candidate)
-    if redacted == candidate:
+    if redact_url_credentials(candidate) == candidate:
         return False
     return not _only_has_ssh_username(candidate)
 
@@ -105,7 +104,9 @@ def _redact_userinfo(text: str) -> str:
     # output holds a URL per line. Across a space the match can start at a bare token and end at a later word's @, so a
     # user part holding an @ is masked as a bare user.
     return _URL_CREDENTIALS.sub(
-        lambda match: "****:****@" if (userinfo := match[1].partition(":"))[1] and "@" not in userinfo[0] else "****@",
+        lambda match: (
+            "****:****@" if (userinfo := match["userinfo"].partition(":"))[1] and "@" not in userinfo[0] else "****@"
+        ),
         text,
     )
 
@@ -161,7 +162,6 @@ def _redact_query_field(field: str) -> str:
 
 
 def _only_has_ssh_username(text: str) -> bool:
-    """Return whether every redacted credential in ``text`` is a bare SSH username."""
     found_ssh_user = False
     for match in _URL_START.finditer(text):
         scheme: Final[str] = match[0].lstrip("-").removesuffix("://").lower()
@@ -169,16 +169,19 @@ def _only_has_ssh_username(text: str) -> bool:
         # Stop at the next URL start if multiple URLs are embedded in one argument.
         next_match = _URL_START.search(rest)
         segment: Final[str] = rest[: next_match.start()] if next_match is not None else rest
-        seg_redacted = _redact_userinfo(segment)
-        if _URL_WORD.sub(_redact_query_urls, seg_redacted) == segment:
+        if _URL_WORD.sub(_redact_query_urls, _redact_userinfo(segment)) == segment:
             continue
         if scheme != "ssh" and not scheme.endswith("+ssh"):
             return False
         # Require that query/fragment redaction made no changes and userinfo has no colon (password).
-        if _URL_WORD.sub(_redact_query_urls, f"{match[0]}{segment}") != f"{match[0]}{segment}":
+        full_segment: Final[str] = f"{match[0]}{segment}"
+        if _URL_WORD.sub(_redact_query_urls, full_segment) != full_segment:
             return False
         userinfo_match = _URL_CREDENTIALS.match(segment)
-        if userinfo_match is None or ":" in userinfo_match[1] or "@" in userinfo_match[1]:
+        if userinfo_match is None:
+            return False
+        userinfo: Final[str] = userinfo_match["userinfo"]
+        if ":" in userinfo or "@" in userinfo:
             return False
         found_ssh_user = True
     return found_ssh_user
