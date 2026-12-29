@@ -759,6 +759,32 @@ def test_pip_refuses_embedded_vcs_credentials() -> None:
         run_subprocess([sys.executable, "-m", "pip", "install", "demo @ git+https://demo:fixture@example.invalid/repo"])
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("git+ssh://git@github.com/psf/black", id="documented-git-ssh"),
+        pytest.param("demo @ git+ssh://git@github.com/psf/black", id="pep508-git-ssh"),
+        pytest.param("hg+ssh://hg@example.invalid/repo", id="hg-ssh"),
+    ],
+)
+def test_pip_allows_passwordless_ssh_vcs_urls(spec: str) -> None:
+    process = run_subprocess([sys.executable, "-m", "pip", "list", spec])
+
+    assert (process.returncode, spec in process.args) == (0, True)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("git+ssh://git:fixture@github.com/psf/black", id="ssh-with-password"),
+        pytest.param("git+https://fixture@github.com/psf/black", id="https-with-token"),
+    ],
+)
+def test_pip_still_refuses_secret_vcs_urls(spec: str) -> None:
+    with pytest.raises(PipxError, match="version control credential helper"):
+        run_subprocess([sys.executable, "-m", "pip", "install", spec])
+
+
 @pytest.mark.parametrize("stream", [pytest.param("stdout", id="stdout"), pytest.param("stderr", id="stderr")])
 def test_run_subprocess_masks_url_credentials_in_output(stream: str) -> None:
     url: Final[str] = "https://deploy:s3cr3ttok@host/team/tool"

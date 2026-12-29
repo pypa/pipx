@@ -4,7 +4,7 @@ __lazy_modules__ = ["urllib.parse"]
 
 import re
 from typing import TYPE_CHECKING, Final
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -53,6 +53,33 @@ _SECRET_QUERY_KEYS: Final[frozenset[str]] = frozenset({
     "x_amz_signature",
     "x_goog_signature",
 })
+
+
+_SSH_USERNAME: Final[re.Pattern[str]] = re.compile(
+    r"""
+    (?P<prefix>                           # preserve leading flag/separator, VCS prefix, and scheme
+        (?:^|^-[ie]|(?<=[^a-z0-9+.-]))    # argument start, -i/-e option prefix, or scheme delimiter
+        (?:(?:git|hg|svn|bzr)\+)? ssh :// # ssh or VCS+ssh transport scheme
+    )
+    (?P<user>[^:/?#\s@]+) @               # authority userinfo before the @ delimiter
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
+def has_rejected_url_credentials(text: str) -> bool:
+    """Return whether an argument holds URL credentials that installers must reject.
+
+    A passwordless username in an SSH URL is treated as a login name rather than
+    a secret, while SSH passwords, query/fragment tokens, and non-SSH userinfo
+    continue to be rejected.
+
+    :param text: the argument to inspect.
+    :returns: whether the argument must be blocked or redirected to a helper.
+    """
+    if "://" not in text:
+        return False
+    return has_url_credentials(_SSH_USERNAME.sub(_strip_ssh_username, text))
 
 
 def has_url_credentials(text: str) -> bool:
@@ -153,6 +180,12 @@ def _redact_query_field(field: str) -> str:
     return field
 
 
+def _strip_ssh_username(match: re.Match[str]) -> str:
+    if ":" in unquote(match.group("user")):
+        return match.group(0)
+    return match.group("prefix")
+
+
 def redact_command_line(cmd: Sequence[str | Path]) -> str:
     """Redact the credentials in each argument of a command line.
 
@@ -163,6 +196,7 @@ def redact_command_line(cmd: Sequence[str | Path]) -> str:
 
 
 __all__ = [
+    "has_rejected_url_credentials",
     "has_url_credentials",
     "redact_command_line",
     "redact_url_credentials",

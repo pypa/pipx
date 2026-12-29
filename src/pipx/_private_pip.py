@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING, Final
 
-from .redact import has_url_credentials
+from .redact import has_rejected_url_credentials
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -33,7 +33,8 @@ def _run() -> None:
 
 
 def _protect_child(
-    command: str | Sequence[str | bytes | os.PathLike[str]], is_private: Callable[[str], bool] = has_url_credentials
+    command: str | Sequence[str | bytes | os.PathLike[str]],
+    is_private: Callable[[str], bool] = has_rejected_url_credentials,
 ) -> None:
     # Pip can start another installer with the original flags when building a dependency or switching interpreters.
     args = (command,) if isinstance(command, str) else command

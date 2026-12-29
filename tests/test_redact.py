@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipx.redact import redact_url_credentials
+from pipx.redact import has_rejected_url_credentials, has_url_credentials, redact_url_credentials
 
 
 @pytest.mark.parametrize(
@@ -143,3 +143,32 @@ from pipx.redact import redact_url_credentials
 )
 def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None:
     assert redact_url_credentials(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_detected", "expected_rejected"),
+    [
+        pytest.param("git+ssh://git@github.com/psf/black", True, False, id="git-ssh-user"),
+        pytest.param("ssh://git@github.com/psf/black", True, False, id="bare-ssh-user"),
+        pytest.param("hg+ssh://alice@example.org/repo", True, False, id="hg-ssh-user"),
+        pytest.param("svn+ssh://alice@example.org/repo", True, False, id="svn-ssh-user"),
+        pytest.param("bzr+ssh://alice@example.org/repo", True, False, id="bzr-ssh-user"),
+        pytest.param("demo @ git+ssh://git@github.com/psf/black#egg=demo", True, False, id="pep508-git-ssh"),
+        pytest.param("-egit+ssh://git@github.com/psf/black", True, False, id="editable-git-ssh"),
+        pytest.param("git+ssh://git:secret@github.com/psf/black", True, True, id="ssh-password"),
+        pytest.param("git+ssh://:secret@github.com/psf/black", True, True, id="ssh-empty-user-password"),
+        pytest.param("git+ssh://git%3Asecret@github.com/psf/black", True, True, id="ssh-encoded-colon"),
+        pytest.param("git+ssh://git@github.com/psf/black?token=secret", True, True, id="ssh-query-token"),
+        pytest.param("git+ssh://git@github.com/psf/black#token=secret", True, True, id="ssh-fragment-token"),
+        pytest.param("git+https://token@github.com/psf/black", True, True, id="https-token"),
+        pytest.param("https://user:secret@example.invalid/simple/", True, True, id="https-user-password"),
+        pytest.param("git+ssh://github.com/psf/black", False, False, id="ssh-without-user"),
+    ],
+)
+def test_has_rejected_url_credentials_allows_passwordless_ssh_username(
+    text: str, expected_detected: bool, expected_rejected: bool
+) -> None:
+    assert (has_url_credentials(text), has_rejected_url_credentials(text)) == (
+        expected_detected,
+        expected_rejected,
+    )

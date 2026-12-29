@@ -1,0 +1,1 @@
+Allow passwordless SSH usernames such as ``git+ssh://git@github.com/...`` in pip and uv installer arguments while keeping them masked in logs and still rejecting URLs with passwords or tokens.

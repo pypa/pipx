@@ -458,6 +458,42 @@ def test_uv_refuses_private_options_it_cannot_preserve(
     uv_run_subprocess.assert_not_called()
 
 
+def test_uv_install_allows_passwordless_ssh_vcs_url(tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    spec: Final[str] = "git+ssh://git@github.com/psf/black"
+    venv_python: Final[Path] = tmp_path / "bin" / "python"
+
+    UvBackend().install(venv_root=tmp_path, venv_python=venv_python, requirements=[spec], pip_args=[], verbose=False)
+
+    assert uv_run_subprocess.call_args.args[0] == [
+        tmp_path / "uv",
+        "pip",
+        "install",
+        "--python",
+        str(venv_python),
+        "--quiet",
+        spec,
+    ]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param("git+ssh://git:fixture@github.com/psf/black", id="ssh-password"),
+        pytest.param("git+https://fixture@github.com/psf/black", id="https-token"),
+    ],
+)
+def test_uv_install_rejects_secret_vcs_urls(spec: str, tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    with pytest.raises(PipxError, match="credential helper"):
+        UvBackend().install(
+            venv_root=tmp_path,
+            venv_python=tmp_path / "bin" / "python",
+            requirements=[spec],
+            pip_args=[],
+            verbose=False,
+        )
+    uv_run_subprocess.assert_not_called()
+
+
 def test_uv_install_silences_progress_bar(tmp_path: Path, uv_run_subprocess: MockType) -> None:
     UvBackend().install(
         venv_root=tmp_path, venv_python=tmp_path / "bin" / "python", requirements=["demo"], pip_args=[], verbose=False

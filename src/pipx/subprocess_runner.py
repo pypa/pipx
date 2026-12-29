@@ -44,7 +44,7 @@ from typing import (
 
 from pipx.constants import MINGW, WINDOWS
 from pipx.fanout import output_is_held, stop_process_group, stopped_on_interrupt, uninterrupted
-from pipx.redact import has_url_credentials, redact_command_line, redact_url_credentials
+from pipx.redact import has_rejected_url_credentials, redact_command_line, redact_url_credentials
 from pipx.util import PipxError, mkdir_managed
 from pipx.wrap import terminal_size
 
@@ -285,7 +285,7 @@ def _prepare_command(
 
 
 def _protect_pip_arguments(cmd: list[str], env: dict[str, str]) -> None:
-    private: Final[list[str]] = [arg for arg in cmd[3:] if has_url_credentials(arg)]
+    private: Final[list[str]] = [arg for arg in cmd[3:] if has_rejected_url_credentials(arg)]
     if not private:
         return
     if any(_VCS_SCHEME.search(arg.partition("://")[0]) for arg in private):
