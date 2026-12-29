@@ -1,0 +1,1 @@
+Install from SSH URLs with a login name, such as ``git+ssh://git@github.com/psf/black``, again.
