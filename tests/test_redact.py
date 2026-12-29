@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipx.redact import redact_url_credentials
+from pipx.redact import has_url_credentials, redact_url_credentials
 
 
 @pytest.mark.parametrize(
@@ -143,3 +143,24 @@ from pipx.redact import redact_url_credentials
 )
 def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None:
     assert redact_url_credentials(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("git+ssh://git@github.com/psf/black", False, id="git-ssh-bare-user"),
+        pytest.param("black @ git+ssh://git@github.com/psf/black", False, id="pep508-git-ssh-bare-user"),
+        pytest.param("git+ssh://git@github.com/psf/black@main", False, id="git-ssh-bare-user-with-ref"),
+        pytest.param("hg+ssh://hg@example.com/repo", False, id="hg-ssh-bare-user"),
+        pytest.param("GIT+SSH://git@github.com/psf/black", False, id="uppercase-git-ssh-bare-user"),
+        pytest.param("git+ssh://git:secret@github.com/psf/black", True, id="git-ssh-with-password"),
+        pytest.param("git+ssh://git:@github.com/psf/black", True, id="git-ssh-empty-password"),
+        pytest.param("https://token@github.com/psf/black", True, id="https-token"),
+        pytest.param("git+https://token@github.com/psf/black", True, id="git-https-token"),
+        pytest.param("git+ssh://git@github.com/psf/black?token=secret", True, id="git-ssh-query-token"),
+        pytest.param("https://host/plain", False, id="https-no-credentials"),
+    ],
+)
+def test_has_url_credentials_allows_bare_ssh_username(text: str, expected: bool) -> None:
+    assert has_url_credentials(text) is expected
+
