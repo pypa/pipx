@@ -163,4 +163,3 @@ def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None
 )
 def test_has_url_credentials_allows_bare_ssh_username(text: str, expected: bool) -> None:
     assert has_url_credentials(text) is expected
-

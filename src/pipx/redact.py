@@ -72,34 +72,7 @@ def has_url_credentials(text: str) -> bool:
     redacted: Final[str] = redact_url_credentials(candidate)
     if redacted == candidate:
         return False
-    if _only_has_ssh_username(candidate):
-        return False
-    return True
-
-
-def _only_has_ssh_username(text: str) -> bool:
-    """Return whether every redacted credential in ``text`` is a bare SSH username."""
-    found_ssh_user = False
-    for match in _URL_START.finditer(text):
-        scheme: Final[str] = match[0].lstrip("-").removesuffix("://").lower()
-        rest: Final[str] = text[match.end() :]
-        # Stop at the next URL start if multiple URLs are embedded in one argument.
-        next_match = _URL_START.search(rest)
-        segment: Final[str] = rest[: next_match.start()] if next_match is not None else rest
-        seg_redacted = _redact_userinfo(segment)
-        word_redacted = _URL_WORD.sub(_redact_query_urls, seg_redacted)
-        if word_redacted == segment:
-            continue
-        if scheme != "ssh" and not scheme.endswith("+ssh"):
-            return False
-        # Require that query/fragment redaction made no changes and userinfo has no colon (password).
-        if _URL_WORD.sub(_redact_query_urls, f"{match[0]}{segment}") != f"{match[0]}{segment}":
-            return False
-        userinfo_match = _URL_CREDENTIALS.match(segment)
-        if userinfo_match is None or ":" in userinfo_match[1] or "@" in userinfo_match[1]:
-            return False
-        found_ssh_user = True
-    return found_ssh_user
+    return not _only_has_ssh_username(candidate)
 
 
 def redact_url_credentials(text: str) -> str:
@@ -185,6 +158,30 @@ def _redact_query_field(field: str) -> str:
             # A secondary delimiter can also be part of the secret value.
             return "".join([*parts[:index], f"{key}=****"])
     return field
+
+
+def _only_has_ssh_username(text: str) -> bool:
+    """Return whether every redacted credential in ``text`` is a bare SSH username."""
+    found_ssh_user = False
+    for match in _URL_START.finditer(text):
+        scheme: Final[str] = match[0].lstrip("-").removesuffix("://").lower()
+        rest: Final[str] = text[match.end() :]
+        # Stop at the next URL start if multiple URLs are embedded in one argument.
+        next_match = _URL_START.search(rest)
+        segment: Final[str] = rest[: next_match.start()] if next_match is not None else rest
+        seg_redacted = _redact_userinfo(segment)
+        if _URL_WORD.sub(_redact_query_urls, seg_redacted) == segment:
+            continue
+        if scheme != "ssh" and not scheme.endswith("+ssh"):
+            return False
+        # Require that query/fragment redaction made no changes and userinfo has no colon (password).
+        if _URL_WORD.sub(_redact_query_urls, f"{match[0]}{segment}") != f"{match[0]}{segment}":
+            return False
+        userinfo_match = _URL_CREDENTIALS.match(segment)
+        if userinfo_match is None or ":" in userinfo_match[1] or "@" in userinfo_match[1]:
+            return False
+        found_ssh_user = True
+    return found_ssh_user
 
 
 def redact_command_line(cmd: Sequence[str | Path]) -> str:
