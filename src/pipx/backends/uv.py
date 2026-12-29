@@ -45,7 +45,7 @@ from pipx.package_specifier import (
     uv_index_names,
 )
 from pipx.paths import CTX
-from pipx.redact import has_url_credentials
+from pipx.redact import has_url_credentials_requiring_protection
 from pipx.subprocess_runner import run_subprocess, subprocess_post_check
 from pipx.trash import running_launcher_moved_aside
 from pipx.util import PipxError, reject_empty_index, which_on_path
@@ -265,7 +265,7 @@ class UvBackend(Backend):
     ) -> tuple[list[str], dict[str, str | None]]:
         env: Final[dict[str, str | None]] = self._env_overrides(args)
         translated: Final[list[str]] = [*self._default_index_args(args), *requirements]
-        if not any(map(has_url_credentials, translated)):
+        if not any(map(has_url_credentials_requiring_protection, translated)):
             return translated, env
 
         moved: Final[set[int]] = self._index_environment(translated[: len(args)], env)
@@ -273,7 +273,7 @@ class UvBackend(Backend):
         for position, arg in enumerate(translated):
             if position in moved:
                 continue
-            if has_url_credentials(arg):
+            if has_url_credentials_requiring_protection(arg):
                 match = _UV_REQUIREMENT_URL.fullmatch(arg)
                 if position < len(args) or match is None:
                     msg = "Use a credential helper for this authenticated installer option or repository URL."
@@ -312,7 +312,7 @@ class UvBackend(Backend):
 
         moved: Final[set[int]] = set()
         for flag, group in indexes.items():
-            if not any(has_url_credentials(value) for _, _, value in group):
+            if not any(has_url_credentials_requiring_protection(value) for _, _, value in group):
                 continue
             key, separator = _UV_INDEX_ENV[flag]
             if not separator and len(group) != 1:

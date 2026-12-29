@@ -18,6 +18,10 @@ _URL_START: Final[re.Pattern[str]] = re.compile(
     re.VERBOSE,
 )
 _URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(r"^([^/?#\r\n]*)@")
+_BARE_SSH_VCS_USER: Final[re.Pattern[str]] = re.compile(
+    r"(?P<prefix>(?:git|hg|svn|bzr)\+ssh://)(?P<user>[^/?#:@\s]+)@",
+    re.IGNORECASE,
+)
 _MALFORMED_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(
     r"""
     ^ [^:/?#@\s\[\]<>"']+ :           # user and password separator
@@ -66,6 +70,20 @@ def has_url_credentials(text: str) -> bool:
     # A literal password consisting of the masking characters is still a credential.
     candidate: Final[str] = text.replace("****", "xxxx")
     return redact_url_credentials(candidate) != candidate
+
+
+def has_url_credentials_requiring_protection(text: str) -> bool:
+    """Return whether URL credentials must stay off an installer command line.
+
+    A username without a password is part of the normal syntax for SSH-based
+    VCS URLs. It remains masked in output by :func:`has_url_credentials`.
+    """
+    if not has_url_credentials(text):
+        return False
+    without_ssh_username = _BARE_SSH_VCS_USER.sub(
+        lambda match: f"{match['prefix']}{match['user']}.", text
+    )
+    return has_url_credentials(without_ssh_username)
 
 
 def redact_url_credentials(text: str) -> str:
@@ -164,6 +182,7 @@ def redact_command_line(cmd: Sequence[str | Path]) -> str:
 
 __all__ = [
     "has_url_credentials",
+    "has_url_credentials_requiring_protection",
     "redact_command_line",
     "redact_url_credentials",
 ]

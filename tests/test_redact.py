@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipx.redact import redact_url_credentials
+from pipx.redact import has_url_credentials, has_url_credentials_requiring_protection, redact_url_credentials
 
 
 @pytest.mark.parametrize(
@@ -143,3 +143,16 @@ from pipx.redact import redact_url_credentials
 )
 def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None:
     assert redact_url_credentials(text) == expected
+@pytest.mark.parametrize(
+    ("text", "requires_protection"),
+    [
+        pytest.param("git+ssh://git@github.com/psf/black", False, id="ssh-vcs-username"),
+        pytest.param("black @ git+ssh://git@github.com/psf/black", False, id="pep508-ssh-vcs-username"),
+        pytest.param("git+ssh://git@github.com/psf/black?token=fixture", True, id="ssh-vcs-query-token"),
+        pytest.param("git+https://token@example.invalid/black", True, id="https-vcs-token"),
+        pytest.param("git+ssh://git:password@example.invalid/black", True, id="ssh-vcs-password"),
+    ],
+)
+def test_url_credentials_requiring_protection(text: str, requires_protection: bool) -> None:
+    assert has_url_credentials(text)
+    assert has_url_credentials_requiring_protection(text) is requires_protection

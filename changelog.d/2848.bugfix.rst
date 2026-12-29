@@ -1,0 +1,1 @@
+Allow SSH VCS URLs with a username and no password.

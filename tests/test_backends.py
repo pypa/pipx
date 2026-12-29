@@ -395,6 +395,18 @@ def test_uv_list_outdated_rejects_recorded_empty_index(tmp_path: Path, uv_run_su
     uv_run_subprocess.assert_not_called()
 
 
+def test_uv_install_allows_bare_ssh_vcs_username(tmp_path: Path, uv_run_subprocess: MockType) -> None:
+    source: Final[str] = "demo @ git+ssh://git@github.com/psf/black"
+    UvBackend().install(
+        venv_root=tmp_path,
+        venv_python=tmp_path / "python",
+        requirements=[source],
+        pip_args=[],
+        verbose=False,
+    )
+    assert source in uv_run_subprocess.call_args.args[0]
+
+
 def test_uv_install_keeps_private_sources_off_argv(tmp_path: Path, uv_run_subprocess: MockType) -> None:
     index: Final[str] = "https://****:****@index.invalid/simple"
     wheel: Final[str] = "demo @ https://packages.invalid/demo.whl?token=fixture"

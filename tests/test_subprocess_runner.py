@@ -759,6 +759,17 @@ def test_pip_refuses_embedded_vcs_credentials() -> None:
         run_subprocess([sys.executable, "-m", "pip", "install", "demo @ git+https://demo:fixture@example.invalid/repo"])
 
 
+def test_pip_allows_bare_ssh_vcs_username(mocker: MockerFixture) -> None:
+    run: Final[MockType] = mocker.patch(
+        "pipx.subprocess_runner._run_captured",
+        autospec=True,
+        return_value=subprocess.CompletedProcess([], 0, "", ""),
+    )
+    source: Final[str] = "demo @ git+ssh://git@github.com/psf/black"
+    run_subprocess([sys.executable, "-m", "pip", "install", source])
+    assert run.call_args.args[0] == [sys.executable, "-m", "pip", "install", source]
+
+
 @pytest.mark.parametrize("stream", [pytest.param("stdout", id="stdout"), pytest.param("stderr", id="stderr")])
 def test_run_subprocess_masks_url_credentials_in_output(stream: str) -> None:
     url: Final[str] = "https://deploy:s3cr3ttok@host/team/tool"
