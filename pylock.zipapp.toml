@@ -15,28 +15,28 @@ created-by = "nab"
 
 [[packages]]
 name = "argcomplete"
-version = "3.8.0"
+version = "3.9.3"
 marker = "\"project-runtime\" in dependency_groups"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "argcomplete-3.8.0.tar.gz"
-upload-time = 2026-11-22T04:11:04.043227+00:00
-url = "https://files.pythonhosted.org/packages/19/0d/ca63f1b8b706c70590d0a4acc9c3c94ea8ed4dd9c83b4f7af195868abe76/argcomplete-3.8.0.tar.gz"
-size = 82835
+name = "argcomplete-3.9.3.tar.gz"
+upload-time = 2026-12-19T04:48:11.358778+00:00
+url = "https://files.pythonhosted.org/packages/81/49/ed5eda857def796df933e7f09e44af15f585408f5baa80fe0415197ff751/argcomplete-3.9.3.tar.gz"
+size = 85500
 
 [packages.sdist.hashes]
-sha256 = "0114d634013e11ac92cc329b3a7d886c3506e98ddc7bb23c99b1782aacc8b8bd"
+sha256 = "4a5c5e3fa695b75c0d8691c9240d9720c076f22590009f34f3ee5695f8bef138"
 
 [[packages.wheels]]
-name = "argcomplete-3.8.0-py3-none-any.whl"
-upload-time = 2026-11-22T04:11:02.931024+00:00
-url = "https://files.pythonhosted.org/packages/bb/4e/13adf25ba197e8b9abf9d99836e5346560b6467d9aa9cace98dddabd5450/argcomplete-3.8.0-py3-none-any.whl"
-size = 45456
+name = "argcomplete-3.9.3-py3-none-any.whl"
+upload-time = 2026-12-19T04:48:10.239977+00:00
+url = "https://files.pythonhosted.org/packages/9a/7a/e32fbe6c4ef02934fa1188035039d5bc9d5b8928c8e8d4f74ab78bd31e9c/argcomplete-3.9.3-py3-none-any.whl"
+size = 45288
 
 [packages.wheels.hashes]
-sha256 = "1fcc7b143e22a22b04629773a40751fb78976bc9cc0912f1fef6c70b51b48ef9"
+sha256 = "ef2964bcf8ec0b46015be696bf5fa2ad78e2f3b176163da58a0439f01a11cc3b"
 
 [[packages]]
 name = "click"
@@ -90,28 +90,28 @@ sha256 = "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
 
 [[packages]]
 name = "filelock"
-version = "4.3.3"
+version = "4.7.0"
 marker = "\"project-runtime\" in dependency_groups"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "filelock-4.3.3.tar.gz"
-upload-time = 2026-12-04T18:20:48.789635+00:00
-url = "https://files.pythonhosted.org/packages/40/b8/a74f3f881abc18a1c5a79db682eeaef2913703dc9c1b7abb39b880285f5b/filelock-4.3.3.tar.gz"
-size = 746439
+name = "filelock-4.7.0.tar.gz"
+upload-time = 2026-12-18T23:46:05.467336+00:00
+url = "https://files.pythonhosted.org/packages/fd/31/6a97257d2f6c287adae314ac5cdaf20fd89d700497daacbb16b9fa415b73/filelock-4.7.0.tar.gz"
+size = 776112
 
 [packages.sdist.hashes]
-sha256 = "91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f"
+sha256 = "e8bd243a446fc6d5b72beaf66ea9c8fe861b9c9282cd22866c41e9899182c076"
 
 [[packages.wheels]]
-name = "filelock-4.3.3-py3-none-any.whl"
-upload-time = 2026-12-04T18:20:47.249748+00:00
-url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl"
-size = 245561
+name = "filelock-4.7.0-py3-none-any.whl"
+upload-time = 2026-12-18T23:46:03.958247+00:00
+url = "https://files.pythonhosted.org/packages/98/67/9a25620cfe8714d1cbc824dfa137726f51c3f96907d03481d59dc4b9a826/filelock-4.7.0-py3-none-any.whl"
+size = 250968
 
 [packages.wheels.hashes]
-sha256 = "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3"
+sha256 = "4683ff145006a0a568ae9ebcacedab5b7c36974ff1852beb8d24eb543b68769b"
 
 [[packages]]
 name = "packaging"
@@ -140,28 +140,28 @@ sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
 
 [[packages]]
 name = "platformdirs"
-version = "4.14.9"
+version = "4.16.0"
 marker = "\"project-runtime\" in dependency_groups"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "platformdirs-4.14.9.tar.gz"
-upload-time = 2026-11-27T20:53:44.721221+00:00
-url = "https://files.pythonhosted.org/packages/d6/96/549558270586699a271a18b1111482dc3fc39baa0ef61d183e230d2c961d/platformdirs-4.14.9.tar.gz"
-size = 87729
+name = "platformdirs-4.16.0.tar.gz"
+upload-time = 2026-12-18T00:04:30.806646+00:00
+url = "https://files.pythonhosted.org/packages/b8/8d/c3b0840a40572d99481fdec63432d5c628be59b9757f1c94252c6196a8b6/platformdirs-4.16.0.tar.gz"
+size = 90767
 
 [packages.sdist.hashes]
-sha256 = "c6b188e03ffd4dfe1bf8c4bcb47cd94711af244a9852dbff60297bd753684d5d"
+sha256 = "95b650a05a7ff99a7b1dc618e19ae3fd4711431d0bd42fef3ece7d4014b6a2ef"
 
 [[packages.wheels]]
-name = "platformdirs-4.14.9-py3-none-any.whl"
-upload-time = 2026-11-27T20:53:43.511716+00:00
-url = "https://files.pythonhosted.org/packages/3b/e7/fc53dfd2f9469cce9be9c58385bdcdb5087e790c135c9dadd4cc8401bb3d/platformdirs-4.14.9-py3-none-any.whl"
-size = 94272
+name = "platformdirs-4.16.0-py3-none-any.whl"
+upload-time = 2026-12-18T00:04:29.487584+00:00
+url = "https://files.pythonhosted.org/packages/f3/6a/0fa5bfa0587d7d9285b6d07bfbd1b27bd73cfd934119bd58998e77550c4d/platformdirs-4.16.0-py3-none-any.whl"
+size = 95660
 
 [packages.wheels.hashes]
-sha256 = "d0d3a23e7ff282cfa94b77f5a22b81030dcb68ba0430f90c74f4bd8d090782ea"
+sha256 = "b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18"
 
 [[packages]]
 name = "userpath"
@@ -192,13 +192,13 @@ size = 9065
 sha256 = "2cbf01a23d655a1ff8fc166dfb78da1b641d1ceabf0fe5f970767d380b14e89d"
 
 [tool.nab]
-nab-version = "0.0.32"
-created-at = 2026-12-15T08:04:32.359565+00:00
+nab-version = "0.0.34"
+created-at = 2026-12-29T08:03:58.536425+00:00
 command-line = [
     "nab",
     "lock",
-    "--no-cache",
-    "pyproject.toml",
+    "--output",
+    "pylock.zipapp.toml",
     "--project-matrix-python",
     ">=3.11,<3.12",
     "--project-matrix-platforms",
@@ -207,8 +207,7 @@ command-line = [
     "macos_arm64",
     "--project-matrix-implementations",
     "cpython",
-    "--output",
-    "pylock.zipapp.toml",
+    "--no-cache",
     "--upgrade",
 ]
 input-path = "pyproject.toml"
@@ -227,6 +226,6 @@ cli-project-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "827fe333382d30c8a8f68bd35420ccd73d3cff5f071e59014a3df2a4ea64d3ce"
-selection-inputs-sha256 = "f93b0eee2d6b5675a3a898f68e9ca100e315ffddd30c40e8e1e8d3de8ad1dbdc"
-contents-sha256 = "0f09ca5ec27f8ccc1c282cb0b069f4151c7c18ac98b6fa715edb2f2915a55bd1"
+all-inputs-sha256 = "7f72cfcd067a437c8704b7f4ef49e761d6ef247fe9f4e9f80f20c03486c03fe9"
+selection-inputs-sha256 = "c34e18c3ad6016821aaa778da435fb6019d1902a9da2f03456667cf6a00f51a3"
+contents-sha256 = "258d325f4a631be6187e67a5eff8b7ad725689415d2208b25dbf0fcec21c4ba4"
