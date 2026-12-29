@@ -32,6 +32,14 @@ _MALFORMED_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(
     """,
     re.VERBOSE,
 )
+_SSH_USER: Final[re.Pattern[str]] = re.compile(
+    r"""
+    ( (?<![a-z0-9+.-]) (?:-?[a-z][a-z0-9+.-]*\+)? ssh:// )  # ssh://, git+ssh:// and the like
+    [^\s/?#:@]+ @                                           # a login name with no password
+    (?= [^/?#@\s]* (?:[/?#\s]|$) )                          # followed by the host
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
 _URL_WORD: Final[re.Pattern[str]] = re.compile(r"[^\s<>]+")
 _QUERY_BOUNDARIES: Final[re.Pattern[str]] = re.compile(r"([;?])")
 _SECRET_QUERY_KEYS: Final[frozenset[str]] = frozenset({
@@ -56,7 +64,10 @@ _SECRET_QUERY_KEYS: Final[frozenset[str]] = frozenset({
 
 
 def has_url_credentials(text: str) -> bool:
-    """Return whether masking authentication data would change an argument.
+    """Return whether an argument carries authentication data.
+
+    A login name with no password in an SSH URL, such as ``git@``, is not a secret, as SSH authenticates with a key.
+    :func:`redact_url_credentials` still masks it.
 
     :param text: the argument to inspect.
     :returns: whether the argument contains embedded URL credentials.
@@ -64,7 +75,7 @@ def has_url_credentials(text: str) -> bool:
     if "://" not in text:
         return False
     # A literal password consisting of the masking characters is still a credential.
-    candidate: Final[str] = text.replace("****", "xxxx")
+    candidate: Final[str] = _SSH_USER.sub(r"\1", text.replace("****", "xxxx"))
     return redact_url_credentials(candidate) != candidate
 
 
