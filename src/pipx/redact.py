@@ -59,6 +59,17 @@ _SECRET_QUERY_KEYS: Final[frozenset[str]] = frozenset({
 })
 
 
+def has_url_credentials_requiring_protection(text: str) -> bool:
+    """Return whether URL credentials must stay off an installer command line.
+
+    A username without a password is part of the normal syntax for SSH-based
+    VCS URLs. It remains masked in output by :func:`has_url_credentials`.
+    """
+    if not has_url_credentials(text):
+        return False
+    return has_url_credentials(_BARE_SSH_VCS_USER.sub(lambda match: f"{match['prefix']}{match['user']}.", text))
+
+
 def has_url_credentials(text: str) -> bool:
     """Return whether masking authentication data would change an argument.
 
@@ -70,20 +81,6 @@ def has_url_credentials(text: str) -> bool:
     # A literal password consisting of the masking characters is still a credential.
     candidate: Final[str] = text.replace("****", "xxxx")
     return redact_url_credentials(candidate) != candidate
-
-
-def has_url_credentials_requiring_protection(text: str) -> bool:
-    """Return whether URL credentials must stay off an installer command line.
-
-    A username without a password is part of the normal syntax for SSH-based
-    VCS URLs. It remains masked in output by :func:`has_url_credentials`.
-    """
-    if not has_url_credentials(text):
-        return False
-    without_ssh_username = _BARE_SSH_VCS_USER.sub(
-        lambda match: f"{match['prefix']}{match['user']}.", text
-    )
-    return has_url_credentials(without_ssh_username)
 
 
 def redact_url_credentials(text: str) -> str:

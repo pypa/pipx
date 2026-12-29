@@ -143,6 +143,8 @@ from pipx.redact import has_url_credentials, has_url_credentials_requiring_prote
 )
 def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None:
     assert redact_url_credentials(text) == expected
+
+
 @pytest.mark.parametrize(
     ("text", "requires_protection"),
     [
