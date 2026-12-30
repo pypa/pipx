@@ -33,6 +33,10 @@ _MALFORMED_URL_CREDENTIALS: Final[re.Pattern[str]] = re.compile(
     re.VERBOSE,
 )
 _URL_WORD: Final[re.Pattern[str]] = re.compile(r"[^\s<>]+")
+_SSH_USERINFO: Final[re.Pattern[str]] = re.compile(
+    r"(?<![a-zA-Z0-9+.-])(?P<scheme>(?:ssh|(?:git|hg|svn|bzr)\+ssh)://)[^:/?#@\s]+@",
+    re.IGNORECASE,
+)
 _QUERY_BOUNDARIES: Final[re.Pattern[str]] = re.compile(r"([;?])")
 _SECRET_QUERY_KEYS: Final[frozenset[str]] = frozenset({
     "access_token",
@@ -65,7 +69,12 @@ def has_url_credentials(text: str) -> bool:
         return False
     # A literal password consisting of the masking characters is still a credential.
     candidate: Final[str] = text.replace("****", "xxxx")
-    return redact_url_credentials(candidate) != candidate
+    if redact_url_credentials(candidate) == candidate:
+        return False
+    # A bare username in an SSH URL (git+ssh://git@host/repo) is a login name;
+    # authentication uses the SSH key, so it is not a credential to protect.
+    without_ssh_users: Final[str] = _SSH_USERINFO.sub(r"\g<scheme>", candidate)
+    return redact_url_credentials(without_ssh_users) != without_ssh_users
 
 
 def redact_url_credentials(text: str) -> str:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipx.redact import redact_url_credentials
+from pipx.redact import has_url_credentials, redact_url_credentials
 
 
 @pytest.mark.parametrize(
@@ -143,3 +143,21 @@ from pipx.redact import redact_url_credentials
 )
 def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None:
     assert redact_url_credentials(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("git+ssh://git@github.com/psf/black", False, id="git-ssh-user"),
+        pytest.param("ssh://git@host/repo.git", False, id="ssh-user"),
+        pytest.param("hg+ssh://user@host/repo", False, id="hg-ssh-user"),
+        pytest.param("svn+ssh://user@host/repo", False, id="svn-ssh-user"),
+        pytest.param("git+ssh://git:secret@host/repo", True, id="ssh-password"),
+        pytest.param("git+ssh://git@host/repo?token=secret", True, id="ssh-query-token"),
+        pytest.param("git+https://t0ken@host/repo.git", True, id="https-token"),
+        pytest.param("https://alice:s3cr3t@host/simple", True, id="https-password"),
+        pytest.param("--index-url https://alice:s3cr3t@host/simple", True, id="prefixed-https-password"),
+    ],
+)
+def test_has_url_credentials_allows_ssh_login_names(text: str, expected: bool) -> None:
+    assert has_url_credentials(text) is expected
