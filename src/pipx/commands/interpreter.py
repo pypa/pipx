@@ -55,7 +55,9 @@ def list_interpreters(
     :param venv_container: the container of the environments, to find which ones use each interpreter.
     :returns: the result listing the interpreters and the environments that use them.
     """
-    users: Final[dict[str, list[PipxMetadata]]] = _standalone_interpreter_users(venv_container)
+    users: Final[dict[str, list[PipxMetadata]]] = _standalone_interpreter_users(
+        venv_container, allow_permission_error=True
+    )
     output: Final[list[str]] = [f"Standalone interpreters are in {CTX.standalone_python_cachedir}"]
     listed: Final[list[_Interpreter]] = []
     for interpreter in sorted(_installed_standalone_interpreters(), key=lambda path: path.name):
@@ -79,10 +81,12 @@ def list_interpreters(
     )
 
 
-def _standalone_interpreter_users(venv_container: VenvContainer) -> dict[str, list[PipxMetadata]]:
+def _standalone_interpreter_users(
+    venv_container: VenvContainer, *, allow_permission_error: bool = False
+) -> dict[str, list[PipxMetadata]]:
     users: Final[defaultdict[str, list[PipxMetadata]]] = defaultdict(list)
     for venv_dir in sorted(set(venv_container.iter_venv_dirs()) | missing_reinstall_venvs()):
-        with venv_container.venv_lock(venv_dir):
+        with venv_container.locked_venv_dir(venv_dir, allow_permission_error=allow_permission_error):
             venv = reinstall_metadata(venv_dir)
         for build_name in _standalone_build_names(venv.source_interpreter):
             users[build_name].append(venv)
@@ -101,12 +105,18 @@ def _standalone_build_names(source_interpreter: Path | None) -> list[str]:
 
 
 def _installed_standalone_interpreters() -> list[Path]:
+    if not CTX.standalone_python_cachedir.is_dir():
+        return []
+    try:
+        entries: Final[list[Path]] = list(CTX.standalone_python_cachedir.iterdir())
+    except PermissionError as error:
+        msg = (
+            f"Cannot list the standalone interpreters in {CTX.standalone_python_cachedir}: "
+            f"{error.strerror or error}."
+        )
+        raise PipxError(msg, wrap_message=False) from error
     # a dot-prefixed directory is the staging or backup copy of a fetch that may still be running, not an interpreter
-    return [
-        python_dir
-        for python_dir in CTX.standalone_python_cachedir.iterdir()
-        if python_dir.is_dir() and not python_dir.name.startswith(".")
-    ]
+    return [python_dir for python_dir in entries if python_dir.is_dir() and not python_dir.name.startswith(".")]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

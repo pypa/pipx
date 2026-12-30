@@ -5,7 +5,6 @@ from pipx.constants import MACOS, PIPX_SHARED_PTH, WINDOWS, ExitCode
 from pipx.emojis import HAZARD
 
 __lazy_modules__ = [
-    "contextlib",
     "dataclasses",
     "packaging.utils",
     "pathlib",
@@ -31,7 +30,7 @@ import shlex
 import stat
 import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
@@ -169,25 +168,37 @@ class VenvContainer:
         """Lock each of the given environments in turn and yield those that could be locked.
 
         :param venv_dirs: the directories of the environments to lock.
-        :param allow_permission_error: skip an environment whose lock cannot be taken, rather than raising.
+        :param allow_permission_error: yield an environment whose lock cannot be taken without holding it, rather than
+            raising.
         :yields: the locked directories, each held until the next one is yielded.
         """
         for venv_dir in venv_dirs:
-            lock: Final[BaseFileLock] = self.venv_lock(venv_dir)
-            try:
-                lock.acquire()
-            except PermissionError:
-                if not allow_permission_error:
-                    raise
+            with self.locked_venv_dir(venv_dir, allow_permission_error=allow_permission_error):
                 if venv_dir.is_dir():
                     yield venv_dir
-                continue
 
-            try:
-                if venv_dir.is_dir():
-                    yield venv_dir
-            finally:
-                lock.release()
+    @contextmanager
+    def locked_venv_dir(self, venv_dir: Path, *, allow_permission_error: bool = False) -> Generator[None]:
+        """Hold the lock of an environment while the enclosed block runs.
+
+        :param venv_dir: the directory of the environment.
+        :param allow_permission_error: run without the lock when it cannot be taken, rather than raising; inspecting a
+            shared installation must not need write access to its store.
+        :yields: nothing, while the lock is held or, when allowed, while it could not be taken.
+        """
+        try:
+            lock: Final[BaseFileLock] = self.venv_lock(venv_dir)
+            lock.acquire()
+        except PermissionError:
+            if not allow_permission_error:
+                raise
+            yield
+            return
+
+        try:
+            yield
+        finally:
+            lock.release()
 
     def venv_lock(self, venv_dir: Path) -> BaseFileLock:
         """Return the lock of an environment, shared between pipx processes.

@@ -2037,6 +2037,17 @@ def parse_pipx_args(parser: argparse.ArgumentParser, args: list[str]) -> argpars
     return parser.parse_args(args)
 
 
+def _is_read_only_command(args: argparse.Namespace) -> bool:
+    # these only inspect or print, so setup must not create the pipx directories or require a writable log for them;
+    # the nested commands that change state (interpreter prune/upgrade, cache purge) stay writable
+    return (
+        args.command in {None, "completions", "environment", "health", "help", "list"}
+        or (args.command == "interpreter" and getattr(args, "interpreter_command", None) in {None, "list"})
+        or (args.command == "cache" and getattr(args, "cache_command", None) in {None, "dir"})
+        or (args.command == "manifest" and getattr(args, "manifest_command", None) is None)
+    )
+
+
 def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) -> None:
     _validate_environment_variables()
     if "version" in args and args.version:
@@ -2053,7 +2064,7 @@ def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) ->
     )
 
     # A user inspecting a shared installation may lack permission to write both the home and the log.
-    read_only: Final[bool] = args.command in {"environment", "list"}
+    read_only: Final[bool] = _is_read_only_command(args)
     _setup_logging(verbose, read_only=read_only, is_global=is_global)
     CTX.log_warnings()
 

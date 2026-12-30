@@ -8,13 +8,12 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import replace
 from threading import Event
 from typing import TYPE_CHECKING, Final
 
 import pytest
-from filelock import AcquireReturnProxy, FileLock
+from filelock import AcquireReturnProxy, BaseFileLock, FileLock
 
 from harness import SKIP_IF_WINDOWS, run_pipx_cli
 from pipx import paths, shared_libs
@@ -31,7 +30,6 @@ from pipx.venv import Venv, VenvContainer
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from concurrent.futures import Future
-    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
@@ -883,9 +881,9 @@ def test_shared_bootstrap_with_capable_bundled_pip_keeps_the_explicit_cutoff(moc
 def test_parallel_outdated_checks_keep_shared_pip_cooldown(
     upgrade_subprocess: MockType, tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    def upgrade_before_check(_container: VenvContainer, _path: Path) -> AbstractContextManager[None]:
+    def upgrade_before_check(_container: VenvContainer, _path: Path) -> BaseFileLock:
         shared_libs.SHARED_LIBS.upgrade(pip_args=[], verbose=True, raises=True)
-        return nullcontext()
+        return mocker.create_autospec(BaseFileLock, instance=True)
 
     mocker.patch.object(VenvContainer, "venv_lock", autospec=True, side_effect=upgrade_before_check)
     with shared_pip_cooldown(7):
