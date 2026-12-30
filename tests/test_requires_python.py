@@ -82,6 +82,11 @@ _REQUIRES_UV: Final[pytest.MarkDecorator] = pytest.mark.skipif(
             SpecifierSet("<3.21,>=3.20"),
             id="uv-union-beyond-pipx",
         ),
+        pytest.param(
+            "ERROR: Package 'oldpkg' requires a different Python: 3.14.6 not in ''",
+            None,
+            id="empty-constraint",
+        ),
         pytest.param("ERROR: No matching distribution found for oldpkg", None, id="other-error"),
         pytest.param("", None, id="empty"),
     ],
