@@ -12,8 +12,8 @@ from filelock import BaseFileLock
 
 from harness import SKIP_IF_WINDOWS, remove_venv_interpreter, run_pipx_cli
 from pipx.paths import CTX
-from pipx.venv import VenvContainer
 from pipx.util import get_venv_paths
+from pipx.venv import VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Callable

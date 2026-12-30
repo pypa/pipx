@@ -750,7 +750,6 @@ def test_list_standalone_interpreters_without_cache_directory() -> None:
 
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_list_standalone_interpreters_allows_read_only_venv_lock(mocker: MockerFixture) -> None:
-    from filelock import BaseFileLock
 
     (CTX.venvs / "example").mkdir(parents=True)
     container = VenvContainer(CTX.venvs)

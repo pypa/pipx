@@ -110,10 +110,7 @@ def _installed_standalone_interpreters() -> list[Path]:
     try:
         entries: Final[list[Path]] = list(CTX.standalone_python_cachedir.iterdir())
     except PermissionError as error:
-        msg = (
-            f"Cannot list the standalone interpreters in {CTX.standalone_python_cachedir}: "
-            f"{error.strerror or error}."
-        )
+        msg = f"Cannot list the standalone interpreters in {CTX.standalone_python_cachedir}: {error.strerror or error}."
         raise PipxError(msg, wrap_message=False) from error
     # a dot-prefixed directory is the staging or backup copy of a fetch that may still be running, not an interpreter
     return [python_dir for python_dir in entries if python_dir.is_dir() and not python_dir.name.startswith(".")]
