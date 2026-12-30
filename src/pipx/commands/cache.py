@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Final
 
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import rmdir
+from pipx.util import venv_in_use
 
 if TYPE_CHECKING:
     from pipx.venv import VenvContainer
@@ -49,7 +50,8 @@ def purge_cache(venv_container: VenvContainer) -> OperationResult[CacheData]:
     removed: Final[list[str]] = []
     errors: Final[list[OperationError]] = []
     for venv_dir in venv_container.iter_locked_venv_dirs(tuple(venv_container.iter_venv_dirs())):
-        rmdir(venv_dir)
+        if not venv_in_use(venv_dir):
+            rmdir(venv_dir)
         if venv_dir.is_dir():
             errors.append(
                 OperationError(

@@ -200,6 +200,28 @@ def owner_only_file_lock(path: Path) -> BaseFileLock:
     return FileLock(path, mode=_OWNER_ONLY_MODE)
 
 
+def venv_in_use(venv_dir: Path) -> bool:
+    """Return whether a script run holds a lock on *venv_dir*.
+
+    :param venv_dir: the cached environment directory.
+    :returns: whether any ``.<name>.run-*.lock`` of it is held.
+    """
+    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    in_use = False
+    for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
+        lock = owner_only_file_lock(lock_file)
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            in_use = True
+            continue
+        # the run that held it has ended or, on POSIX, handed its process over to uv
+        lock.release()
+        lock_file.unlink(missing_ok=True)
+    return in_use
+
+
 def _restrict_existing_lock(path: Path) -> None:
     from os import O_NOFOLLOW, O_NONBLOCK, fchmod, fstat, geteuid  # ruff:ignore[import-outside-top-level]  # POSIX only
 

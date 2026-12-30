@@ -91,6 +91,7 @@ from pipx.util import (
     get_venv_paths,
     mkdir_managed,
     owner_only_file_lock,
+    venv_in_use,
 )
 from pipx.venv import Venv, VenvContainer
 from pipx.wrap import pipx_wrap
@@ -514,7 +515,7 @@ def _running_script_venv(
     # keeping a wipe or an expiry sweep away from an environment a script still runs in
     run_venv_dir = venv_dir
     with _locked_venv_cache(venv_dir):
-        if _in_use(venv_dir) and (refresh or not use_cache):
+        if venv_in_use(venv_dir) and (refresh or not use_cache):
             if refresh and venv_dir.is_dir():
                 # the next run to find the environment idle rebuilds it
                 (venv_dir / _VENV_EXPIRED_FILENAME).touch()
@@ -571,26 +572,11 @@ def _remove_expired_venv(venv_dir: Path) -> None:
     age: Final[float] = dt.datetime.now(tz=dt.UTC).timestamp() - venv_dir.stat().st_ctime
     if (
         age > 60 * 60 * 24 * TEMP_VENV_EXPIRATION_THRESHOLD_DAYS or (venv_dir / _VENV_EXPIRED_FILENAME).exists()
-    ) and not _in_use(venv_dir):
+    ) and not venv_in_use(venv_dir):
         _LOGGER.info("Removing expired venv %s", venv_dir)
         rmdir(venv_dir)
 
 
-def _in_use(venv_dir: Path) -> bool:
-    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
-    in_use = False
-    for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
-        lock = owner_only_file_lock(lock_file)
-        try:
-            lock.acquire(timeout=0)
-        except Timeout:
-            in_use = True
-            continue
-        # the run that held it has ended or, on POSIX, handed its process over to uv
-        lock.release()
-        lock_file.unlink(missing_ok=True)
-    return in_use
 
 
 def _prepare_venv_cache(venv_dir: Path, *, use_cache: bool, refresh: bool) -> None:

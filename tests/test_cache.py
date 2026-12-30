@@ -78,6 +78,34 @@ def test_cache_quiet_says_nothing(
     assert (captured.out, captured.err) == ("", "")
 
 
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_cache_purge_keeps_an_environment_with_a_running_script(capsys: pytest.CaptureFixture[str]) -> None:
+    from filelock import FileLock
+
+    CTX.venv_cache.mkdir(parents=True, exist_ok=True)
+    busy = CTX.venv_cache / "busy-cache"
+    idle = CTX.venv_cache / "idle-cache"
+    busy.mkdir()
+    idle.mkdir()
+    lock_path = CTX.venv_cache / f".{busy.name}.run-test.lock"
+    with FileLock(lock_path):
+        assert run_pipx_cli(["cache", "purge", "--output", "json"]) == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert busy.is_dir()
+        assert not idle.exists()
+        assert payload["data"]["removed"] == ["idle-cache"]
+        assert payload["errors"] == [
+            {
+                "code": "cache_purge_failed",
+                "environment": busy.name,
+                "message": f"Failed to remove cached environment {busy}.",
+                "package": None,
+            },
+        ]
+    assert not run_pipx_cli(["cache", "purge"])
+    assert not busy.exists()
+
+
 @pytest.mark.parametrize(
     ("removed_names", "status"),
     [
