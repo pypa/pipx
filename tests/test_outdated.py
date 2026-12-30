@@ -688,31 +688,34 @@ def test_outdated_workers_preserve_maintenance_settings(
     assert sorted(call.args[1] for call in lock.call_args_list) == paths
 
 
-@pytest.mark.parametrize(
-    ("upgradable_only", "raises"),
-    [pytest.param(False, False, id="list"), pytest.param(True, True, id="upgrade")],
-)
-def test_outdated_read_only_venv_lock(
-    tmp_path: Path, mocker: MockerFixture, *, upgradable_only: bool, raises: bool
-) -> None:
+def test_outdated_list_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) -> None:
+    container, venv_dir = _read_only_lock_container(tmp_path, mocker)
+
+    data = inspect_outdated(
+        container,
+        OutdatedOptions(include_injected=False, upgradable_only=False),
+        venv_dirs=[venv_dir],
+    )
+
+    assert [failure.environment for failure in data.failures] == ["example"]
+
+
+def _read_only_lock_container(tmp_path: Path, mocker: MockerFixture) -> tuple[VenvContainer, Path]:
     venv_dir = tmp_path / "example"
     venv_dir.mkdir()
     container = VenvContainer(tmp_path)
     lock = mocker.create_autospec(BaseFileLock, instance=True)
     lock.acquire.side_effect = PermissionError("read-only lock file")
     mocker.patch.object(container, "venv_lock", return_value=lock, autospec=True)
+    return container, venv_dir
 
-    if raises:
-        with pytest.raises(PermissionError, match="read-only lock file"):
-            inspect_outdated(
-                container,
-                OutdatedOptions(include_injected=False, upgradable_only=upgradable_only),
-                venv_dirs=[venv_dir],
-            )
-    else:
-        data = inspect_outdated(
+
+def test_outdated_upgrade_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) -> None:
+    container, venv_dir = _read_only_lock_container(tmp_path, mocker)
+
+    with pytest.raises(PermissionError, match="read-only lock file"):
+        inspect_outdated(
             container,
-            OutdatedOptions(include_injected=False, upgradable_only=upgradable_only),
+            OutdatedOptions(include_injected=False, upgradable_only=True),
             venv_dirs=[venv_dir],
         )
-        assert [failure.environment for failure in data.failures] == ["example"]
