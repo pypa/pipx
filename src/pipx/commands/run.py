@@ -577,8 +577,6 @@ def _remove_expired_venv(venv_dir: Path) -> None:
         rmdir(venv_dir)
 
 
-
-
 def _prepare_venv_cache(venv_dir: Path, *, use_cache: bool, refresh: bool) -> None:
     if (use_cache and not refresh) or not venv_dir.exists():
         return

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pipx.constants import EXIT_CODE_OK, ExitCode
 
-__lazy_modules__ = ["pipx.trash"]
+__lazy_modules__ = ["pipx.trash", "pipx.util"]
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final

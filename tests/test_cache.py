@@ -87,8 +87,7 @@ def test_cache_purge_keeps_an_environment_with_a_running_script(capsys: pytest.C
     idle = CTX.venv_cache / "idle-cache"
     busy.mkdir()
     idle.mkdir()
-    lock_path = CTX.venv_cache / f".{busy.name}.run-test.lock"
-    with FileLock(lock_path):
+    with FileLock(CTX.venv_cache / f".{busy.name}.run-test.lock"):
         assert run_pipx_cli(["cache", "purge", "--output", "json"]) == 1
         payload = json.loads(capsys.readouterr().out)
         assert busy.is_dir()

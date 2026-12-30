@@ -186,20 +186,6 @@ def open_owner_only(path: str | os.PathLike[str], flags: int) -> int:
     return os.open(path, flags, _OWNER_ONLY_MODE)
 
 
-def owner_only_file_lock(path: Path) -> BaseFileLock:
-    """Return a lock with owner-only permissions on POSIX.
-
-    :param path: the path of the lock file.
-    :returns: the lock, which is not yet held.
-    """
-    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
-
-    if WINDOWS:
-        return FileLock(path)
-    _restrict_existing_lock(path)
-    return FileLock(path, mode=_OWNER_ONLY_MODE)
-
-
 def venv_in_use(venv_dir: Path) -> bool:
     """Return whether a script run holds a lock on *venv_dir*.
 
@@ -220,6 +206,20 @@ def venv_in_use(venv_dir: Path) -> bool:
         lock.release()
         lock_file.unlink(missing_ok=True)
     return in_use
+
+
+def owner_only_file_lock(path: Path) -> BaseFileLock:
+    """Return a lock with owner-only permissions on POSIX.
+
+    :param path: the path of the lock file.
+    :returns: the lock, which is not yet held.
+    """
+    from filelock import FileLock  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    if WINDOWS:
+        return FileLock(path)
+    _restrict_existing_lock(path)
+    return FileLock(path, mode=_OWNER_ONLY_MODE)
 
 
 def _restrict_existing_lock(path: Path) -> None:
