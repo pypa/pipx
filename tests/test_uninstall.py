@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -21,6 +22,7 @@ from harness import (
 )
 from package_info import PKG
 from pipx import paths, venv_inspect
+from pipx.interpreter import get_default_python
 from pipx.paths import CTX
 from pipx.util import get_venv_paths
 from pipx.venv import VenvContainer
@@ -658,3 +660,16 @@ def test_uninstall_killed_midway_leaves_nothing_for_reinstall_to_guess(mocker: M
     mocker.stopall()
 
     assert run_pipx_cli(["reinstall", "pycowsay"])
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_and_uninstall_with_unavailable_default_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert not run_pipx_cli(["install", "pycowsay"])
+    get_default_python.cache_clear()
+    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "missing-pipx-python")
+
+    assert not run_pipx_cli(["list"])
+    assert not run_pipx_cli(["uninstall", "pycowsay"])
+    assert run_pipx_cli(["install", "pycowsay"])
+    assert not run_pipx_cli(["install", "--python", sys.executable, "pycowsay"])
+    get_default_python.cache_clear()

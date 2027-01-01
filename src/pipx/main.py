@@ -2060,7 +2060,7 @@ def _setup(args: argparse.Namespace, *, actions_home_error: PipxError | None) ->
     _LOGGER.debug("%s", time.strftime("%Y-%m-%d %H:%M:%S"))
     _LOGGER.debug("%s", " ".join(map(redact_url_credentials, sys.argv)))
     _LOGGER.info("pipx version is %s", __version__)
-    _LOGGER.info("Default python interpreter is '%s'", get_default_python())
+    _LOGGER.info("Default python interpreter is '%s'", get_default_python_spec())
 
     if not read_only:
         try:
@@ -2298,7 +2298,7 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
         spec = f"{spec}#egg={args.package}"
 
     output: Final[OutputFormat] = _output_format(args)
-    python = get_default_python()
+    python: str | None = None
     requested_python: Final[str | None] = getattr(args, "python", None)
     if requested_python:
         try:
@@ -2324,7 +2324,7 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
         venv_args=["--system-site-packages"] if getattr(args, "system_site_packages", False) else [],
         venv_container=VenvContainer(CTX.venvs),
         skip_list=[canonicalize_name(name) for name in args.skip] if "skip" in args else [],
-        python=absolute_python_path(python),
+        chosen_python=python,
         python_flag_passed=bool(requested_python),
         spec=spec,
         backend=backend,
@@ -2390,12 +2390,17 @@ class _DispatchContext:
     venv_args: list[str]
     venv_container: VenvContainer
     skip_list: list[str]
-    python: str
+    chosen_python: str | None
     python_flag_passed: bool
     spec: str | None
     backend: BackendOptions
     cooldown: CooldownOptions
     fetch_python: FetchPythonOptions
+
+    # resolved on use, so a broken PIPX_DEFAULT_PYTHON only stops the commands that need the default
+    @property
+    def python(self) -> str:
+        return absolute_python_path(self.chosen_python or get_default_python())
 
 
 def get_pip_args(args: argparse.Namespace) -> list[str]:
