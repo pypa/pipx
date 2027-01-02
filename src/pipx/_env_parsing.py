@@ -38,8 +38,25 @@ def compute_max_logs(raw: str | None) -> tuple[int, bool]:
     return (logs, False) if logs >= 0 else (10, True)
 
 
+def compute_trusted_uids(raw: str | None) -> tuple[frozenset[int], bool]:
+    if raw is None or not (stripped := raw.strip()):
+        return frozenset(), False
+    max_uid: Final[int] = 2**32 - 1
+    uids: Final[set[int]] = set()
+    for entry in stripped.split(","):
+        value: Final[str] = entry.strip()
+        if not (value.isascii() and value.isdecimal()):
+            return frozenset(), True
+        digits = value.lstrip("0") or "0"
+        if len(digits) > len(str(max_uid)) or (uid := int(digits)) > max_uid:
+            return frozenset(), True
+        uids.add(uid)
+    return frozenset(uids), False
+
+
 __all__ = [
     "compute_cooldown",
     "compute_fetch_python",
     "compute_max_logs",
+    "compute_trusted_uids",
 ]

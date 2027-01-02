@@ -153,6 +153,45 @@ def test_interpreter_permission_error_for_another_owner(
 
 
 @SKIP_IF_WINDOWS
+@pytest.mark.parametrize(
+    ("trusted", "probe_count", "expected"),
+    [
+        pytest.param("201", 1, contextlib.nullcontext(), id="owner"),
+        pytest.param("200, 201", 1, contextlib.nullcontext(), id="owner-in-list"),
+        pytest.param("", 0, pytest.raises(PipxError, match="It belongs to user ID 201"), id="empty"),
+        pytest.param("200", 0, pytest.raises(PipxError, match="It belongs to user ID 201"), id="other-owner"),
+    ],
+)
+def test_interpreter_probe_trusts_listed_owners(
+    venv_with_site_packages: _SitePackagesVenv,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    trusted: str,
+    *,
+    probe_count: int,
+    expected: contextlib.AbstractContextManager[None] | pytest.RaisesExc[PipxError],
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    (target := tmp_path / "python").touch(mode=0o700)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
+    lstat = Path.lstat
+
+    def owner(path: Path) -> os.stat_result:
+        status = lstat(path)
+        return os.stat_result((*status[: stat.ST_UID], (201 if path == target else 0), *status[stat.ST_UID + 1 :]))
+
+    mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
+    mocker.patch("os.geteuid", autospec=True, return_value=501)
+    monkeypatch.setenv("PIPX_TRUSTED_UIDS", trusted)
+
+    with expected:
+        assert Venv(venv.root).has_package("demo")
+    assert run_probe.call_count == probe_count
+
+
+@SKIP_IF_WINDOWS
 def test_interpreter_probe_refuses_a_changeable_target(
     venv_with_site_packages: _SitePackagesVenv, tmp_path: Path
 ) -> None:
