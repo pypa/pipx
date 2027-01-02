@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING, Final, Literal, TypeAlias
 
 import pytest
-from filelock import BaseFileLock
 from packaging.utils import canonicalize_name
 
 from harness import SKIP_IF_WINDOWS, mock_legacy_venv, remove_venv_interpreter, run_pipx_cli
@@ -24,6 +24,7 @@ from pipx.util import get_venv_paths
 from pipx.venv import VenvContainer
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from pytest_mock import MockerFixture, MockType
@@ -84,9 +85,9 @@ def test_list_outdated_skips_removed_environment(
     assert not run_pipx_cli(["install", "pycowsay"])
     capsys.readouterr()
 
-    def remove_environment(_container: VenvContainer, venv_dir: Path) -> BaseFileLock:
+    def remove_environment(_container: VenvContainer, venv_dir: Path) -> AbstractContextManager[None]:
         shutil.rmtree(venv_dir)
-        return mocker.create_autospec(BaseFileLock, instance=True)
+        return nullcontext()
 
     lock: Final[MockType] = mocker.patch(
         "pipx.venv.VenvContainer.venv_lock", autospec=True, side_effect=remove_environment
@@ -675,9 +676,9 @@ def test_outdated_workers_preserve_maintenance_settings(
     monkeypatch.delenv(DISABLE_SHARED_LIBS_AUTO_UPGRADE, raising=False)
     assert not shared_libs_auto_upgrade_disabled()
 
-    def check_maintenance(_container: VenvContainer, _path: Path) -> BaseFileLock:
+    def check_maintenance(_container: VenvContainer, _path: Path) -> AbstractContextManager[None]:
         assert shared_libs_auto_upgrade_disabled()
-        return mocker.create_autospec(BaseFileLock, instance=True)
+        return nullcontext()
 
     lock: Final[MockType] = mocker.patch.object(
         VenvContainer, "venv_lock", autospec=True, side_effect=check_maintenance
@@ -688,34 +689,22 @@ def test_outdated_workers_preserve_maintenance_settings(
     assert sorted(call.args[1] for call in lock.call_args_list) == paths
 
 
-def test_outdated_list_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) -> None:
-    container, venv_dir = _read_only_lock_container(tmp_path, mocker)
+@pytest.mark.usefixtures("read_only_venv_lock")
+def test_list_outdated_runs_without_venv_lock_permission(tmp_path: Path) -> None:
+    (venv_dir := tmp_path / "example").mkdir()
 
-    data = inspect_outdated(
-        container,
-        OutdatedOptions(include_injected=False, upgradable_only=False),
-        venv_dirs=[venv_dir],
-    )
+    data = inspect_outdated(VenvContainer(tmp_path), OutdatedOptions(include_injected=False), venv_dirs=[venv_dir])
 
     assert [failure.environment for failure in data.failures] == ["example"]
 
 
-def _read_only_lock_container(tmp_path: Path, mocker: MockerFixture) -> tuple[VenvContainer, Path]:
-    venv_dir = tmp_path / "example"
-    venv_dir.mkdir()
-    container = VenvContainer(tmp_path)
-    lock = mocker.create_autospec(BaseFileLock, instance=True)
-    lock.acquire.side_effect = PermissionError("read-only lock file")
-    mocker.patch.object(container, "venv_lock", return_value=lock, autospec=True)
-    return container, venv_dir
-
-
-def test_outdated_upgrade_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) -> None:
-    container, venv_dir = _read_only_lock_container(tmp_path, mocker)
+@pytest.mark.usefixtures("read_only_venv_lock")
+def test_upgrade_check_needs_venv_lock_permission(tmp_path: Path) -> None:
+    (venv_dir := tmp_path / "example").mkdir()
 
     with pytest.raises(PermissionError, match="read-only lock file"):
         inspect_outdated(
-            container,
+            VenvContainer(tmp_path),
             OutdatedOptions(include_injected=False, upgradable_only=True),
             venv_dirs=[venv_dir],
         )

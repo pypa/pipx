@@ -2038,13 +2038,11 @@ def parse_pipx_args(parser: argparse.ArgumentParser, args: list[str]) -> argpars
 
 
 def _is_read_only_command(args: argparse.Namespace) -> bool:
-    # these only inspect or print, so setup must not create the pipx directories or require a writable log for them;
-    # the nested commands that change state (interpreter prune/upgrade, cache purge) stay writable
     return (
         args.command in {None, "completions", "environment", "health", "help", "list"}
-        or (args.command == "interpreter" and getattr(args, "interpreter_command", None) in {None, "list"})
-        or (args.command == "cache" and getattr(args, "cache_command", None) in {None, "dir"})
-        or (args.command == "manifest" and getattr(args, "manifest_command", None) is None)
+        or (args.command == "interpreter" and args.interpreter_command in {None, "list"})
+        or (args.command == "cache" and args.cache_command in {None, "dir"})
+        or (args.command == "manifest" and args.manifest_command is None)
     )
 
 

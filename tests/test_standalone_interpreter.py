@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
-from filelock import BaseFileLock
 
 from harness import SKIP_IF_WINDOWS, run_pipx_cli, write_wheel
 from package_info import PKG
@@ -748,19 +747,11 @@ def test_list_standalone_interpreters_without_cache_directory() -> None:
     assert result.data.interpreters == ()
 
 
-@pytest.mark.usefixtures("pipx_temp_env")
-def test_list_standalone_interpreters_allows_read_only_venv_lock(mocker: MockerFixture) -> None:
-
+@pytest.mark.usefixtures("pipx_temp_env", "read_only_venv_lock")
+def test_list_standalone_interpreters_runs_without_venv_lock_permission() -> None:
     (CTX.venvs / "example").mkdir(parents=True)
-    container = VenvContainer(CTX.venvs)
-    lock = mocker.create_autospec(BaseFileLock, instance=True)
-    lock.acquire.side_effect = PermissionError("read-only lock file")
-    mocker.patch.object(container, "venv_lock", return_value=lock, autospec=True)
 
-    result = list_interpreters(container)
-
-    assert result.exit_code == 0
-    lock.release.assert_not_called()
+    assert list_interpreters(VenvContainer(CTX.venvs)).exit_code == 0
 
 
 @pytest.mark.usefixtures("pycowsay_on_fetched_python")

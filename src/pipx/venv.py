@@ -30,7 +30,7 @@ import shlex
 import stat
 import sys
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
@@ -178,7 +178,7 @@ class VenvContainer:
                     yield venv_dir
 
     @contextmanager
-    def locked_venv_dir(self, venv_dir: Path, *, allow_permission_error: bool = False) -> Generator[None]:
+    def locked_venv_dir(self, venv_dir: Path, *, allow_permission_error: bool) -> Generator[None]:
         """Hold the lock of an environment while the enclosed block runs.
 
         :param venv_dir: the directory of the environment.
@@ -186,19 +186,13 @@ class VenvContainer:
             shared installation must not need write access to its store.
         :yields: nothing, while the lock is held or, when allowed, while it could not be taken.
         """
-        try:
-            lock: Final[BaseFileLock] = self.venv_lock(venv_dir)
-            lock.acquire()
-        except PermissionError:
-            if not allow_permission_error:
-                raise
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(self.venv_lock(venv_dir))
+            except PermissionError:
+                if not allow_permission_error:
+                    raise
             yield
-            return
-
-        try:
-            yield
-        finally:
-            lock.release()
 
     def venv_lock(self, venv_dir: Path) -> BaseFileLock:
         """Return the lock of an environment, shared between pipx processes.

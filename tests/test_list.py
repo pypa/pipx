@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
-from filelock import BaseFileLock
 
 from harness import (
     SKIP_IF_WINDOWS,
@@ -41,7 +40,7 @@ from pipx.util import PipxError
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from pytest_mock import MockerFixture, MockType
+    from pytest_mock import MockerFixture
     from pytest_subprocess import FakeProcess
 
 
@@ -90,13 +89,9 @@ def test_list_reports_unreadable_metadata_per_environment(
     ) == (EXIT_CODE_LIST_PROBLEM, True, True, False)
 
 
+@pytest.mark.usefixtures("read_only_venv_lock")
 def test_list_allows_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) -> None:
     (venv_dir := tmp_path / "venvs" / "example").mkdir(parents=True)
-    venv_container: Final[venv.VenvContainer] = venv.VenvContainer(venv_dir.parent)
-    lock: Final[MockType] = mocker.create_autospec(BaseFileLock, instance=True)
-    # Python before 3.14 ignores a keyword argument naming a method of an autospec
-    lock.acquire.side_effect = PermissionError("read-only lock file")
-    mocker.patch.object(venv_container, "venv_lock", return_value=lock, autospec=True)
     mocker.patch.object(
         importlib.import_module("pipx.commands.list_packages"),
         "get_venv_summary",
@@ -105,12 +100,10 @@ def test_list_allows_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) 
     )
 
     assert not list_packages(
-        venv_container,
+        venv.VenvContainer(venv_dir.parent),
         [venv_dir],
         ListOptions(include_injected=False, json_format=False, short_format=False, pinned_only=False),
     )
-
-    lock.release.assert_not_called()
 
 
 @SKIP_IF_WINDOWS

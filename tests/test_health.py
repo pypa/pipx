@@ -8,7 +8,6 @@ import sys
 from typing import TYPE_CHECKING, Final
 
 import pytest
-from filelock import BaseFileLock
 
 from harness import SKIP_IF_WINDOWS, remove_venv_interpreter, run_pipx_cli
 from pipx.paths import CTX
@@ -411,15 +410,10 @@ def test_health_json_reports_broken_environment_as_error(
     )
 
 
-def test_health_allows_read_only_venv_lock(tmp_path: Path, mocker: MockerFixture) -> None:
-    venv_dir = tmp_path / "venvs" / "example"
-    venv_dir.mkdir(parents=True)
-    container = VenvContainer(venv_dir.parent)
-    lock = mocker.create_autospec(BaseFileLock, instance=True)
-    lock.acquire.side_effect = PermissionError("read-only lock file")
-    mocker.patch.object(container, "venv_lock", return_value=lock, autospec=True)
+@pytest.mark.usefixtures("read_only_venv_lock")
+def test_health_runs_without_venv_lock_permission(tmp_path: Path) -> None:
+    (venv_dir := tmp_path / "example").mkdir()
 
-    result = _HEALTH_MODULE.health(container, [venv_dir])
+    result = _HEALTH_MODULE.health(VenvContainer(tmp_path), [venv_dir])
 
     assert (result.exit_code, result.data.environments[0].error) == (1, "interpreter is missing")
-    lock.release.assert_not_called()
