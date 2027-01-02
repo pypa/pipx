@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import importlib
 import json
 import os
 import re
@@ -110,6 +111,22 @@ def test_redirected_environment_path(monkeypatch: pytest.MonkeyPatch, name: str)
     assert run_pipx_cli(["environment", "--value", name]) == 0
     sys.stdout.flush()
     assert output.getvalue().decode().splitlines() == [folder]
+
+
+def test_redirected_uv_binary_from_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture) -> None:
+    uv_dir = tmp_path / "\N{LATIN CAPITAL LETTER L WITH STROKE}ukasz"
+    monkeypatch.setenv("PATH", f"{uv_dir}{os.pathsep}{os.environ['PATH']}")
+    mocker.patch.object(
+        importlib.import_module("pipx.commands.environment"),
+        "find_uv_binary",
+        autospec=True,
+        return_value=(uv_dir / "uv", "path"),
+    )
+    monkeypatch.setattr(sys, "stdout", TextIOWrapper(output := BytesIO(), encoding="cp1252"))
+
+    assert run_pipx_cli(["environment", "--value", "PIPX_UV_BINARY"]) == 0
+    sys.stdout.flush()
+    assert output.getvalue().decode().splitlines() == [str(uv_dir / "uv")]
 
 
 @SKIP_IF_WINDOWS

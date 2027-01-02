@@ -248,6 +248,8 @@ def _make_stdout_accept_paths() -> None:
         get_default_python_spec(),
         *(os.getenv(name, "") for name in ENVIRONMENT_VARIABLES),
         os.getenv("UV_CACHE_DIR", ""),
+        # the uv and Python pipx reports are looked up on the PATH, and probing them here would start a process
+        os.getenv("PATH", ""),
     )
     try:
         "".join(locations).encode(sys.stdout.encoding, sys.stdout.errors or "strict")
