@@ -8,9 +8,10 @@ Declare a set of pipx tools in one file and install, upgrade, or prune them as a
  Write the manifest
 *******************
 
-The manifest is a ``pipx.toml`` file. Each dependency group holds one `PEP 508 <https://peps.python.org/pep-0508/>`__
-package requirement and names its pipx environment. ``project.dependencies`` must be an empty list so each group
-resolves on its own; pipx rejects the manifest otherwise:
+The manifest is a ``pipx.toml`` file saved as UTF-8. ``pipx manifest sync`` accepts a leading UTF-8 byte order mark,
+but ``pipx manifest lock`` refuses one because ``nab`` cannot read it. Each dependency group holds one `PEP 508
+<https://peps.python.org/pep-0508/>`__ package requirement and names its pipx environment. ``project.dependencies``
+must be an empty list so each group resolves on its own; pipx rejects the manifest otherwise:
 
 .. code-block:: toml
 
@@ -105,7 +106,7 @@ If pipx cannot remove an environment, it tries the remaining environments and ex
 
 Without ``--prune``, sync leaves your other pipx environments alone. Pass ``--global`` (not available on Windows) or
 ``--backend`` after ``sync`` to select the pipx store or the installation backend. pipx reads only the manifest path you
-supply on the command line. ``pipx manifest sync`` accepts a leading UTF-8 byte order mark in the manifest.
+supply on the command line.
 
 **********
  Verify it

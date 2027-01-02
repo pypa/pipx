@@ -155,14 +155,19 @@ def _load_manifest(manifest_file: Path, *, require_locks: bool) -> _Manifest:
         _require_protected_path(manifest_path)
     path: Final[Path] = manifest_path.resolve()
     try:
+        text: Final[str] = path.read_bytes().decode()
         # tomllib rejects the byte order mark that Windows PowerShell 5.1 writes for UTF-8.
-        data: Final[dict[str, _TomlValue]] = tomllib.loads(path.read_bytes().decode().removeprefix("\ufeff"))
+        data: Final[dict[str, _TomlValue]] = tomllib.loads(text.removeprefix("\ufeff"))
     except FileNotFoundError as error:
         msg = f"Manifest does not exist: {path}"
         raise PipxError(msg) from error
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         msg = f"Cannot read manifest {path}: {error}"
         raise PipxError(msg) from error
+    # nab parses the manifest itself and rejects the mark
+    if not require_locks and text.startswith("\ufeff"):
+        msg = f"nab cannot read a manifest that starts with a byte order mark. Save {path} without it."
+        raise PipxError(msg)
 
     groups, tool_data = _parse_manifest_tables(data)
 
