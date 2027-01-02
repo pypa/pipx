@@ -98,6 +98,8 @@ def test_rejected_constraint_reads_the_backend_complaint(output: str, expected: 
         pytest.param(None, "3.14.6", None, id="undeclared"),
         pytest.param("", "3.14.6", None, id="empty"),
         pytest.param("not-a-specifier", "3.14.6", None, id="unreadable"),
+        pytest.param("<3.12", "shim warning: using fallback\n3.11.0", None, id="unreadable-version"),
+        pytest.param("<3.12", "", None, id="empty-version"),
     ],
 )
 def test_unsatisfied_constraint_reports_only_a_mismatch(
@@ -140,6 +142,37 @@ def test_python_version_probe_ignores_a_command_missing_from_path(mocker: Mocker
     assert unsatisfied_by_interpreter(">=3.14", "python-missing") is None
 
     probe.assert_not_called()
+
+
+def test_python_version_probe_ignores_unreadable_stdout(mocker: MockerFixture) -> None:
+    mocker.patch("pipx.requires_python.which_on_path", autospec=True, return_value=sys.executable)
+    mocker.patch(
+        "pipx.requires_python.run_subprocess",
+        autospec=True,
+        return_value=CompletedProcess([], 0, stdout="shim warning: using fallback\n3.11.0\n"),
+    )
+
+    assert unsatisfied_by_interpreter("<3.12", "python") is None
+
+
+def test_interpreter_for_skips_unreadable_probe_stdout(mocker: MockerFixture, tmp_path: Path) -> None:
+    def resolve(minor: str, _fetch: FetchPythonOptions) -> str:
+        if minor in {"3.14", "3.13"}:
+            return str(tmp_path / "py" / minor)
+        raise InterpreterResolutionError(source="the system", version=minor)
+
+    mocker.patch("pipx.requires_python.find_python_interpreter", side_effect=resolve, autospec=True)
+    mocker.patch(
+        "pipx.requires_python.run_subprocess",
+        side_effect=lambda cmd, **_: CompletedProcess(
+            cmd,
+            0,
+            stdout="shim warning\n3.14.0\n" if Path(cmd[0]).name == "3.14" else "3.13.7\n",
+        ),
+        autospec=True,
+    )
+
+    assert interpreter_for(SpecifierSet(">=3.13"), FetchPythonOptions.NEVER) == str(tmp_path / "py" / "3.13")
 
 
 def test_interpreter_for_takes_the_newest_installed_match(fake_interpreters: _FakeInterpreters, tmp_path: Path) -> None:
