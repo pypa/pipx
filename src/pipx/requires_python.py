@@ -24,7 +24,7 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _REJECTED_CONSTRAINT: Final[re.Pattern[str]] = re.compile(
     r"""
     # a requirement the interpreter does not meet, worded as pip words it
-    requires\ a\ different\ Python:\s*\S+\s*not\ in\ '(?P<pip>[^']*)'
+    requires\ a\ different\ Python:\s*\S+\s*not\ in\ '(?P<pip>[^']+)'
     # a single range the interpreter does not meet, worded as uv words it
     | current\s+Python\s+version\s+\(\S+\)\s+does\s+not\s+satisfy\s+Python(?P<uv>\S+?),?(?=\s|$)
     # a list of ranges the interpreter does not meet, one range per line, worded as uv words it
@@ -58,7 +58,8 @@ def rejected_constraint(backend_output: str) -> SpecifierSet | None:
     if match is None:
         return None
     if match["uv_union"] is None:
-        return _parse(match["pip"] or match["uv"])
+        constraint_text: Final[str | None] = match["pip"] or match["uv"]
+        return _parse(constraint_text) if constraint_text else None
     # uv splits a constraint with an exclusion, such as >=3.12,!=3.15.*, into ranges any of which will do; a set of
     # specifiers cannot express that union, so pipx takes the range that holds the newest Python it would pick anyway
     ranges: Final[list[SpecifierSet]] = [
@@ -71,8 +72,10 @@ def rejected_constraint(backend_output: str) -> SpecifierSet | None:
 
 
 def _parse(requires_python: str) -> SpecifierSet | None:
+    if not requires_python.strip():
+        return None
     try:
-        return SpecifierSet(requires_python)
+        return SpecifierSet(requires_python) or None
     except InvalidSpecifier:
         _LOGGER.info("Cannot read the Python constraint %r", requires_python)
         return None

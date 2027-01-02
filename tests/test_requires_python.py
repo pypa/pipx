@@ -83,6 +83,27 @@ _REQUIRES_UV: Final[pytest.MarkDecorator] = pytest.mark.skipif(
             id="uv-union-beyond-pipx",
         ),
         pytest.param("ERROR: No matching distribution found for oldpkg", None, id="other-error"),
+        pytest.param(
+            "ERROR: Package 'oldpkg' requires a different Python: 3.11.0 not in ''",
+            None,
+            id="empty-pip-specifier",
+        ),
+        pytest.param(
+            "ERROR: Package 'oldpkg' requires a different Python: 3.11.0 not in '   '",
+            None,
+            id="whitespace-pip-specifier",
+        ),
+        pytest.param(
+            "ERROR: Package 'oldpkg' requires a different Python: 3.11.0 not in ','",
+            None,
+            id="comma-only-pip-specifier",
+        ),
+        pytest.param(
+            "ERROR: Package 'oldpkg' requires a different Python: 3.11.0 not in ''\n"
+            "  cause: Because the current Python version (3.11.17) does not satisfy Python>=3.12",
+            SpecifierSet(">=3.12"),
+            id="empty-pip-followed-by-uv",
+        ),
         pytest.param("", None, id="empty"),
     ],
 )
