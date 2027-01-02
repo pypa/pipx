@@ -1316,7 +1316,6 @@ def test_uv_script_upgrades_dependencies_after_byte_order_mark(tmp_path: Path) -
 def test_uv_script_with_byte_order_mark_rejects_options_uv_lacks(
     tmp_path: Path, option: str, message: str, dependencies: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_wheel(tmp_path, "inline_helper", "1.3")
     (script := tmp_path / "demo.py").write_text(
         f"# /// script\n# dependencies = {dependencies}\n# ///\n", encoding="utf-8-sig"
     )
