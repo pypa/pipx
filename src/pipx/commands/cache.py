@@ -79,7 +79,11 @@ def purge_cache(venv_container: VenvContainer) -> OperationResult[CacheData]:
 
 
 def run_cache_in_use(venv_dir: Path) -> bool:
-    """Check for live script locks on a cache directory, removing stale locks."""
+    """Check whether a script still runs in a cached environment, removing the lock files of runs that ended.
+
+    :param venv_dir: the directory of the cached environment.
+    :returns: whether any run still holds its lock on the environment.
+    """
     from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
 
     in_use = False

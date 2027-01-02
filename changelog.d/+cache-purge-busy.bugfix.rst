@@ -1,1 +1,2 @@
-Keep script environments with active run-cache locks when running ``pipx cache purge``, and report them as busy.
+Fix ``pipx cache purge`` deleting the environment of a script that pipx is still running; purge now keeps it and
+reports it as a failed removal.
