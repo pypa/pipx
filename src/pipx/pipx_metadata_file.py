@@ -643,7 +643,8 @@ def load_spec_file(path: Path) -> _RawSpecFile:
     :param path: the spec file to load.
     :returns: the content of the file.
     """
-    with Path(path).open(encoding="utf-8") as handle:
+    # Let json detect the encoding, including UTF-16 from Windows PowerShell redirection.
+    with Path(path).open("rb") as handle:
         return json.load(handle, object_hook=_json_decoder_object_hook)
 
 
