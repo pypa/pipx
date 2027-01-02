@@ -175,7 +175,7 @@ def get_site_packages(python: Path) -> list[Path]:
     raise PipxError(msg)
 
 
-def run_subprocess(  # ruff:ignore[too-many-arguments]  # thin wrapper over subprocess.run exposing its capture and logging switches
+def run_subprocess(  # ruff:ignore[too-many-parameters]  # thin wrapper over subprocess.run exposing its capture and logging switches
     cmd: Sequence[str | Path],
     *,
     capture_stdout: bool = True,

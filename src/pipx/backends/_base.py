@@ -32,7 +32,7 @@ class Backend(ABC):
     name: str
 
     @abstractmethod
-    def create_venv(  # ruff:ignore[too-many-arguments]  # backend contract mirrors the venv-creation CLI inputs
+    def create_venv(  # ruff:ignore[too-many-parameters]  # backend contract mirrors the venv-creation CLI inputs
         self,
         root: Path,
         *,
@@ -79,7 +79,7 @@ class Backend(ABC):
         )
 
     @abstractmethod
-    def install(  # ruff:ignore[too-many-arguments]  # install flags map one-to-one onto backend CLI options
+    def install(  # ruff:ignore[too-many-parameters]  # install flags map one-to-one onto backend CLI options
         self,
         *,
         venv_root: Path,
@@ -166,7 +166,7 @@ class Backend(ABC):
         """
 
     @abstractmethod
-    def run_raw_pip(  # ruff:ignore[too-many-arguments]  # passes raw pip invocation controls through
+    def run_raw_pip(  # ruff:ignore[too-many-parameters]  # passes raw pip invocation controls through
         self,
         *,
         venv_root: Path,

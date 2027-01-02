@@ -139,7 +139,7 @@ def test_uninstall_quiet(
 )
 def uninstall_command(
     request: pytest.FixtureRequest,
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # usefixtures marks do not apply to fixtures
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # usefixtures marks do not apply to fixtures
     capsys: pytest.CaptureFixture[str],
 ) -> tuple[str, list[str]]:
     assert not run_pipx_cli(["install", "pycowsay"])

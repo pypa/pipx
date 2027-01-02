@@ -1442,7 +1442,7 @@ def test_run_script_uv_releases_cache_lock_before_handover(tmp_path: Path, mocke
 
 @pytest.fixture
 def uv_script(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while running
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while running
     tmp_path: Path,
 ) -> Path:
     if shutil.which("uv") is None:
@@ -2710,7 +2710,7 @@ class _TruncatingHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"print('first half')\n")
         self.close_connection = True
 
-    def log_message(self, format: str, *args: object) -> None:  # ruff:ignore[builtin-argument-shadowing]  # overrides the stdlib signature
+    def log_message(self, format: str, *args: object) -> None:  # ruff:ignore[builtin-parameter-shadowing]  # overrides the stdlib signature
         pass
 
 

@@ -97,7 +97,7 @@ def test_reinstall_refuses_untranslatable_uv_configuration(capsys: pytest.Captur
 
 @pytest.fixture
 def preinstalled_app(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     tmp_path: Path,
 ) -> tuple[Path, Path]:
     toolkit: Final[Path] = write_wheel(tmp_path, "acme_toolkit", "1.0")
@@ -424,7 +424,7 @@ def test_reinstall_checks_the_original_recorded_path(
 
 @pytest.fixture
 def shared_find_links(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     tmp_path: Path,
 ) -> Path:
     assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
@@ -449,7 +449,7 @@ def test_reinstall_keeps_environment_of_refused_find_links() -> None:
 
 @pytest.fixture
 def running_venv(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     run_from_venv: Callable[[Path], None],
 ) -> Path:
     assert not run_pipx_cli(["install", "pycowsay"])
@@ -468,7 +468,7 @@ def test_reinstall_self_imports_submodules_of_the_running_version(running_venv: 
 @pytest.mark.skipif(sys.version_info < (3, 15), reason="lazy imports require Python 3.15")
 def test_reinstall_self_resolves_lazy_imports_from_the_running_version(running_venv: Path) -> None:
     namespace: Final[dict[str, Callable[[], str]]] = {}
-    exec(  # ruff:ignore[exec-builtin]  # keep Python 3.15 syntax parseable on older versions
+    exec(  # ruff:ignore[exec]  # keep Python 3.15 syntax parseable on older versions
         "lazy from running_probe import late\ndef value():\n    return late.VALUE\n", namespace
     )
 
@@ -1272,7 +1272,7 @@ def test_reinstall_json_with_injected_package_prints_only_the_envelope(
 
 @pytest.fixture
 def installed_with_injection(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # requested for its isolated pipx home
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # requested for its isolated pipx home
     capsys: pytest.CaptureFixture[str],
 ) -> pytest.CaptureFixture[str]:
     assert not run_pipx_cli(["install", "pycowsay"])
@@ -1568,7 +1568,7 @@ def interrupted_publication(
     pipx_session_shared_dir: Path,
     root: Path,
     tmp_path: Path,
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # activate the temporary home before installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # activate the temporary home before installing
 ) -> _InterruptedPublication:
     stage, new_launcher_expected = request.param
     assert not run_pipx_cli(["install", str(two_app_project)])

@@ -374,7 +374,7 @@ def _interpreter_for_script(
     return interpreter_for(constraint, fetch_python)
 
 
-def _get_temporary_venv_path(  # ruff:ignore[too-many-arguments]  # all inputs feed the cache-key digest; a struct would only relocate them
+def _get_temporary_venv_path(  # ruff:ignore[too-many-parameters]  # all inputs feed the cache-key digest; a struct would only relocate them
     requirements: list[str],
     python: str,
     pip_args: list[str],
@@ -797,7 +797,7 @@ def _uv_tool_preserves_requirement(spec: str) -> bool:
     return "," not in (requirement.url or "") and "," not in str(requirement.marker or "")
 
 
-def run_package(  # ruff:ignore[too-many-arguments]  # The uv tool fallback also controls local lookup and PATH.
+def run_package(  # ruff:ignore[too-many-parameters]  # The uv tool fallback also controls local lookup and PATH.
     app: str,
     package_or_url: str,
     options: RunOptions,

@@ -302,7 +302,7 @@ def _recorded_version(package: PackageInfo) -> tuple[str, Version]:
     return name, version
 
 
-def _selected_source(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # the consumer and the source have distinct installer policies
+def _selected_source(  # ruff:ignore[too-many-parameters,too-many-positional-parameters]  # the consumer and the source have distinct installer policies
     venv: Venv,
     state: _ReplaySources,
     source: ReplaySource,

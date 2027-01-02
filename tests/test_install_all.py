@@ -576,7 +576,7 @@ def test_install_all(
 
 @pytest.fixture
 def make_snapshot(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> Callable[[list[list[str]]], Path]:
@@ -979,7 +979,7 @@ def test_install_all_warning_redacts_index_credentials(
 
 
 @pytest.fixture
-def credentialed_index_url(pipx_temp_env: None) -> str:  # ruff:ignore[unused-function-argument]  # it sets the index
+def credentialed_index_url(pipx_temp_env: None) -> str:  # ruff:ignore[unused-function-parameter]  # it sets the index
     scheme, _, location = os.environ["PIP_INDEX_URL"].partition("://")
     return f"{scheme}://user:s3cret@{location}"
 

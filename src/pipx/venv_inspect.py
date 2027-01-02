@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
-def inspect_venv(  # ruff:ignore[too-many-arguments]  # pin checking shares the resource traversal
+def inspect_venv(  # ruff:ignore[too-many-parameters]  # pin checking shares the resource traversal
     root_package_name: str,
     root_package_extras: set[str],
     venv_bin_path: Path,

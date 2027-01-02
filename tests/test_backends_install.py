@@ -100,7 +100,7 @@ def test_uv_installs_from_a_configured_index_selected_by_name(monkeypatch: pytes
 
 @pytest.fixture
 def uv_installed_pycowsay(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     capsys: pytest.CaptureFixture[str],
 ) -> Path:
     exit_code: Final[int] = run_pipx_cli(["install", "pycowsay", "--backend", "uv", "--python", sys.executable])

@@ -93,7 +93,7 @@ def test_upgrade_failure_prints_installer_error_once(capsys: pytest.CaptureFixtu
     ],
 )
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_upgrade_refreshes_shared_pip_only_when_due(  # ruff:ignore[too-many-positional-arguments]  # pytest injects fixtures by name
+def test_upgrade_refreshes_shared_pip_only_when_due(  # ruff:ignore[too-many-positional-parameters]  # pytest injects fixtures by name
     monkeypatch: pytest.MonkeyPatch,
     age_shared_pip: Callable[[float], float],
     age_sec: float,
@@ -155,7 +155,7 @@ def test_upgrade_refuses_recorded_find_links_owned_by_another_account(
 
 @pytest.fixture
 def recorded_find_links(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     tmp_path: Path,
 ) -> Path:
     assert not run_pipx_cli(["install", "--backend", "pip", "pycowsay"])
@@ -205,7 +205,7 @@ def test_upgrade_refuses_recorded_uv_project_writable_by_others(
 
 @pytest.fixture
 def recorded_uv_project(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     tmp_path: Path,
 ) -> Path:
     assert not run_pipx_cli(["install", "--backend", "uv", "pycowsay"])
@@ -635,7 +635,7 @@ def test_upgrade_uv_keeps_pinned_injected_dependency(tmp_path: Path) -> None:
 
 @pytest.fixture
 def uv_tool_index(
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # the temp env must be active while installing
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # the temp env must be active while installing
     tmp_path: Path,
 ) -> Path:
     index: Final[Path] = tmp_path / "index"
@@ -647,7 +647,7 @@ def uv_tool_index(
 
 @pytest.fixture
 def uv_tool_launcher(
-    uv_tool_index: Path,  # ruff:ignore[unused-function-argument]  # the tool must be installed first
+    uv_tool_index: Path,  # ruff:ignore[unused-function-parameter]  # the tool must be installed first
 ) -> Path:
     return get_venv_paths(CTX.venvs / "tool")[0] / app_name("tool")
 
@@ -1323,7 +1323,7 @@ def upgrade_repair_indexes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     pipx_local_pypiserver: str,
-    pipx_temp_env: None,  # ruff:ignore[unused-function-argument]  # activates a fresh venv and installer settings
+    pipx_temp_env: None,  # ruff:ignore[unused-function-parameter]  # activates a fresh venv and installer settings
 ) -> Iterator[dict[str, str]]:
     now: Final[dt.datetime] = dt.datetime.now(dt.UTC)
     releases: Final[dict[str, list[tuple[Path, dt.datetime]]]] = {"public": [], "private": []}

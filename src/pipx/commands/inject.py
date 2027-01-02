@@ -100,7 +100,7 @@ if TYPE_CHECKING:
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 
 
-def inject(  # ruff:ignore[too-many-arguments]  # the caller controls replay constraints and final validation
+def inject(  # ruff:ignore[too-many-parameters]  # the caller controls replay constraints and final validation
     venv_dir: Path,
     package_specs: Iterable[str],
     requirement_files: Iterable[str],
@@ -353,7 +353,7 @@ def _direct_reference_name(package_spec: str) -> str | None:
     return requirement.name if requirement.url else None
 
 
-def inject_dep(  # ruff:ignore[too-many-arguments]  # replay controls cooldown inheritance and transient constraints
+def inject_dep(  # ruff:ignore[too-many-parameters]  # replay controls cooldown inheritance and transient constraints
     venv_dir: Path,
     package_name: str | None,
     package_spec: str,
@@ -550,7 +550,7 @@ class _InjectionSkip:
     reason: str
 
 
-def _install_into(  # ruff:ignore[too-many-arguments]  # replay defers validation until all injections finish
+def _install_into(  # ruff:ignore[too-many-parameters]  # replay defers validation until all injections finish
     venv: Venv,
     package_name: str,
     package_spec: str,

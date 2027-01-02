@@ -471,7 +471,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 self.pipx_metadata.injected_packages.pop(package)
             self.pipx_metadata.write()
 
-    def install_package(  # ruff:ignore[too-many-arguments]  # flat install API mirroring the CLI's install options
+    def install_package(  # ruff:ignore[too-many-parameters]  # flat install API mirroring the CLI's install options
         self,
         package_name: str,
         package_or_url: str,
@@ -789,7 +789,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         except InvalidName:
             return None
 
-    def update_package_metadata(  # ruff:ignore[too-many-arguments]  # writes the full PackageInfo record from the CLI's install options
+    def update_package_metadata(  # ruff:ignore[too-many-parameters]  # writes the full PackageInfo record from the CLI's install options
         self,
         package_name: str,
         package_or_url: str,
@@ -1079,7 +1079,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
                 names.update(name for path in directory.glob(pattern) if (name := self._distribution_name(path)))
         return names
 
-    def run_app(  # ruff:ignore[too-many-arguments]  # The environment is optional for callers that inherit PATH.
+    def run_app(  # ruff:ignore[too-many-parameters]  # The environment is optional for callers that inherit PATH.
         self,
         app: str,
         filename: str,
@@ -1193,7 +1193,7 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
             )
         subprocess_post_check(process, streamed=self.verbose)
 
-    def upgrade_package(  # ruff:ignore[too-many-arguments]  # flat upgrade API mirroring the CLI's upgrade options
+    def upgrade_package(  # ruff:ignore[too-many-parameters]  # flat upgrade API mirroring the CLI's upgrade options
         self,
         package_name: str,
         package_or_url: str,
