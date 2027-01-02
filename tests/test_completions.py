@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Final
+
+import pytest
 
 from harness import run_pipx_cli
 from pipx.main import InstalledVenvsCompleter
@@ -9,7 +14,6 @@ from pipx.venv import VenvContainer
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
     from pytest_mock import MockerFixture, MockType
 
 
@@ -32,3 +36,25 @@ def test_installed_venvs_defers_listing(tmp_path: Path, mocker: MockerFixture) -
     iter_venv_dirs.assert_not_called()
     assert (completer.use(""), completer.use("")) == ([], [])
     iter_venv_dirs.assert_called_once_with()
+
+
+@pytest.mark.parametrize("command", [pytest.param("pin", id="pin"), pytest.param("unpin", id="unpin")])
+def test_environment_argument(tmp_path: Path, command: str) -> None:
+    (tmp_path / "venvs" / "my-pkg").mkdir(parents=True)
+    line: Final[str] = f"pipx {command} my"
+    output: Final[Path] = tmp_path / "completions"
+
+    subprocess.run(
+        [sys.executable, "-m", "pipx"],
+        env={
+            **os.environ,
+            "PIPX_HOME": str(tmp_path),
+            "_ARGCOMPLETE": "1",
+            "_ARGCOMPLETE_STDOUT_FILENAME": str(output),
+            "COMP_LINE": line,
+            "COMP_POINT": str(len(line)),
+        },
+        check=True,
+    )
+
+    assert output.read_text(encoding="utf-8").strip() == "my-pkg"

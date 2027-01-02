@@ -328,8 +328,8 @@ def get_command_parser(*, prog: str | None = None) -> argparse.ArgumentParser:
     _add_inject(subparsers, completer_venvs.use, shared_parser)
     _add_expose(subparsers, completer_venvs.use, shared_parser)
     _add_unexpose(subparsers, completer_venvs.use, shared_parser)
-    _add_pin(subparsers, shared_parser)
-    _add_unpin(subparsers, shared_parser)
+    _add_pin(subparsers, completer_venvs.use, shared_parser)
+    _add_unpin(subparsers, completer_venvs.use, shared_parser)
     _add_upgrade(subparsers, completer_venvs.use, shared_parser)
     _add_upgrade_all(subparsers, shared_parser)
     _add_upgrade_shared(subparsers, shared_parser)
@@ -949,14 +949,18 @@ def _cmd_unexpose(args: argparse.Namespace, ctx: _DispatchContext) -> OperationR
         return unexpose(venv_dir, CTX.bin_dir, CTX.man_dir, verbose=ctx.verbose)
 
 
-def _add_pin(subparsers: argparse._SubParsersAction, shared_parser: argparse.ArgumentParser) -> None:
+def _add_pin(
+    subparsers: argparse._SubParsersAction,
+    venv_completer: _VenvCompleter,
+    shared_parser: argparse.ArgumentParser,
+) -> None:
     parser: Final[argparse.ArgumentParser] = subparsers.add_parser(
         "pin",
         help="Pin the specified package to prevent it from being upgraded",
         description="Pin the specified package to prevent it from being upgraded",
         parents=[shared_parser],
     )
-    parser.add_argument("package", metavar="ENVIRONMENT", help="Environment to pin")
+    _complete_with(parser.add_argument("package", metavar="ENVIRONMENT", help="Environment to pin"), venv_completer)
     parser.add_argument(
         "--injected-only",
         action="store_true",
@@ -982,14 +986,18 @@ def _cmd_pin(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResult
         return pin(venv_dir, ctx.skip_list, injected_only=args.injected_only)
 
 
-def _add_unpin(subparsers: argparse._SubParsersAction, shared_parser: argparse.ArgumentParser) -> None:
+def _add_unpin(
+    subparsers: argparse._SubParsersAction,
+    venv_completer: _VenvCompleter,
+    shared_parser: argparse.ArgumentParser,
+) -> None:
     parser: Final[argparse.ArgumentParser] = subparsers.add_parser(
         "unpin",
         help="Unpin the specified package",
         description="Unpin the specified package and all injected packages in its venv to allow them to be upgraded",
         parents=[shared_parser],
     )
-    parser.add_argument("package", metavar="ENVIRONMENT", help="Environment to unpin")
+    _complete_with(parser.add_argument("package", metavar="ENVIRONMENT", help="Environment to unpin"), venv_completer)
     _add_output_option(parser)
     parser.set_defaults(func=_cmd_unpin)
 
