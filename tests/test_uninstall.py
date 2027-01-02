@@ -663,13 +663,13 @@ def test_uninstall_killed_midway_leaves_nothing_for_reinstall_to_guess(mocker: M
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
-def test_list_and_uninstall_with_unavailable_default_python(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_commands_work_with_unavailable_default_python(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not run_pipx_cli(["install", "pycowsay"])
     get_default_python.cache_clear()
     monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "missing-pipx-python")
 
     assert not run_pipx_cli(["list"])
+    assert not run_pipx_cli(["upgrade", "pycowsay"])
     assert not run_pipx_cli(["uninstall", "pycowsay"])
     assert run_pipx_cli(["install", "pycowsay"])
     assert not run_pipx_cli(["install", "--python", sys.executable, "pycowsay"])
-    get_default_python.cache_clear()

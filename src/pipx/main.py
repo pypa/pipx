@@ -1047,7 +1047,7 @@ def _cmd_upgrade(args: argparse.Namespace, ctx: _DispatchContext) -> OperationRe
     return upgrade(
         _venv_dirs(args, ctx),
         UpgradeOptions(
-            python=ctx.python,
+            python=ctx.chosen_python,
             pip_args=ctx.pip_args,
             venv_args=ctx.venv_args,
             verbose=ctx.verbose,
@@ -2324,7 +2324,7 @@ def _run_pipx_command(args: argparse.Namespace) -> ExitCode:
         venv_args=["--system-site-packages"] if getattr(args, "system_site_packages", False) else [],
         venv_container=VenvContainer(CTX.venvs),
         skip_list=[canonicalize_name(name) for name in args.skip] if "skip" in args else [],
-        chosen_python=python,
+        chosen_python=absolute_python_path(python) if python else None,
         python_flag_passed=bool(requested_python),
         spec=spec,
         backend=backend,
@@ -2400,7 +2400,7 @@ class _DispatchContext:
     # resolved on use, so a broken PIPX_DEFAULT_PYTHON only stops the commands that need the default
     @property
     def python(self) -> str:
-        return absolute_python_path(self.chosen_python or get_default_python())
+        return self.chosen_python or absolute_python_path(get_default_python())
 
 
 def get_pip_args(args: argparse.Namespace) -> list[str]:
