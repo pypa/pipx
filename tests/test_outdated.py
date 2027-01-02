@@ -687,3 +687,24 @@ def test_outdated_workers_preserve_maintenance_settings(
     with skip_shared_libs_maintenance(enabled=True):
         inspect_outdated(VenvContainer(tmp_path), OutdatedOptions(include_injected=False), venv_dirs=paths)
     assert sorted(call.args[1] for call in lock.call_args_list) == paths
+
+
+@pytest.mark.usefixtures("read_only_venv_lock")
+def test_list_outdated_runs_without_venv_lock_permission(tmp_path: Path) -> None:
+    (venv_dir := tmp_path / "example").mkdir()
+
+    data = inspect_outdated(VenvContainer(tmp_path), OutdatedOptions(include_injected=False), venv_dirs=[venv_dir])
+
+    assert [failure.environment for failure in data.failures] == ["example"]
+
+
+@pytest.mark.usefixtures("read_only_venv_lock")
+def test_upgrade_check_needs_venv_lock_permission(tmp_path: Path) -> None:
+    (venv_dir := tmp_path / "example").mkdir()
+
+    with pytest.raises(PermissionError, match="read-only lock file"):
+        inspect_outdated(
+            VenvContainer(tmp_path),
+            OutdatedOptions(include_injected=False, upgradable_only=True),
+            venv_dirs=[venv_dir],
+        )

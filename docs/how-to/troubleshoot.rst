@@ -212,8 +212,9 @@ pipx normally writes a verbose log to ``pipx environment --value PIPX_LOG_DIR``.
 ``%LOCALAPPDATA%\pipx\pipx\Logs`` on Windows, or ``$PIPX_HOME/logs`` when ``PIPX_HOME`` is set. When that directory is
 not writable or a file blocks the path, pipx falls back to the platform user log directory.
 
-If pipx lacks permission to write the fallback log, ``pipx list`` and ``pipx environment`` run without a log.
-Other commands stop and name the path pipx could not write. If a file blocks the fallback directory, move it and retry.
+If pipx lacks permission to write the fallback log, the commands that only read its state run without a log: ``list``,
+``environment``, ``health``, ``interpreter list``, ``cache dir``, ``completions`` and ``help``. Other commands stop and
+name the path pipx could not write. If a file blocks the fallback directory, move it and retry.
 
 When pip or uv fails, pipx also writes the backend output beside its log, as ``cmd_<timestamp>_pip_errors.log`` or
 ``cmd_<timestamp>_uv_errors.log``.

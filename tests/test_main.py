@@ -514,11 +514,21 @@ _GLOBAL_FOLDER_VARIABLES: Final[tuple[str, ...]] = (
 
 
 @_SKIP_WITHOUT_PERMISSIONS
-@pytest.mark.parametrize("command", [pytest.param("environment", id="environment"), pytest.param("list", id="list")])
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["environment"], id="environment"),
+        pytest.param(["list"], id="list"),
+        pytest.param(["health"], id="health"),
+        pytest.param(["completions"], id="completions"),
+        pytest.param(["interpreter", "list"], id="interpreter-list"),
+        pytest.param(["cache", "dir"], id="cache-dir"),
+    ],
+)
 @pytest.mark.parametrize(("locked_home", "flags"), [_LOCAL, _GLOBAL], indirect=["locked_home"])
-def test_read_only_command_runs_without_writable_home(locked_home: Path, flags: list[str], command: str) -> None:
+def test_read_only_command_runs_without_writable_home(locked_home: Path, flags: list[str], command: list[str]) -> None:
     del locked_home
-    assert run_pipx_cli([command, *flags]) == 0
+    assert run_pipx_cli([*command, *flags]) == 0
 
 
 @_SKIP_WITHOUT_PERMISSIONS

@@ -46,7 +46,7 @@ def health(venv_container: VenvContainer, venv_dirs: Iterable[Path]) -> Operatio
     environments: Final[list[_EnvironmentHealth]] = []
     messages: Final[list[OutputMessage]] = []
     for venv_dir in venv_dirs:
-        with venv_container.venv_lock(venv_dir):
+        with venv_container.locked_venv_dir(venv_dir, allow_permission_error=True):
             environment: Final[_EnvironmentHealth] = _check_health(venv_dir)
         environments.append(environment)
         if environment.status is _HealthStatus.HEALTHY:

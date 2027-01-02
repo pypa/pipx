@@ -29,13 +29,14 @@ import pytest
 from harness import SKIP_IF_WINDOWS, run_pipx_cli, write_wheel
 from package_info import PKG
 from pipx import constants, standalone_python
+from pipx.commands.interpreter import list_interpreters
 from pipx.commands.reinstall import ReinstallData
 from pipx.constants import ExitCode
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PipxMetadata
 from pipx.result import OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.util import PipxError
-from pipx.venv import Venv
+from pipx.venv import Venv, VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -735,6 +736,22 @@ def test_list_no_standalone_interpreters(capsys: pytest.CaptureFixture[str]) -> 
 
     out: Final[str] = capsys.readouterr().out
     assert ("Standalone interpreters" in out, len(out.splitlines())) == (True, 1)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_standalone_interpreters_without_cache_directory() -> None:
+    shutil.rmtree(CTX.standalone_python_cachedir, ignore_errors=True)
+
+    result = list_interpreters(VenvContainer(CTX.venvs))
+
+    assert result.data.interpreters == ()
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "read_only_venv_lock")
+def test_list_standalone_interpreters_runs_without_venv_lock_permission() -> None:
+    (CTX.venvs / "example").mkdir(parents=True)
+
+    assert list_interpreters(VenvContainer(CTX.venvs)).exit_code == 0
 
 
 @pytest.mark.usefixtures("pycowsay_on_fetched_python")
@@ -1624,3 +1641,21 @@ def test_interpreter_prune_keeps_build_of_unresolvable_interpreter(
     capsys.readouterr()
 
     assert ("pycowsay" in listed, build_dir.is_dir()) == (True, True)
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_list_standalone_interpreters_unreadable_cache_directory(
+    mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    CTX.standalone_python_cachedir.mkdir(parents=True, exist_ok=True)
+    iterdir = Path.iterdir
+
+    def unreadable(path: Path) -> Iterator[Path]:
+        if path == CTX.standalone_python_cachedir:
+            raise PermissionError(13, "Permission denied")
+        return iterdir(path)
+
+    mocker.patch.object(Path, "iterdir", unreadable)
+
+    assert run_pipx_cli(["interpreter", "list"]) == 1
+    assert f"Cannot list the standalone interpreters in {CTX.standalone_python_cachedir}" in capsys.readouterr().err

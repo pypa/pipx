@@ -173,7 +173,7 @@ def _list_environments_outdated(
 def _list_environment_outdated(
     venv_container: VenvContainer, venv_dir: Path, options: OutdatedOptions
 ) -> _EnvironmentOutdated:
-    with venv_container.venv_lock(venv_dir):
+    with venv_container.locked_venv_dir(venv_dir, allow_permission_error=not options.upgradable_only):
         if (pending := find_reinstall_backup(venv_dir)) is not None:
             name: Final[str] = pending[0].name
             message: Final[str] = f"Reinstall was interrupted. Run `pipx reinstall {name}` to recover the environment."

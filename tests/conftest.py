@@ -27,7 +27,7 @@ from venv import EnvBuilder
 
 import platformdirs
 import pytest
-from filelock import FileLock
+from filelock import BaseFileLock, FileLock
 from flit_core.wheel import make_wheel_in
 
 import pipx
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from types import FrameType
 
-    from pytest_mock import MockerFixture
+    from pytest_mock import MockerFixture, MockType
 
 _IGNORE_PROJECT_OUTPUT: Final[Callable[[str, list[str]], set[str]]] = shutil.ignore_patterns("build", "*.egg-info")
 _P = ParamSpec("_P")
@@ -632,6 +632,14 @@ def block_directory(request: pytest.FixtureRequest, mocker: MockerFixture) -> Ca
         return directory
 
     return block
+
+
+@pytest.fixture
+def read_only_venv_lock(mocker: MockerFixture) -> None:
+    lock: Final[MockType] = mocker.create_autospec(BaseFileLock, instance=True)
+    # Python before 3.14 ignores a keyword argument naming a method of an autospec
+    lock.__enter__.side_effect = PermissionError("read-only lock file")
+    mocker.patch.object(venv.VenvContainer, "venv_lock", autospec=True, return_value=lock)
 
 
 @pytest.fixture

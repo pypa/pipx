@@ -12,6 +12,7 @@ import pytest
 from harness import SKIP_IF_WINDOWS, remove_venv_interpreter, run_pipx_cli
 from pipx.paths import CTX
 from pipx.util import get_venv_paths
+from pipx.venv import VenvContainer
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -407,3 +408,12 @@ def test_health_json_reports_broken_environment_as_error(
             }
         ],
     )
+
+
+@pytest.mark.usefixtures("read_only_venv_lock")
+def test_health_runs_without_venv_lock_permission(tmp_path: Path) -> None:
+    (venv_dir := tmp_path / "example").mkdir()
+
+    result = _HEALTH_MODULE.health(VenvContainer(tmp_path), [venv_dir])
+
+    assert (result.exit_code, result.data.environments[0].error) == (1, "interpreter is missing")
