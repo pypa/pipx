@@ -66,7 +66,8 @@ The ``upgrade`` and ``upgrade-all`` payloads give each package result a ``suffix
 suffix, or an empty string for a package installed without one.
 
 If a package fails, ``upgrade`` and ``upgrade-all`` continue with the others. ``errors`` identifies the environment
-with ``package_upgrade_failed``, and ``data.packages`` lists the packages pipx checked or upgraded.
+with ``package_upgrade_failed``, and ``data.packages`` lists the packages pipx checked or upgraded. The status is
+``"partial"`` if at least one package did not fail and ``"error"`` otherwise.
 
 For ``cache purge`` and ``interpreter prune``, ``data.removed`` lists the environments or builds removed from the
 cache, including any moved to the trash. If both deletion and the move fail, ``errors`` records ``cache_purge_failed``
