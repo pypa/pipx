@@ -1,0 +1,1 @@
+``pipx install --backend uv`` skips the workspace check for ``UV_NO_SOURCES`` set to any of uv's true words (``1``, ``true``, ``yes``, ``on``, also in upper case), instead of only for ``1`` and ``true``.
