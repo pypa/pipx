@@ -61,8 +61,8 @@ instead:
       - Comma-separated user IDs whose Python interpreters pipx trusts for the ownership check of an installed
         environment. By default pipx accepts interpreters owned by you and by root; a shared interpreter owned by a
         dedicated administrator, such as the owner of a Homebrew installation on a multi-user machine, needs its user
-        ID here. Anything but a list of decimal user IDs is rejected when pipx starts. Default: unset, so only you and
-        root are trusted.
+        ID here. Anything but a list of decimal user IDs is rejected when pipx starts. Windows has no ownership check,
+        so pipx only validates the value there. Default: unset, so only you and root are trusted.
     - - ``PIPX_FETCH_PYTHON``
       - When to fetch a standalone Python build: ``always``, ``missing``, or ``never``. Leading and trailing
         whitespace is ignored. A blank value selects the default, ``never``.

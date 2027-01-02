@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-
 from pipx.constants import FetchPythonOptions
 
 __lazy_modules__ = ["typing"]
@@ -40,14 +38,10 @@ def compute_max_logs(raw: str | None) -> tuple[int, bool]:
     return (logs, False) if logs >= 0 else (10, True)
 
 
-def trusted_interpreter_uids() -> frozenset[int]:
-    return compute_trusted_uids(os.environ.get("PIPX_TRUSTED_UIDS"))[0]
-
-
 def compute_trusted_uids(raw: str | None) -> tuple[frozenset[int], bool]:
-    max_uid: Final[int] = 2**32 - 1
     if raw is None or not (stripped := raw.strip()):
         return frozenset(), False
+    max_uid: Final[int] = 2**32 - 1
     uids: Final[set[int]] = set()
     for entry in stripped.split(","):
         value: Final[str] = entry.strip()
@@ -65,5 +59,4 @@ __all__ = [
     "compute_fetch_python",
     "compute_max_logs",
     "compute_trusted_uids",
-    "trusted_interpreter_uids",
 ]

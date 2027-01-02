@@ -153,31 +153,42 @@ def test_interpreter_permission_error_for_another_owner(
 
 
 @SKIP_IF_WINDOWS
-def test_interpreter_of_a_trusted_owner_is_accepted(tmp_path: Path, mocker: MockerFixture) -> None:
-    interpreter = tmp_path / "python"
-    interpreter.touch()
-    interpreter.chmod(0o700)
+@pytest.mark.parametrize(
+    ("trusted", "probe_count", "expected"),
+    [
+        pytest.param("201", 1, contextlib.nullcontext(), id="owner"),
+        pytest.param("200, 201", 1, contextlib.nullcontext(), id="owner-in-list"),
+        pytest.param("", 0, pytest.raises(PipxError, match="It belongs to user ID 201"), id="empty"),
+        pytest.param("200", 0, pytest.raises(PipxError, match="It belongs to user ID 201"), id="other-owner"),
+    ],
+)
+def test_interpreter_probe_trusts_listed_owners(
+    venv_with_site_packages: _SitePackagesVenv,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    trusted: str,
+    *,
+    probe_count: int,
+    expected: contextlib.AbstractContextManager[None] | pytest.RaisesExc[PipxError],
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    (target := tmp_path / "python").touch(mode=0o700)
+    venv.python_path.unlink()
+    venv.python_path.symlink_to(target)
     lstat = Path.lstat
 
     def owner(path: Path) -> os.stat_result:
         status = lstat(path)
-        return os.stat_result((*status[: stat.ST_UID], (201 if path == interpreter else 0), *status[stat.ST_UID + 1 :]))
+        return os.stat_result((*status[: stat.ST_UID], (201 if path == target else 0), *status[stat.ST_UID + 1 :]))
 
     mocker.patch.object(Path, "lstat", autospec=True, side_effect=owner)
     mocker.patch("os.geteuid", autospec=True, return_value=501)
+    monkeypatch.setenv("PIPX_TRUSTED_UIDS", trusted)
 
-    with pytest.raises(PipxError, match="It belongs to user ID 201"):
-        require_trusted_venv_python(interpreter, "demo")
-
-    mocker.patch.dict(os.environ, {"PIPX_TRUSTED_UIDS": "201"})
-    require_trusted_venv_python(interpreter, "demo")
-
-    mocker.patch.dict(os.environ, {"PIPX_TRUSTED_UIDS": "200, 201"})
-    require_trusted_venv_python(interpreter, "demo")
-
-    mocker.patch.dict(os.environ, {"PIPX_TRUSTED_UIDS": "200"})
-    with pytest.raises(PipxError, match="It belongs to user ID 201"):
-        require_trusted_venv_python(interpreter, "demo")
+    with expected:
+        assert Venv(venv.root).has_package("demo")
+    assert run_probe.call_count == probe_count
 
 
 @SKIP_IF_WINDOWS

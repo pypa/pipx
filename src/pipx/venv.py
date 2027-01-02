@@ -106,7 +106,7 @@ from pipx.util import (
 )
 from pipx.wrap import pipx_wrap
 
-from ._env_parsing import trusted_interpreter_uids
+from ._env_parsing import compute_trusted_uids
 
 _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _VCS_PREFIXES: Final[tuple[str, ...]] = ("bzr+", "git+", "hg+", "svn+")
@@ -1482,10 +1482,10 @@ def require_trusted_venv_python(interpreter: Path, environment: str) -> None:
 
 
 def _interpreter_path_problem(interpreter: Path) -> tuple[Path, str] | None:
-    from os import geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
+    from os import environ, geteuid  # ruff:ignore[import-outside-top-level]  # only available on POSIX
 
     uid: Final[int] = geteuid()
-    trusted_uids: Final[frozenset[int]] = frozenset({0, uid}) | trusted_interpreter_uids()
+    trusted_uids: Final[set[int]] = {0, uid} | compute_trusted_uids(environ.get("PIPX_TRUSTED_UIDS"))[0]
     macos_admin_gid: Final[int | None] = _macos_admin_gid()
     parent, *parts = interpreter.parts
     directory = Path(parent)

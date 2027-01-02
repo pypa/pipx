@@ -284,8 +284,12 @@ the system's ``admin`` group, including on a Homebrew directory such as ``/opt/h
 
 If write permission causes the error, pipx names the group by its numeric ID, reports write permission for others,
 or reports both. For a path you own, the suggested ``chmod`` command removes the rejected permissions. For example,
-``chmod o-w /opt/homebrew/opt`` removes write permission for others and keeps the group's permissions. If the path
-must stay writable or belongs to another account, reinstall with a trusted interpreter:
+``chmod o-w /opt/homebrew/opt`` removes write permission for others and keeps the group's permissions.
+
+If the error says the path belongs to another user ID and you trust that account to maintain Python, such as the
+administrator who owns a shared Homebrew installation, add the ID to ``PIPX_TRUSTED_UIDS`` (see
+:doc:`../reference/environment-variables`). Otherwise, or if the path must stay writable, reinstall with a trusted
+interpreter:
 
 .. code-block:: console
 
