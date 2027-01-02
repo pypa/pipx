@@ -1608,7 +1608,7 @@ def _cmd_sync(args: argparse.Namespace, ctx: _DispatchContext) -> OperationResul
         SyncOptions(
             local_bin_dir=CTX.bin_dir,
             local_man_dir=CTX.man_dir,
-            python=ctx.python,
+            python=ctx.chosen_python,
             verbose=ctx.verbose,
             prune=args.prune,
             backend=ctx.backend,
