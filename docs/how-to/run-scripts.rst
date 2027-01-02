@@ -86,6 +86,9 @@ Use an absolute file URL in a named direct reference when running through ``uv t
 The app name after ``--spec`` selects the app from the package even if a file with that name exists in the working
 directory.
 
+With ``pipx run --spec ./hello.py hello``, pipx caches the installed script by path. After editing the file, run
+``pipx run --refresh --spec ./hello.py hello`` to reinstall it. To read the file each time, use ``pipx run ./hello.py``.
+
 ***************
  Run from a URL
 ***************

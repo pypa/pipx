@@ -693,6 +693,14 @@ def test_run_script_reports_an_unreadable_named_pipe(tmp_path: Path, mocker: Moc
     reader.assert_called_once_with(pipe, encoding="utf-8")
 
 
+@pytest.mark.parametrize("backend", [pytest.param("pip", id="pip"), pytest.param("uv", id="uv")])
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_run_spec_inline_script(inline_script: Path, backend: str, capfd: pytest.CaptureFixture[str]) -> None:
+    run_pipx_cli_exit(["run", "--backend", backend, "--spec", str(inline_script), "hello"], assert_exit=0)
+
+    assert capfd.readouterr().out.splitlines()[-1] == "installed"
+
+
 @pytest.mark.usefixtures("pipx_temp_env", "planted_json_cwd", "exec_via_subprocess")
 def test_run_entry_point_ignores_working_directory_modules(
     empty_project: Path, capfd: pytest.CaptureFixture[str]

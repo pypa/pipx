@@ -14,6 +14,12 @@ Add ``matplotlib`` to the ``ipython`` environment:
 
     $ pipx inject ipython matplotlib
 
+To add a :pep:`723` script and its dependencies to the same environment, pass the script file:
+
+.. code-block:: console
+
+    $ pipx inject ipython ./hello.py
+
 Inject several at once, from a requirements file, or both:
 
 .. code-block:: console
