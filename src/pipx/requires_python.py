@@ -70,7 +70,9 @@ def rejected_constraint(backend_output: str) -> SpecifierSet | None:
     )
 
 
-def _parse(requires_python: str) -> SpecifierSet | None:
+def _parse(requires_python: str | None) -> SpecifierSet | None:
+    if not requires_python:
+        return None
     try:
         return SpecifierSet(requires_python)
     except InvalidSpecifier:
