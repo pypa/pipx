@@ -16,6 +16,9 @@ instead:
 - for a ``PIPX_GLOBAL_*`` path outside Windows, add ``--global`` and query the name without ``GLOBAL_``, for example
   ``pipx environment --global --value PIPX_BIN_DIR`` (``--global`` does not exist on Windows).
 
+When you redirect or capture the output and its encoding cannot represent the paths pipx uses, for example on Windows
+with a user folder outside the ANSI code page, pipx writes UTF-8 instead.
+
 *******************
  Settable variables
 *******************
