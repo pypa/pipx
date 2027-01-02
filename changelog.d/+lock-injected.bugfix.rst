@@ -1,2 +1,2 @@
-``pipx install --force --lock`` and ``pipx manifest sync`` with a lock now fail for an environment with injected
-packages, leaving it unchanged, instead of silently removing them.
+``pipx install --force --lock``, ``pipx install-all --force`` and ``pipx manifest sync`` no longer remove the injected
+packages of an environment they rebuild from a lock file; they fail and leave the environment unchanged.

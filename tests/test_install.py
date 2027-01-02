@@ -1110,15 +1110,19 @@ def test_install_force_pylock_keeps_injected_packages(
     assert not run_pipx_cli(["install", PKG["pycowsay"]["spec"]])
     assert not run_pipx_cli(["inject", "pycowsay", PKG["black"]["spec"]])
     lock_file: Final[Path] = make_pylock("pycowsay", "0.0.0.2")
+    venv_dir: Final[Path] = CTX.venvs / "pycowsay"
+    # a rollback publishes a copy in place of the environment, so an untouched environment keeps its directory
+    inode: Final[int] = venv_dir.stat().st_ino
 
     assert run_pipx_cli(["install", "--force", "--lock", str(lock_file), "pycowsay>=0"])
 
-    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    metadata: Final[PipxMetadata] = PipxMetadata(venv_dir)
     assert (
         "pipx uninject pycowsay black" in capsys.readouterr().err,
         list(metadata.injected_packages),
         metadata.main_package.lock_file,
-    ) == (True, ["black"], None)
+        venv_dir.stat().st_ino,
+    ) == (True, ["black"], None, inode)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
