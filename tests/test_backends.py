@@ -898,3 +898,59 @@ def test_uv_preserves_local_source_configuration_in_a_shared_directory(
             venv_root=tmp_path, venv_python=tmp_path / "python", requirements=[str(project)], pip_args=[], verbose=False
         )
     uv_run_subprocess.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("1", id="1"),
+        pytest.param("true", id="true"),
+        pytest.param("TRUE", id="upper-case"),
+        pytest.param("yes", id="yes"),
+        pytest.param("on", id="on"),
+    ],
+)
+def test_uv_no_sources_env_var_skips_the_workspace_check(
+    tmp_path: Path, uv_run_subprocess: MockType, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("UV_NO_SOURCES", value)
+    project = _local_project_with_sources(tmp_path)
+    UvBackend().install(
+        venv_root=tmp_path, venv_python=tmp_path / "python", requirements=[str(project)], pip_args=[], verbose=False
+    )
+    assert "--no-sources" not in uv_run_subprocess.call_args.args[0]
+
+
+def _local_project_with_sources(tmp_path: Path) -> Path:
+    parent: Final[Path] = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o777)
+    project: Final[Path] = parent / "sample"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "sample"\nversion = "1"\n[tool.uv.sources]\nhelper = { path = "helper" }',
+        encoding="utf-8",
+    )
+    return project
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("0", id="0"),
+        pytest.param("false", id="false"),
+        pytest.param("no", id="no"),
+        pytest.param("off", id="off"),
+    ],
+)
+def test_uv_no_sources_env_var_false_keeps_the_workspace_check(
+    tmp_path: Path, uv_run_subprocess: MockType, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("UV_NO_SOURCES", value)
+    project = _local_project_with_sources(tmp_path)
+    with pytest.raises(PipxError, match=r"\[tool\.uv\.workspace\]"):
+        UvBackend().install(
+            venv_root=tmp_path, venv_python=tmp_path / "python", requirements=[str(project)], pip_args=[], verbose=False
+        )
+    uv_run_subprocess.assert_not_called()
