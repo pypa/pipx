@@ -67,8 +67,9 @@ suffix, or an empty string for a package installed without one.
 
 For ``cache purge`` and ``interpreter prune``, ``data.removed`` lists the environments or builds removed from the
 cache, including any moved to the trash. If both deletion and the move fail, ``errors`` records ``cache_purge_failed``
-for an environment or ``interpreter_prune_failed`` for an interpreter. The status is ``"partial"`` if pipx removed at
-least one item and ``"error"`` otherwise.
+for an environment or ``interpreter_prune_failed`` for an interpreter. ``cache purge`` also records
+``cache_purge_failed`` for an environment it keeps because a script still runs in it. The status is ``"partial"`` if
+pipx removed at least one item and ``"error"`` otherwise.
 
 For ``manifest sync --prune``, ``data.environments`` lists the tools that synced. If a removal fails, ``errors``
 identifies the environment with ``environment_uninstall_failed``. The status is ``"partial"`` if pipx synced a tool or

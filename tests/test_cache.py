@@ -7,6 +7,7 @@ import pytest
 
 from harness import run_pipx_cli
 from pipx.paths import CTX
+from pipx.util import owner_only_file_lock
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -147,6 +148,45 @@ def test_cache_purge_counts_environment_moved_to_trash(
     assert (result["status"], result["errors"], result["data"]["removed"]) == ("success", [], [cached.name])
     assert not cached.exists()
     assert len(list(CTX.trash.glob(f"*.{cached.name}"))) == 1
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_cache_purge_keeps_environment_of_running_script(capsys: pytest.CaptureFixture[str]) -> None:
+    busy = CTX.venv_cache / "busy-cache"
+    busy.mkdir(parents=True)
+    (CTX.venv_cache / "idle-cache").mkdir()
+
+    with owner_only_file_lock(CTX.venv_cache / f".{busy.name}.run-test.lock"):
+        assert run_pipx_cli(["cache", "purge", "--output", "json"]) == 1
+
+    assert json.loads(capsys.readouterr().out) == {
+        "command": ["cache", "purge"],
+        "data": {"directory": str(CTX.venv_cache), "removed": ["idle-cache"]},
+        "errors": [
+            {
+                "code": "cache_purge_failed",
+                "environment": busy.name,
+                "message": f"Cannot remove cached environment {busy}: a script is still using it.",
+                "package": None,
+            },
+        ],
+        "exit_code": 1,
+        "pipx_result_version": "1",
+        "status": "partial",
+    }
+    assert [path.name for path in CTX.venv_cache.iterdir() if path.is_dir()] == [busy.name]
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_cache_purge_removes_environment_after_script_ends() -> None:
+    busy = CTX.venv_cache / "busy-cache"
+    busy.mkdir(parents=True)
+    run_lock = CTX.venv_cache / f".{busy.name}.run-test.lock"
+    run_lock.touch()
+
+    assert not run_pipx_cli(["cache", "purge"])
+
+    assert (busy.exists(), run_lock.exists()) == (False, False)
 
 
 @pytest.fixture

@@ -127,6 +127,11 @@ Show the cache directory or remove pipx's cached run environments:
     $ pipx cache dir
     $ pipx cache purge
 
+Purge keeps the environment of a script that pipx is still running, reports it as a failed removal, and removes the
+rest; run purge again once the script exits. On Windows pipx waits for the script, so this covers the whole run. On
+macOS and Linux pipx replaces itself with the script, or with uv, after which purge can no longer tell that the script
+is running.
+
 For how pipx decides what to cache and when, see :doc:`How pipx works <../explanation/how-pipx-works>`.
 
 ************

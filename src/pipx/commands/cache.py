@@ -2,15 +2,18 @@ from __future__ import annotations
 
 from pipx.constants import EXIT_CODE_OK, ExitCode
 
-__lazy_modules__ = ["pipx.trash"]
+__lazy_modules__ = ["pipx.trash", "pipx.util"]
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from pipx.result import OperationData, OperationError, OperationResult, OutputLevel, OutputMessage, OutputStream
 from pipx.trash import rmdir
+from pipx.util import owner_only_file_lock
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pipx.venv import VenvContainer
 
 
@@ -41,7 +44,7 @@ class CacheData(OperationData):
 
 
 def purge_cache(venv_container: VenvContainer) -> OperationResult[CacheData]:
-    """Remove every cached environment, each while holding its lock.
+    """Remove idle cached environments, each while holding its lock.
 
     :param venv_container: the container of the cached environments.
     :returns: the result listing the removed environments and the failures.
@@ -49,17 +52,15 @@ def purge_cache(venv_container: VenvContainer) -> OperationResult[CacheData]:
     removed: Final[list[str]] = []
     errors: Final[list[OperationError]] = []
     for venv_dir in venv_container.iter_locked_venv_dirs(tuple(venv_container.iter_venv_dirs())):
-        rmdir(venv_dir)
-        if venv_dir.is_dir():
-            errors.append(
-                OperationError(
-                    code="cache_purge_failed",
-                    message=f"Failed to remove cached environment {venv_dir}.",
-                    environment=venv_dir.name,
-                )
-            )
+        if run_cache_in_use(venv_dir):
+            message = f"Cannot remove cached environment {venv_dir}: a script is still using it."
         else:
-            removed.append(venv_dir.name)
+            rmdir(venv_dir)
+            if not venv_dir.is_dir():
+                removed.append(venv_dir.name)
+                continue
+            message = f"Failed to remove cached environment {venv_dir}."
+        errors.append(OperationError(code="cache_purge_failed", message=message, environment=venv_dir.name))
     noun: Final[str] = "environment" if len(removed) == 1 else "environments"
     return OperationResult(
         command=("cache", "purge"),
@@ -77,8 +78,31 @@ def purge_cache(venv_container: VenvContainer) -> OperationResult[CacheData]:
     )
 
 
+def run_cache_in_use(venv_dir: Path) -> bool:
+    """Check whether a script still runs in a cached environment, removing the lock files of runs that ended.
+
+    :param venv_dir: the directory of the cached environment.
+    :returns: whether any run still holds its lock on the environment.
+    """
+    from filelock import Timeout  # ruff:ignore[import-outside-top-level]  # pulls in asyncio, slows startup
+
+    in_use = False
+    for lock_file in venv_dir.parent.glob(f".{venv_dir.name}.run-*.lock"):
+        lock = owner_only_file_lock(lock_file)
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            in_use = True
+            continue
+        # The run ended or, on POSIX, replaced its process with the script or uv.
+        lock.release()
+        lock_file.unlink(missing_ok=True)
+    return in_use
+
+
 __all__ = [
     "CacheData",
     "print_cache_dir",
     "purge_cache",
+    "run_cache_in_use",
 ]
