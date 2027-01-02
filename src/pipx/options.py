@@ -299,7 +299,7 @@ class SyncOptions:
 
     :param local_bin_dir: the directory the app links are placed in.
     :param local_man_dir: the directory the man pages are placed in.
-    :param python: the Python interpreter to build the environments with.
+    :param python: the Python interpreter to build the environments with, or None for the default.
     :param verbose: whether to print verbose output.
     :param prune: whether environments missing from the manifest are removed.
     :param backend: the backend that installs the packages.
@@ -307,7 +307,7 @@ class SyncOptions:
 
     local_bin_dir: Path
     local_man_dir: Path
-    python: str
+    python: str | None
     verbose: bool
     prune: bool
     backend: BackendOptions

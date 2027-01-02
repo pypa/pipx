@@ -33,6 +33,7 @@ import sys
 import time
 from contextlib import suppress
 from dataclasses import replace
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 
@@ -223,7 +224,8 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         backend: BackendOptions = DEFAULT_BACKEND_OPTIONS,
     ) -> None:
         self.root: Final[Path] = path
-        self.python = python or get_default_python()
+        if python:
+            self.python = python
         self.bin_path, self.python_path, self.man_path = get_venv_paths(self.root)
         self.pipx_metadata: Final[PipxMetadata] = PipxMetadata(venv_dir=path)
         self.verbose = verbose
@@ -240,6 +242,12 @@ class Venv:  # ruff:ignore[too-many-public-methods]  # single facade over a pipx
         )
         self._site_packages: list[Path] | None = None
         self._uses_shared_libs_cache: bool | None = None
+
+    # resolved on use, so commands that never create an environment work without a default interpreter
+    @cached_property
+    def python(self) -> str:
+        """The interpreter that builds the environment: the one passed in, or else the default."""
+        return get_default_python()
 
     @staticmethod
     def _resolve_backend(

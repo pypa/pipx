@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -11,6 +12,7 @@ import pytest
 
 from harness import app_name, current_log_file, run_pipx_cli, write_wheel
 from pipx.commands import manifest as manifest_module
+from pipx.interpreter import get_default_python
 from pipx.paths import CTX
 from pipx.pipx_metadata_file import PIPX_INFO_FILENAME, PackageInfo, PipxMetadata
 from pipx.redact import redact_url_credentials
@@ -169,19 +171,26 @@ def test_sync_manifest_again_keeps_a_file_it_did_not_expose(write_manifest: Call
 
 
 @pytest.mark.parametrize(
-    ("extra_group", "synced"),
-    [pytest.param("", [], id="pinned-only"), pytest.param('isort = ["isort"]\n', ["isort"], id="unpinned-tool")],
+    ("extra_group", "default_python", "synced"),
+    [
+        pytest.param("", "missing-pipx-python", [], id="pinned-only"),
+        pytest.param('isort = ["isort"]\n', sys.executable, ["isort"], id="unpinned-tool"),
+    ],
 )
 def test_sync_manifest_skips_pinned_tool(
     write_manifest: Callable[[str], Path],
     installed_pycowsay: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     *,
     extra_group: str,
+    default_python: str,
     synced: list[str],
 ) -> None:
     assert not run_pipx_cli(["pin", "pycowsay"])
+    get_default_python.cache_clear()
+    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", default_python)
     metadata_file: Final[Path] = installed_pycowsay / PIPX_INFO_FILENAME
     before: Final[bytes] = metadata_file.read_bytes()
     package: Final[str] = f"pycowsay @ {write_wheel(tmp_path, 'pycowsay', '9.0').as_uri()}"
@@ -203,6 +212,24 @@ def test_sync_manifest_skips_pinned_tool(
         "data": {"environments": synced, "locks": []},
         "errors": [],
     }
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_reports_unavailable_default_python_for_the_tool_it_installs(
+    write_manifest: Callable[[str], Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest: Final[Path] = write_manifest(_manifest("pycowsay", "pycowsay"))
+    get_default_python.cache_clear()
+    monkeypatch.setenv("PIPX_DEFAULT_PYTHON", "missing-pipx-python")
+
+    assert run_pipx_cli(["manifest", "sync", str(manifest), "--output", "json"])
+
+    error: Final[dict[str, str]] = json.loads(capsys.readouterr().out)["errors"][0]
+    assert (error["environment"], "'missing-pipx-python' found in PIPX_DEFAULT_PYTHON" in error["message"]) == (
+        "pycowsay",
+        True,
+    )
+    assert not (CTX.venvs / "pycowsay").exists()
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
