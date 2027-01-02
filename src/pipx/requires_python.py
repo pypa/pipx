@@ -24,7 +24,7 @@ _LOGGER: Final[logging.Logger] = logging.getLogger(__name__)
 _REJECTED_CONSTRAINT: Final[re.Pattern[str]] = re.compile(
     r"""
     # a requirement the interpreter does not meet, worded as pip words it
-    requires\ a\ different\ Python:\s*\S+\s*not\ in\ '(?P<pip>[^']*)'
+    requires\ a\ different\ Python:\s*\S+\s*not\ in\ '(?P<pip>[^']+)'
     # a single range the interpreter does not meet, worded as uv words it
     | current\s+Python\s+version\s+\(\S+\)\s+does\s+not\s+satisfy\s+Python(?P<uv>\S+?),?(?=\s|$)
     # a list of ranges the interpreter does not meet, one range per line, worded as uv words it
@@ -71,11 +71,14 @@ def rejected_constraint(backend_output: str) -> SpecifierSet | None:
 
 
 def _parse(requires_python: str) -> SpecifierSet | None:
+    if not requires_python.strip():
+        return None
     try:
-        return SpecifierSet(requires_python)
+        specifier = SpecifierSet(requires_python)
     except InvalidSpecifier:
         _LOGGER.info("Cannot read the Python constraint %r", requires_python)
         return None
+    return specifier or None
 
 
 def _candidate_versions() -> Iterator[str]:
