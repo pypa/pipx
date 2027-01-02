@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -14,7 +15,16 @@ from venv import EnvBuilder
 
 import pytest
 
-from harness import LEGACY_MAIN_PACKAGE, ONLY_LINUX, SKIP_IF_WINDOWS, CurrentMetadata, own_primary_group, run_pipx_cli
+from harness import (
+    LEGACY_MAIN_PACKAGE,
+    ONLY_LINUX,
+    REFUSED_SYSTEM_PARENTS,
+    SKIP_IF_WINDOWS,
+    CurrentMetadata,
+    fake_parent,
+    own_primary_group,
+    run_pipx_cli,
+)
 from package_info import PKG
 from pipx.backends import UV, Backend
 from pipx.options import BackendOptions, ExposureOptions
@@ -150,6 +160,37 @@ def test_interpreter_permission_error_for_another_owner(
         f"demo: cannot trust the Python interpreter at {interpreter}. {detail} "
         "Run `pipx reinstall demo` with a trusted Python interpreter."
     )
+
+
+@SKIP_IF_WINDOWS
+def test_interpreter_probe_trusts_the_android_system_account(
+    venv_with_site_packages: _SitePackagesVenv, tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv, _, run_probe = venv_with_site_packages
+    fake_parent(mocker, monkeypatch, tmp_path, android=True, uid=1000, gid=1000, mode=0o771)
+
+    assert Venv(venv.root).has_package("demo")
+    run_probe.assert_called_once()
+
+
+@SKIP_IF_WINDOWS
+@REFUSED_SYSTEM_PARENTS
+def test_interpreter_refuses_a_parent_outside_the_android_system_account(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    android: bool,
+    uid: int,
+    gid: int,
+    mode: int,
+) -> None:
+    (parent := tmp_path / "data").mkdir()
+    (interpreter := parent / "python").touch(mode=0o700)
+    fake_parent(mocker, monkeypatch, parent, android=android, uid=uid, gid=gid, mode=mode)
+
+    with pytest.raises(PipxError, match=re.escape(f"cannot trust the Python interpreter at {parent}. ")):
+        require_trusted_venv_python(interpreter, "demo")
 
 
 @SKIP_IF_WINDOWS
