@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from pipx.constants import MINIMUM_PYTHON_VERSION, FetchPythonOptions
 
-__lazy_modules__ = ["packaging.specifiers", "pathlib", "pipx.interpreter", "pipx.subprocess_runner"]
+__lazy_modules__ = [
+    "packaging.specifiers",
+    "packaging.version",
+    "pathlib",
+    "pipx.interpreter",
+    "pipx.subprocess_runner",
+]
 
 import logging
 import re
@@ -11,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from pipx.interpreter import InterpreterResolutionError, absolute_python_path, find_python_interpreter
 from pipx.subprocess_runner import run_subprocess
@@ -120,7 +127,19 @@ def _interpreter_version(interpreter: str) -> str | None:
         log_stdout=False,
         run_dir=Path(sys.executable).anchor,
     )
-    return process.stdout.strip() or None if process.returncode == 0 else None
+    return (
+        version
+        if process.returncode == 0 and (version := process.stdout.strip()) and _parse_version(version) is not None
+        else None
+    )
+
+
+def _parse_version(python_version: str) -> Version | None:
+    try:
+        return Version(python_version)
+    except InvalidVersion:
+        _LOGGER.info("Cannot read the Python version %r", python_version)
+        return None
 
 
 def unsatisfied_constraint(requires_python: str | None, python_version: str) -> SpecifierSet | None:
@@ -132,7 +151,9 @@ def unsatisfied_constraint(requires_python: str | None, python_version: str) -> 
     """
     if not requires_python or (constraint := _parse(requires_python)) is None:
         return None
-    return None if constraint.contains(python_version, prereleases=True) else constraint
+    if (parsed := _parse_version(python_version)) is None:
+        return None
+    return None if constraint.contains(parsed, prereleases=True) else constraint
 
 
 def interpreter_for(constraint: SpecifierSet, fetch_python: FetchPythonOptions) -> str:
