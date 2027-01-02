@@ -1246,6 +1246,124 @@ def test_uv_script_uses_its_lock_with_python_flags(tmp_path: Path, monkeypatch: 
     assert result.read_text() == "3.0"
 
 
+@pytest.mark.parametrize(
+    "newline", [pytest.param("\n", id="lf"), pytest.param("\r\n", id="crlf"), pytest.param("\r", id="cr")]
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_installs_dependencies_after_byte_order_mark(tmp_path: Path, newline: str) -> None:
+    write_wheel(tmp_path, "inline_helper", "1.3")
+    (script := tmp_path / "demo.py").write_text(
+        '# /// script\n# dependencies = ["inline-helper"]\n# ///\n'
+        "from importlib.metadata import version\nfrom pathlib import Path\nimport sys\n"
+        'Path(sys.argv[1]).write_text(version("inline-helper"))\n',
+        encoding="utf-8-sig",
+        newline=newline,
+    )
+    result: Final[Path] = tmp_path / "result"
+
+    run_pipx_cli_exit(
+        [
+            "run",
+            "--backend",
+            "uv",
+            f"--pip-args=--no-index --find-links={tmp_path.as_uri()}",
+            str(script),
+            str(result),
+        ],
+        assert_exit=0,
+    )
+
+    assert result.read_text() == "1.3"
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_upgrades_dependencies_after_byte_order_mark(tmp_path: Path) -> None:
+    write_wheel(tmp_path, "inline_helper", "1.3")
+    (script := tmp_path / "demo.py").write_text(
+        '# /// script\n# dependencies = ["inline-helper"]\n# ///\n'
+        "from importlib.metadata import version\nfrom pathlib import Path\nimport sys\n"
+        'Path(sys.argv[1]).write_text(version("inline-helper"))\n',
+        encoding="utf-8-sig",
+    )
+    result: Final[Path] = tmp_path / "result"
+    args: Final[list[str]] = [
+        "run",
+        "--backend",
+        "uv",
+        f"--pip-args=--upgrade --no-index --find-links={tmp_path.as_uri()}",
+        str(script),
+        str(result),
+    ]
+    run_pipx_cli_exit(args, assert_exit=0)
+    write_wheel(tmp_path, "inline_helper", "1.4")
+
+    run_pipx_cli_exit(args, assert_exit=0)
+
+    assert result.read_text() == "1.4"
+
+
+@pytest.mark.parametrize(
+    "dependencies", [pytest.param("[]", id="no-dependencies"), pytest.param('["inline-helper"]', id="dependencies")]
+)
+@pytest.mark.parametrize(
+    ("option", "message"),
+    [
+        pytest.param("--system-site-packages", "is not supported by `pipx run` under the uv backend", id="venv"),
+        pytest.param("--pip-args=--user", "has no `uv tool run` equivalent", id="pip"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_with_byte_order_mark_rejects_options_uv_lacks(
+    tmp_path: Path, option: str, message: str, dependencies: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (script := tmp_path / "demo.py").write_text(
+        f"# /// script\n# dependencies = {dependencies}\n# ///\n", encoding="utf-8-sig"
+    )
+
+    assert run_pipx_cli(["run", "--backend", "uv", option, str(script)]) == 1
+
+    assert message in " ".join(capsys.readouterr().err.split())
+
+
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_keeps_uv_settings_when_a_shebang_follows_the_byte_order_mark(tmp_path: Path) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "inline_helper", "1.3")
+    (script := tmp_path / "demo.py").write_text(
+        f'#!/usr/bin/env python\n# /// script\n# dependencies = ["inline-helper"]\n# [tool.uv.sources]\n'
+        f'# inline-helper = {{ path = "{wheel.name}" }}\n# ///\n'
+        "from importlib.metadata import version\nfrom pathlib import Path\nimport sys\n"
+        'Path(sys.argv[1]).write_text(version("inline-helper"))\n',
+        encoding="utf-8-sig",
+    )
+    result: Final[Path] = tmp_path / "result"
+
+    run_pipx_cli_exit(["run", "--backend", "uv", str(script), str(result)], assert_exit=0)
+
+    assert result.read_text() == "1.3"
+
+
+@pytest.mark.parametrize("python_args", [pytest.param([], id="run"), pytest.param(["--python-args=-bb"], id="sync")])
+@pytest.mark.parametrize(
+    ("settings", "lock_name"),
+    [
+        pytest.param('# [tool.uv]\n# exclude-newer = "2025-01-01"\n', "other.py.lock", id="inline"),
+        pytest.param("", "demo.py.lock", id="locked"),
+    ],
+)
+@pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
+def test_uv_script_with_settings_rejects_a_byte_order_mark(
+    tmp_path: Path, settings: str, lock_name: str, python_args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    (script := tmp_path / "demo.py").write_text(
+        f"# /// script\n# dependencies = []\n{settings}# ///\n", encoding="utf-8-sig"
+    )
+    (tmp_path / lock_name).touch()
+
+    assert run_pipx_cli(["run", "--backend", "uv", *python_args, str(script)]) == 1
+
+    assert "uv ignores script metadata after a byte order mark." in capsys.readouterr().err
+
+
 @pytest.mark.skipif(WIN, reason="Creating symlinks may require privileges on Windows")
 @pytest.mark.usefixtures("pipx_temp_env", "exec_via_subprocess")
 def test_uv_script_resolves_sources_beside_its_real_path(tmp_path: Path) -> None:

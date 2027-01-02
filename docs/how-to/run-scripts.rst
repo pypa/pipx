@@ -11,6 +11,10 @@ hands packages to ``uv tool run``. It hands local scripts with inline metadata t
 Save local scripts as UTF-8. pipx accepts a leading UTF-8 byte order mark. If opening or decoding a script file or
 named pipe fails, pipx reports its path.
 
+uv ignores inline metadata that directly follows a byte order mark. Under the uv backend, pipx then installs the
+script's dependencies into an environment it manages itself. Save a script with uv settings or a uv lockfile without
+the mark so uv can apply them.
+
 ***********************
  Run a specific version
 ***********************

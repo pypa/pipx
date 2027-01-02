@@ -269,8 +269,10 @@ def _run_script(
         requirements = [*metadata.dependencies, *options.dependencies]
 
     cooldown_days: Final[int | None] = options.cooldown.days
-    native_script: Final[Path | None] = (
-        _uv_script_path(script_source, metadata, options) if resolved_backend == UV and metadata is not None else None
+    native_script, options = (
+        _uv_script_route(script_source, metadata, options)
+        if resolved_backend == UV and metadata is not None
+        else (None, options)
     )
     if native_script is not None and cooldown_days and metadata is not None and metadata.has_uv_cutoff_overrides:
         msg = "Inline uv package or index upload cutoffs conflict with a pipx cooldown. Remove those cutoffs."
@@ -333,12 +335,14 @@ def _run_script(
     _run_managed_script(content, requirements, options, python=python, resolved_backend=resolved_backend)
 
 
-def _uv_script_path(source: Path | None, metadata: ScriptMetadata, options: RunOptions) -> Path | None:
+def _uv_script_route(
+    source: Path | None, metadata: ScriptMetadata, options: RunOptions
+) -> tuple[Path | None, RunOptions]:
     if source is None:
         if metadata.has_uv_settings:
             msg = "Save the script to a file so uv can apply its inline settings."
             raise PipxError(msg)
-        return None
+        return None, options
     script: Final[Path] = source.resolve()
     lock: Final[Path] = script.with_name(f"{script.name}.lock")
     needs_uv: Final[bool] = metadata.has_uv_settings or lock.is_file()
@@ -350,14 +354,23 @@ def _uv_script_path(source: Path | None, metadata: ScriptMetadata, options: RunO
             )
             raise PipxError(msg)
         # uv installs --with in a separate layer. Pipx resolves it together with the script's dependencies.
-        return None
+        return None, options
     if options.interpreter.python_args and not needs_uv:
-        return None
+        return None, options
+    # uv looks for the block at the start of a line and reads the mark as a character on the first one
+    if metadata.follows_byte_order_mark:
+        if needs_uv:
+            msg = (
+                "uv ignores script metadata after a byte order mark. "
+                f"Save {script} without the mark so uv can apply its inline settings or lockfile."
+            )
+            raise PipxError(msg)
+        return None, _uv_tool_fallback_options(options)
     # uv looks for the lock even if it does not exist yet.
     if changeable_by_others(lock) is not None:
         msg = f"uv needs a script lock location only you can change. Move {script} to a private directory."
         raise PipxError(msg)
-    return script
+    return script, options
 
 
 def _interpreter_for_script(

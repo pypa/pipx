@@ -173,9 +173,13 @@ def read_script_file(path: Path) -> str:
     :returns: the content with any leading byte order mark removed.
     :raises PipxError: when the script cannot be read or decoded as UTF-8.
     """
+    # The utf-8-sig decoder can discard a truncated byte order mark without reporting invalid UTF-8.
+    return _read_script_text(path).removeprefix("\ufeff")
+
+
+def _read_script_text(path: Path) -> str:
     try:
-        # The utf-8-sig decoder can discard a truncated byte order mark without reporting invalid UTF-8.
-        return path.read_text(encoding="utf-8").removeprefix("\ufeff")
+        return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         msg = f"Unable to read script {path}: {error}"
         # Wrapping would split a long path.
@@ -331,9 +335,8 @@ def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
     :raises ValueError: when the script uses the obsolete ``pyproject`` block or its block is malformed.
     :raises PipxError: when the script cannot be read or its metadata cannot be parsed.
     """
-    normalized_text: Final[str] = (
-        read_script_file(content) if isinstance(content, Path) else content.removeprefix("\ufeff")
-    ).replace("\r\n", "\n")
+    text: Final[str] = _read_script_text(content) if isinstance(content, Path) else content
+    normalized_text: Final[str] = text.removeprefix("\ufeff").replace("\r\n", "\n")
     matches: Final[list[re.Match[str]]] = [
         match for match in _INLINE_METADATA.finditer(normalized_text) if match.group("type") == "script"
     ]
@@ -382,6 +385,7 @@ def read_script_metadata(content: str | Path) -> ScriptMetadata | None:
         requires_python=_normalize_requires_python(raw.get("requires-python")),
         has_uv_settings=isinstance(tool, dict) and "uv" in tool,
         has_uv_cutoff_overrides=index_cutoffs or (isinstance(uv, dict) and bool(uv.get("exclude-newer-package"))),
+        follows_byte_order_mark=text.startswith("\ufeff") and matches[0].start() == 0,
     )
 
 
@@ -393,12 +397,14 @@ class ScriptMetadata:
     :param requires_python: the Python version the script requires, or None.
     :param has_uv_settings: whether the script declares inline uv settings.
     :param has_uv_cutoff_overrides: whether uv can apply an inline upload cutoff to a package or index.
+    :param follows_byte_order_mark: whether a byte order mark directly precedes the block, which hides it from uv.
     """
 
     dependencies: tuple[str, ...]
     requires_python: str | None
     has_uv_settings: bool = False
     has_uv_cutoff_overrides: bool = False
+    follows_byte_order_mark: bool = False
 
 
 def _normalize_requires_python(value: JsonValue) -> str | None:
