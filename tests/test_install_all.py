@@ -1099,6 +1099,94 @@ def test_install_all_refuses_untranslatable_index_args(
     )
 
 
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.parametrize(
+    ("snapshot_backend", "recorded_args", "flags", "expected_args"),
+    [
+        pytest.param("pip", "--index-url {url}", ["--force", "--backend", "uv"], "--index-url {url}", id="force"),
+        pytest.param("pip", "--keyring-provider import", ["--backend", "uv"], "--pre", id="skip"),
+        pytest.param("uv", "--default-index {url}", ["--force"], "--index-url {url}", id="uv-snapshot"),
+    ],
+)
+def test_install_all_uses_existing_backend_for_pip_args(
+    make_snapshot: Callable[[list[list[str]]], Path],
+    snapshot_backend: str,
+    recorded_args: str,
+    flags: list[str],
+    expected_args: str,
+) -> None:
+    url: Final[str] = os.environ["PIP_INDEX_URL"]
+    spec_file: Final[Path] = make_snapshot([
+        ["install", "--backend", snapshot_backend, f"--pip-args={recorded_args.format(url=url)}", "pycowsay"]
+    ])
+    assert not run_pipx_cli(["install", "--backend", "pip", "--pip-args=--pre", "pycowsay"])
+
+    assert not run_pipx_cli(["install-all", *flags, str(spec_file)])
+
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "pycowsay")
+    assert (metadata.backend, metadata.main_package.pip_args) == ("pip", expected_args.format(url=url).split())
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv binary not on PATH")
+@pytest.mark.parametrize(
+    ("recorded_args", "flags", "expected_args"),
+    [
+        pytest.param("--index-url {url}", ["--force"], "--default-index {url}", id="resolve-wheel"),
+        pytest.param("--keyring-provider import", [], "", id="skip-untranslatable"),
+    ],
+)
+def test_install_all_restores_pip_snapshot_into_uv(
+    *,
+    tmp_path: Path,
+    make_snapshot: Callable[[list[list[str]]], Path],
+    recorded_args: str,
+    flags: list[str],
+    expected_args: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    url: Final[str] = os.environ["PIP_INDEX_URL"]
+    wheel: Final[str] = write_wheel(tmp_path, "tool", "1").as_uri()
+    snapshot: Final[Path] = make_snapshot([
+        ["install", "--backend", "pip", f"--pip-args={recorded_args.format(url=url)}", wheel]
+    ])
+    assert not run_pipx_cli(["install", "--backend", "uv", wheel])
+
+    assert not run_pipx_cli(["install-all", "--backend", "pip", *flags, str(snapshot)])
+
+    assert "Ignoring --backend=pip" in caplog.text
+    metadata: Final[PipxMetadata] = PipxMetadata(CTX.venvs / "tool")
+    assert (metadata.backend, metadata.main_package.pip_args) == ("uv", expected_args.format(url=url).split())
+
+
+def test_install_all_skips_existing_environment_without_the_original_wheel(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path]
+) -> None:
+    wheel: Final[Path] = write_wheel(tmp_path, "tool", "1")
+    snapshot: Final[Path] = make_snapshot([["install", "--backend", "pip", wheel.as_uri()]])
+    assert not run_pipx_cli(["install", "--backend", "pip", str(write_wheel(tmp_path, "tool", "2"))])
+    wheel.rename(tmp_path / "moved.whl")
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    assert PipxMetadata(CTX.venvs / "tool").main_package.package_version == "2"
+
+
+def test_install_all_keeps_recovered_environment_name(
+    tmp_path: Path, make_snapshot: Callable[[list[list[str]]], Path]
+) -> None:
+    wheel: Final[str] = str(write_wheel(tmp_path, "my_tool", "1"))
+    snapshot: Final[Path] = make_snapshot([["install", "--backend", "pip", wheel]])
+    assert not run_pipx_cli(["install", "--backend", "pip", wheel])
+    CTX.trash.mkdir(exist_ok=True)
+    canonical: Final[Path] = CTX.venvs / "my-tool"
+    canonical.rename(CTX.trash / "my_tool-d9fca04d-pipx-recovery")
+
+    assert not run_pipx_cli(["install-all", str(snapshot)])
+
+    assert (CTX.venvs / "my_tool").is_dir()
+    assert not canonical.exists()
+
+
 @pytest.mark.usefixtures("pipx_temp_env")
 def test_install_all_rejects_missing_spec_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     spec_file: Final[Path] = tmp_path / "pipx.json"
