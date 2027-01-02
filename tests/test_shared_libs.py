@@ -293,6 +293,53 @@ def test_shared_libs_create_without_bundled_pip_wheel(mocker: MockerFixture) -> 
     assert shared_libs.SHARED_LIBS.is_valid
 
 
+@pytest.mark.parametrize("has_wheel", [pytest.param(True, id="wheel"), pytest.param(False, id="ensurepip-only")])
+@pytest.mark.parametrize(
+    ("version", "kept"),
+    [pytest.param("26.1.2", False, id="below-floor"), pytest.param("26.2.2", True, id="at-floor")],
+)
+@pytest.mark.usefixtures("pipx_ultra_temp_env")
+def test_install_recovers_after_first_shared_pip_download_fails(
+    version: str, package_cache_dir: Path, mocker: MockerFixture, *, kept: bool, has_wheel: bool
+) -> None:
+    bundled: Final[Path] = next(package_cache_dir.glob(f"pip-{version}-*.whl"))
+
+    def bundle_pip(
+        cmd: Sequence[str | Path],
+        *,
+        log_cmd_str: str | None = None,
+        log_stdout: bool = True,
+        log_stderr: bool = True,
+        run_dir: str | None = None,
+        env_overrides: dict[str, str | None] | None = None,
+        managed_venv_write: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        if "ensurepip" in cmd:
+            if "--version" in cmd:
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=f"pip {version}\n", stderr="")
+            cmd = [cmd[0], "-m", "pip", "install", "--no-index", bundled]
+            env_overrides = {"PYTHONPATH": str(bundled)}
+        process: Final[subprocess.CompletedProcess[str]] = run_subprocess(
+            cmd,
+            log_cmd_str=log_cmd_str,
+            log_stdout=log_stdout,
+            log_stderr=log_stderr,
+            run_dir=run_dir,
+            env_overrides=env_overrides,
+            managed_venv_write=managed_venv_write,
+        )
+        if "--without-pip" in cmd:
+            process.stdout = str(bundled) if has_wheel else ""
+        return process
+
+    mocker.patch("pipx.shared_libs.run_subprocess", autospec=True, side_effect=bundle_pip)
+    command: Final[list[str]] = ["install", "--backend", "pip", "pycowsay"]
+
+    assert run_pipx_cli([*command, "--pip-args=--no-index"]) == 1
+    assert shared_libs.SHARED_LIBS.is_valid is kept
+    assert not run_pipx_cli(command)
+
+
 @pytest.mark.usefixtures("pipx_ultra_temp_env")
 def test_shared_libs_create_preserves_pip_args() -> None:
     pip_args: Final[list[str]] = ["--disable-pip-version-check"]

@@ -91,8 +91,7 @@ def test_upgrade_shared_pip_args(
         "Upgrading shared libraries in" in caplog.text,
         "Already upgraded libraries in" in caplog.text,
         shared_libs.has_been_updated_this_run,
-        shared_libs.is_valid,
-    ) == (1, True, True, True, False, False, True)
+    ) == (1, True, True, True, False, False)
 
 
 def test_upgrade_shared_pin_pip(shared_libs: _SharedLibsState) -> None:

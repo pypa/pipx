@@ -355,24 +355,23 @@ class _SharedLibs:
             # Reinstall pip so OS-vendor patches cannot enter the shared environment. Importing pip straight from the
             # base interpreter's bundled wheel skips the ensurepip install that the reinstall would replace anyway; it
             # goes through PYTHONPATH and -m because pip on Windows refuses to replace itself when started by path.
-            if should_reinstall_pip and (bundled_pip := create_process.stdout.strip()):
+            if should_reinstall_pip:
+                bundled_pip: Final[str | None] = create_process.stdout.strip() or None
+                if bundled_pip is None:
+                    self._bootstrap_pip()
                 try:
                     self._install_pip(
                         pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True, pythonpath=bundled_pip
                     )
                 except PipxError:
-                    # keep a working pip so a later offline run can still use the shared venv
-                    self._bootstrap_pip()
+                    self._keep_only_usable_pip()
                     raise
                 self._is_valid = True
             else:
                 self._bootstrap_pip()
-                if should_reinstall_pip:
-                    self._install_pip(pip_args=[*pip_args, "--force-reinstall"], verbose=verbose, raises=True)
-                else:
-                    _LOGGER.info("Skipping the shared pip reinstall because maintenance is disabled")
-                    if self.pip_below_floor():
-                        self._install_floor_wheel(pip_args)
+                _LOGGER.info("Skipping the shared pip reinstall because maintenance is disabled")
+                if self.pip_below_floor():
+                    self._install_floor_wheel(pip_args)
 
             # Remove setuptools before the .pth file exposes shared libraries to apps. Python <3.12 ensurepip installs
             # a copy that fails under 3.12+ because the standard library no longer includes distutils.
@@ -444,6 +443,14 @@ class _SharedLibs:
             _LOGGER.exception("Failed to upgrade shared libraries", exc_info=not raises)
             if raises:
                 raise
+
+    def _keep_only_usable_pip(self) -> None:
+        # A later offline run can use the bundled pip, but only one that meets the floor. pipx refuses to reuse or
+        # upgrade an older one, so leave the shared venv without pip and let the next run create it again.
+        if self._can_bootstrap_pip():
+            self._bootstrap_pip()
+        elif self.pip_path.is_file() and self.pip_below_floor():
+            run_subprocess([self.python_path, "-m", "pip", "--no-input", "uninstall", "-y", "pip"])
 
     def repair_for_upgrade(self, pip_args: list[str]) -> None:
         # The update check knows the app's trusted wheel sources. A regular refresh could contact an index.

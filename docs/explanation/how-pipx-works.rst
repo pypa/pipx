@@ -30,7 +30,8 @@ no longer imports, pipx rebuilds it and retries the command once.
 
 Before reusing a shared ``pip`` below the minimum version, pipx tries a suitable local wheel from ``--find-links`` or
 the interpreter's ``ensurepip`` bundle. For an offline install, put an up-to-date ``pip`` wheel in your wheelhouse along
-with the app's wheels. When neither source can repair shared ``pip``, you can select the uv backend.
+with the app's wheels. When neither source can repair shared ``pip``, you can select the uv backend. If the first
+download of shared ``pip`` fails and the bundled copy is too old, the next command downloads it again.
 
 After installing the package, pipx exposes the application's resources so you can reach them from any directory. It
 handles three kinds:
