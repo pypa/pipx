@@ -92,6 +92,15 @@ def test_sync_manifest_installs_declared_tool(
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
+def test_sync_manifest_with_byte_order_mark(write_manifest: Callable[[str], Path]) -> None:
+    manifest: Final[Path] = write_manifest(f"\ufeff{_manifest('pycowsay', 'pycowsay')}")
+
+    assert not run_pipx_cli(["manifest", "sync", str(manifest)])
+
+    assert PipxMetadata(CTX.venvs / "pycowsay").main_package.package == "pycowsay"
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
 def test_sync_manifest_failure_wraps_its_message_and_shows_installer_output_once(
     write_manifest: Callable[[str], Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1244,6 +1253,19 @@ def test_lock_manifest_requires_nab_and_lock(
 
     assert run_pipx_cli(["manifest", "lock", str(manifest)])
     assert expected_error in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("pipx_temp_env")
+def test_lock_manifest_rejects_byte_order_mark(
+    write_manifest: Callable[[str], Path], mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest: Final[Path] = write_manifest("\ufeff" + _manifest("black", "black", 'lock = "pylock.toml"\n'))
+    mocker.patch.object(manifest_module, "which_on_path", autospec=True, return_value="/usr/bin/nab")
+    run: Final[MockType] = mocker.patch.object(manifest_module.subprocess, "run", autospec=True)
+
+    assert run_pipx_cli(["manifest", "lock", str(manifest)])
+
+    assert ("starts with a byte order mark" in capsys.readouterr().err, run.called) == (True, False)
 
 
 @pytest.mark.usefixtures("pipx_temp_env")
