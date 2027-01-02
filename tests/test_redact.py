@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipx.redact import redact_url_credentials
+from pipx.redact import has_url_credentials, redact_url_credentials
 
 
 @pytest.mark.parametrize(
@@ -143,3 +143,26 @@ from pipx.redact import redact_url_credentials
 )
 def test_redact_url_credentials_masks_userinfo(text: str, expected: str) -> None:
     assert redact_url_credentials(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("git+ssh://git@github.com/psf/black", False, id="git-ssh"),
+        pytest.param("ssh://git@github.com:22/psf/black", False, id="ssh-port"),
+        pytest.param("hg+ssh://hg@host/repo", False, id="hg-ssh"),
+        pytest.param("GIT+SSH://git@host/repo", False, id="upper-case"),
+        pytest.param("-egit+ssh://git@host/repo#egg=demo", False, id="attached-option"),
+        pytest.param("demo @ git+ssh://git@host/org/repo@v1.0", False, id="requirement-revision"),
+        pytest.param("git+ssh://git:secret@host/repo", True, id="password"),
+        pytest.param("git+ssh://git:@host/repo", True, id="empty-password"),
+        pytest.param("git+ssh://git:pa/ss@host/repo", True, id="malformed-password"),
+        pytest.param("git+ssh://a@b@host/repo", True, id="at-in-userinfo"),
+        pytest.param("git+ssh://git@host/repo?token=secret", True, id="query-token"),
+        pytest.param("git+ssh://git@host/repo https://token@host/repo", True, id="second-url"),
+        pytest.param("git+https://token@host/repo", True, id="https-token"),
+        pytest.param("https://git@host/repo", True, id="https-user"),
+    ],
+)
+def test_has_url_credentials_allows_ssh_login_name(text: str, expected: bool) -> None:
+    assert has_url_credentials(text) is expected
